@@ -83,7 +83,7 @@ function workflowOf(taskId: string, shape: Shape, options: { state?: "WAITING" |
   return options.stage === "MERGED" ? { ...parsed, stage: "MERGED" } : parsed;
 }
 
-export interface WorldOptions { shape?: Shape; diff?: boolean; noMeter?: boolean; meter?: () => Promise<boolean>; closed?: boolean; state?: "WAITING" | "BLOCKED"; stage?: "WAIT_FOR_MERGE" | "REVIEW" | "MERGED"; prState?: "OPEN" | "MERGED" | "CLOSED"; page?: "none" | "pass" | "fail"; verifiedAt?: string; noVerifiedRow?: boolean }
+export interface WorldOptions { shape?: Shape; diff?: boolean; noMeter?: boolean; meter?: () => Promise<boolean>; closed?: boolean; state?: "WAITING" | "BLOCKED"; stage?: "WAIT_FOR_MERGE" | "REVIEW" | "MERGED"; prState?: "OPEN" | "MERGED" | "CLOSED"; page?: "none" | "pass" | "fail"; verifiedAt?: string | null; noVerifiedRow?: boolean; /** Runs while a reviewer call is out (the clock may be moved in it): a surface read in the middle of an ask. */ duringCall?: () => Promise<void> }
 
 export async function world(reply: Reply, options: WorldOptions = {}) {
   const shape = options.shape ?? FLAT;
@@ -91,14 +91,14 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
   const taskId = randomUUID();
   const calls = { review: 0, kind: 0 };
   /** What reached the code host (a pull request read or rewritten) and what was written to the store: an ended task must cause neither. */
-  const host = { calls: 0 };
+  const host = { calls: 0, broken: false };
   let clock = Date.parse(NOW);
   let page = options.page ?? (shape.page ? "pass" : "none");
   const registry = createAdapterRegistry();
   registry.register("code-host", "fake", {
     kind: "fake",
-    getChangeRequest: async () => (host.calls += 1, { state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: "https://github.com/acme/fx-web/pull/1" } }),
-    changedFiles: async () => (host.calls += 1, { files: PATCHED }),
+    getChangeRequest: async () => (host.calls += 1, host.broken ? (() => { throw new Error("host down"); })() : { state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: "https://github.com/acme/fx-web/pull/1" } }),
+    changedFiles: async () => { host.calls += 1; if (host.broken) throw new Error("host down"); return { files: PATCHED }; },
     updateChangeRequest: async () => { host.calls += 1; },
   } as never);
   const definition = { repositories: [{ name: "fx-web", url: "https://github.com/acme/fx-web", host: { kind: "fake" } }] };
@@ -111,6 +111,7 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
     const kind = prompt.includes("addedText");
     const ids = [...new Set([...prompt.matchAll(/"id":"([0-9.]+)"/g)].map((m) => m[1]!))];
     if (kind) calls.kind += 1; else calls.review += 1;
+    if (options.duringCall !== undefined) await options.duringCall();
     return reply(ids, kind ? calls.kind : calls.review, kind);
   };
   const deps = {
@@ -125,7 +126,7 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
   const task = { taskId, companyId: ORG, workspaceId: "ws-lb", project: "fx-web", startingRevision: 1, title: "Status route", workflow, ...(options.closed === true ? { closedAt: NOW } : {}) };
   await store.put({ item: { ...workspaceKey(ORG, task.workspaceId), entityType: "WORKSPACE", companyId: ORG } });
   const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
-  if (options.noVerifiedRow !== true) await store.put({ item: { ...verifiedFilesKey(workspace, CODE.digest), entityType: "VERIFIED_FILES", candidateDigest: CODE.digest, complete: true, verifiedAt: options.verifiedAt ?? NOW, files: FILES.files, testReviewsByPass: true } });
+  if (options.noVerifiedRow !== true) await store.put({ item: { ...verifiedFilesKey(workspace, CODE.digest), entityType: "VERIFIED_FILES", candidateDigest: CODE.digest, complete: true, ...(options.verifiedAt === null ? {} : { verifiedAt: options.verifiedAt ?? NOW }), files: FILES.files, testReviewsByPass: true } });
   if (options.diff !== false) await store.put({ item: { ...publishedDiffKey(workspace, CODE.digest, "fx-web"), entityType: "PUBLISHED_DIFF", candidateDigest: CODE.digest, repositoryId: "fx-web", number: 1, headSha: HEAD, complete: true, files: PATCHED, facts: { documents: [], instructionImports: [], links: [], submodules: [], unchecked: [] } } });
   const checkResults = (shape.checks === 2 ? [CHECK_1, CHECK_2] : [CHECK_1]).map((check) => ({ checkId: check.id, label: check.label, status: "PASS" as const }));
 

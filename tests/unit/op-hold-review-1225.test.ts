@@ -42,8 +42,8 @@ describe("DEFECT 1 (rule 1): before the changed files are verified the owed set 
     expect((await askNow(w))?.primary).toBe(false);
     expect((await w.surfaces()).parent).not.toBe("proven");
   });
-  it.fails.each([
-    ["the pull request is open and its files are not verified yet", (_w: World) => undefined],
+  it.each([
+    ["the pull request is open and its files are not verified yet", () => undefined],
     ["no pull request is open yet", (w: World) => { (w.task.workflow as { pullRequests?: unknown[] }).pullRequests = []; }],
     ["the pull request still holds the code before this one", (w: World) => { for (const entry of w.task.workflow.pullRequests as Array<{ candidateDigest: string }>) entry.candidateDigest = "f".repeat(64); }],
   ])("%s: not Ready and the parent not Proven while the kind review is to come", async (_label, before) => {
@@ -56,7 +56,7 @@ describe("DEFECT 1 (rule 1): before the changed files are verified the owed set 
 
 describe("DEFECT 2 (rule 1): an ask in flight when the two hours end", () => {
   // The reader lets go at two hours from the verify; an ask started just before it lands after it.
-  it.fails("the reader does not show Ready while a call started before the end is still out", async () => {
+  it("the reader does not show Ready while a call started before the end is still out", async () => {
     let phase: Reply = answersFine;
     const w = await world((ids, n, kind) => phase(ids, n, kind), { shape: TWO });
     await w.pass();
@@ -75,7 +75,7 @@ describe("DEFECT 2 (rule 1): an ask in flight when the two hours end", () => {
 
 describe("DEFECT 3 (rule 1): a final proof stored before the owed state exists outlives the answer", () => {
   // `verifyPublishedChanges` writes the workflow (the stored proof's key) and then the verified row: a pass that reads between the two stores a final Ready under the key that stays.
-  it.fails("a proof read between verify's two writes is not still Ready after the review took it away", async () => {
+  it("a proof read between verify's two writes is not still Ready after the review took it away", async () => {
     const w = await pageProved(asBehaviour, { noVerifiedRow: true });
     await keepTask(w);
     const store = w.store as unknown as { put(request: { item: { sk: string } }): Promise<unknown> };
@@ -107,7 +107,7 @@ describe("DEFECT 4 (rule 6): a verified row read as missing is read again", () =
     await askNow(w);
     return reads;
   };
-  it.fails("a proof read before the verify costs no more store reads than one after it", async () => {
+  it("a proof read before the verify costs no more store reads than one after it", async () => {
     expect(await readsOf(true)).toBe(await readsOf(false));
   });
 });

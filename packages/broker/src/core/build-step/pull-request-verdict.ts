@@ -7,14 +7,24 @@
 //   - The files come from the list the code host gave (`VERIFIED_FILES`), never from the worker. Without it the verdict says the files were not read and the risk is treated as high, exactly as the description does at that point.
 //     A kept list at the keep's limit may be cut (the description was made from the whole list), so it gives no verdict rather than different numbers.
 //   - A read that fails gives no verdict.
-import type { RovaraCheckVerdict } from "@agentx/contracts";
+import type { RovaraCheckVerdict, WorkflowSnapshot } from "@agentx/contracts";
 import type { SummaryCheckVerdictInput } from "../merge/summary-check.js";
-import { descriptionContextOf, descriptionInputsOf, lessonsUsedOf, verifiedChangedFiles, VERIFIED_FILES_KEPT_MAX } from "./changed-files.js";
+import { descriptionContextOf, descriptionInputsOf, lessonsUsedOf, VERIFIED_FILES_KEPT_MAX } from "./changed-files.js";
+import { lookAtVerifiedRow, type VerifiedLook } from "./verified-files.js";
 import { workflowPullRequestCheckVerdict } from "../proof/workflow-pull-request-body.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { readTask } from "../task-flow/reads.js";
 
 export type PullRequestVerdictSource = (input: SummaryCheckVerdictInput) => Promise<RovaraCheckVerdict | undefined>;
+
+/** A verified list too long to be kept whole: the Check says nothing of it. */
+const tooLongAList = (look: VerifiedLook): boolean => look.state === "found" && look.row.read.files.length >= VERIFIED_FILES_KEPT_MAX;
+
+/** The pull request the Check asks about is open, at the head the Check names, and holds this code. */
+function isOpenPullRequestOfCode(pullRequests: NonNullable<WorkflowSnapshot["pullRequests"]>, input: SummaryCheckVerdictInput, digest: string): boolean {
+  const entry = pullRequests.find((pullRequest) => pullRequest.repositoryId === input.repositoryId && pullRequest.number === input.number);
+  return entry !== undefined && (entry.state === "OPEN" || entry.state === "UNKNOWN") && entry.headSha === input.headSha && entry.candidateDigest === digest;
+}
 
 /** The verdict source of the "Rovara" Check, over a company's task flow. */
 export function createPullRequestVerdictSource(deps: TaskFlowDeps): PullRequestVerdictSource {
@@ -26,11 +36,12 @@ export function createPullRequestVerdictSource(deps: TaskFlowDeps): PullRequestV
       const workflow = task.workflow;
       const candidate = workflow?.candidate;
       if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
-      const entry = (workflow.pullRequests ?? []).find((pullRequest) => pullRequest.repositoryId === input.repositoryId && pullRequest.number === input.number);
-      if (entry === undefined || (entry.state !== "OPEN" && entry.state !== "UNKNOWN") || entry.headSha !== input.headSha || entry.candidateDigest !== candidate.digest) return undefined;
-      const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest);
-      if (files !== undefined && files.files.length >= VERIFIED_FILES_KEPT_MAX) return undefined;
-      const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+      if (!isOpenPullRequestOfCode(workflow.pullRequests ?? [], input, candidate.digest)) return undefined;
+      // One look at the verified row, handed on to the proof's reads (a failed look is no verdict: the list is unknown).
+      const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest);
+      if (look.state === "failed" || tooLongAList(look)) return undefined;
+      const files = look.state === "found" ? look.row.read : undefined;
+      const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, look);
       const lessonsUsed = await lessonsUsedOf(deps, task, input.repositoryId);
       const mergeOrderLines = await deps.mergeOrderLines?.(task, input.repositoryId).catch(() => []) ?? [];
       return workflowPullRequestCheckVerdict(task, workflow, inputs.plan?.text, descriptionContextOf(inputs, { ...(files === undefined ? {} : { changedFiles: files }), mergeOrderLines, lessonsUsed }));

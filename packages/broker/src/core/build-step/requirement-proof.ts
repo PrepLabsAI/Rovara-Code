@@ -12,7 +12,7 @@ import { baselineIdsFor } from "./failing-before.js";
 import { buildProofSummary, type ProofBaseline } from "../proof/proof-summary.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { verifiedChangedFiles } from "./changed-files.js";
-import { verifiedRowOf } from "./verified-files.js";
+import { lookAtVerifiedRow } from "./verified-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
@@ -68,9 +68,11 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
     if (checkResultsNotInYet(workflow)) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const verified = await verifiedRowOf(deps, task.workspaceId, candidate.digest).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan), await pageMeasureRunOfTask(deps, task, candidate.digest, plan), await signedInMeasureRowsOfTask(deps, task, candidate.digest, plan), await statePicturesOfTask(deps, task, candidate.digest)), { verified });
-    const files = verified?.read;
+    // OP-HOLD 1225: the verified row is looked at ONCE; a look that FAILED is no count at all (the file list is unknown, so a requirement a page check proves would read Proven beside a list nobody read).
+    const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest);
+    if (look.state === "failed") return undefined;
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan), await pageMeasureRunOfTask(deps, task, candidate.digest, plan), await signedInMeasureRowsOfTask(deps, task, candidate.digest, plan), await statePicturesOfTask(deps, task, candidate.digest)), { verified: look });
+    const files = look.state === "found" ? look.row.read : undefined;
     // A documents-only change whose changed files the code host has not given yet: the count would read 0 now and change once the list is in (beta 1211), so none is sent until then.
     if (contentOnlyAwaitsFileList(workflow, files)) return undefined;
     return requirementSummaryOf(proofParts(workflow, proof, files));
@@ -171,9 +173,10 @@ export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, work
   return await watchUnavailable((source) => { failures.push({ path: source, error: "unavailable" }); }, async () => {
   try {
     const plan = await approvedCodingPlan(watched.artifacts, workflow).catch(() => undefined);
-    const verified = await verifiedRowOf(watched, task.workspaceId, candidate.digest).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(watched, task, workflow, await proofContextWithBaseRuns(watched.artifacts, workflow, await watched.designReview?.proofContext?.(watched, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(watched, task, candidate.digest, plan), await signedInRowsOfTask(watched, task, candidate.digest, plan), await promptChecksOfTask(watched, task, candidate.digest), await browserNotRunOfTask(watched, task, candidate.digest), await browserPicturesOfTask(watched, task, candidate.digest), await proofLedgerOfTask(watched, task, candidate.digest, plan), await pageMeasureRunOfTask(watched, task, candidate.digest, plan), await signedInMeasureRowsOfTask(watched, task, candidate.digest, plan), await statePicturesOfTask(watched, task, candidate.digest)), { verified });
-    const files = verified?.read;
+    const look = await lookAtVerifiedRow(watched, task.workspaceId, candidate.digest);
+    if (look.state === "failed") failures.push({ path: "verified_files", error: "unreadable" });
+    const proof = await proofWithKeptTestRules(watched, task, workflow, await proofContextWithBaseRuns(watched.artifacts, workflow, await watched.designReview?.proofContext?.(watched, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(watched, task, candidate.digest, plan), await signedInRowsOfTask(watched, task, candidate.digest, plan), await promptChecksOfTask(watched, task, candidate.digest), await browserNotRunOfTask(watched, task, candidate.digest), await browserPicturesOfTask(watched, task, candidate.digest), await proofLedgerOfTask(watched, task, candidate.digest, plan), await pageMeasureRunOfTask(watched, task, candidate.digest, plan), await signedInMeasureRowsOfTask(watched, task, candidate.digest, plan), await statePicturesOfTask(watched, task, candidate.digest)), { verified: look });
+    const files = look.state === "found" ? look.row.read : undefined;
     const baseline = extra.baseline ?? await storedBaselineOf(watched, task, workflow);
     const summary = proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });
     if (failures.length > 0) return unreadProof(deps, task, reasonOf(failures));

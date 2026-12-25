@@ -38,7 +38,8 @@ import { proofWithVisionAt } from "./vision-review.js";
 import { kindReviewRequirementsOf } from "./kind-review.js";
 import { kindReviewKeyFor } from "../proof/row-kind.js";
 import { taskHasEnded } from "../proof/review-owed.js";
-import { verifiedRowOf, type VerifiedRead } from "./verified-files.js";
+import { watchedReads } from "./watched-reads.js";
+import { lookAtVerifiedRow, type VerifiedLook } from "./verified-files.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -231,30 +232,30 @@ export function withTestRules(proof: ProofContext | undefined, rules: KeptRules 
 }
 
 /**
- * OP-HOLD 1225: whether the review pass can still ask a review for this code of this task: the very gate it asks under (`changed-files.ts` `publishedAndOpen`): a version 1.1.0 task that is not closed, released or merged, whose
- * pull requests are all open (or not yet seen) and hold the current code. A merged or closed task is asked nothing, so it holds nothing. A BLOCKED task is asked all the same (the pass is not gated by the task's state).
+ * OP-HOLD 1225: whether a review of this code is, or will be, askable by the review pass (`changed-files.ts` `publishedAndOpen`'s gate, minus the one part that is only a matter of time): a version 1.1.0 task that is not closed,
+ * released or merged, with no pull request that is merged or closed. No pull request yet (not published), or one still on the code before this (a push that has not landed), is NOT a reason to say nothing is owed: the
+ * review is certain to be asked once the pull request holds this code and the files are verified, and until then the card must not read Ready. A BLOCKED task is asked all the same (the pass is not gated by the task's state).
  */
-function reviewsCanBeAsked(task: AskedTask, workflow: Partial<WorkflowSnapshot>, digest: string): boolean {
+function reviewsCanBeAskedLater(task: AskedTask, workflow: Partial<WorkflowSnapshot>): boolean {
   if (workflow.definitionVersion !== "1.1.0" || workflow.stage === "MERGED" || workflow.stage === "CLOSED" || task.closedAt !== undefined || task.releasedAt !== undefined) return false;
-  const pullRequests = workflow.pullRequests ?? [];
-  return pullRequests.length > 0 && pullRequests.every((entry) => entry.candidateDigest === digest && (entry.state === "OPEN" || entry.state === "UNKNOWN"));
+  return (workflow.pullRequests ?? []).every((entry) => entry.state === "OPEN" || entry.state === "UNKNOWN");
 }
 
 /** The task fields the set of owed reviews reads beyond the ones every reader has. */
 type AskedTask = Pick<TaskRecord, "workspaceId" | "ownerKey" | "taskId"> & { closedAt?: string | undefined; releasedAt?: string | undefined };
 
 /**
- * OP-HOLD 1225, the cheap half: whether ANY test review key of this code could still be asked: a check the plan links to a requirement, measured by the proof (or, for a requirement to keep, shown by a control run), with no settled
- * answer kept under its key. Pure, no read: a superset of what the asker asks (`owedTestChecks` asks only the requirements the table reads `review_not_asked`, through `testChecksOf`), so a code with every key settled never builds
- * the table again for this.
+ * OP-HOLD 1225, the cheap half: the requirements any test review key of this code could still be asked for: a check the plan links to a requirement, measured by the proof (or, for a requirement to keep, shown by a control run),
+ * with no settled answer kept under its key. Pure, no read, and a SUPERSET of what the asker asks (`owedTestChecks` asks only the requirements the table reads `review_not_asked`, through `testChecksOf`): empty means the
+ * code never builds the table again for this. It is also what is known before the files are verified, when the asker's own reading (which needs the list) cannot be made yet.
  */
-function testKeysMayBeOwed(proof: ProofContext, workflow: Pick<WorkflowSnapshot, "candidate" | "checkPolicy" | "verification">, row: KeptRow | undefined): boolean {
+function testKeyClaimsOf(proof: ProofContext, workflow: Pick<WorkflowSnapshot, "candidate" | "checkPolicy" | "verification">, row: KeptRow | undefined): string[] {
   const parsed = TestProofSchema.safeParse(proof.testProof);
-  if (proof.plan === undefined || !parsed.success || parsed.data.candidateDigest !== workflow.candidate?.digest) return false;
+  if (proof.plan === undefined || !parsed.success || parsed.data.candidateDigest !== workflow.candidate?.digest) return [];
   const recorded = recordedCheckIdsOf(workflow as WorkflowSnapshot);
   const measured = new Set(parsed.data.items.filter((item) => item.verdict !== "not_applicable").flatMap((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId === undefined ? [] : [checkId]; }));
   const controlled = (parsed.data.controlRuns ?? []).length > 0;
-  return Object.entries(planRuleCheckProves(proof.plan)).some(([checkId, claimIds]) => (measured.has(checkId) || controlled) && claimIds.some((claimId) => row === undefined || !isSettledIn(row, testReviewKeyForRequirement(checkId, claimId))));
+  return [...new Set(Object.entries(planRuleCheckProves(proof.plan)).filter(([checkId]) => measured.has(checkId) || controlled).flatMap(([checkId, claimIds]) => claimIds.filter((claimId) => row === undefined || !isSettledIn(row, testReviewKeyForRequirement(checkId, claimId)))))];
 }
 
 /** The requirements whose test review the asker (`reviewsOf` -> `owedTestChecks`) will ask: its own function over the same table it reads (every key empty, so each requirement reads as the review is the next thing owed), less the keys settled. */
@@ -270,30 +271,54 @@ export function owedTestReviewIdsOf(proof: ProofContext, workflow: WorkflowSnaps
 export const owedKindReviewIdsOf = (proof: ProofContext, row: KeptRow | undefined): string[] =>
   kindReviewRequirementsOf(proof.plan?.claims ?? []).filter((requirement) => row === undefined || !isSettledIn(row, kindReviewKeyFor(requirement.id))).map((requirement) => requirement.id);
 
+/** Every requirement id of the plan: what a read that failed holds (it cannot say which are owed, so none is shown as proven). */
+const allRequirementIdsOf = (proof: ProofContext): string[] => flatClaims(proof.plan?.claims ?? []).map((claim) => claim.id);
+
 /**
  * OP-HOLD 1225 (option H): THE one fact. The requirement ids whose test review or kind review is truly still going to be asked for this code, computed by the asker's own functions (`owedTestReviewIdsOf`, `owedKindReviewIdsOf`) over the
- * proof every surface reads, so a reader and the asker cannot disagree, and never guessed from the reason that won a row. Empty:
- *   - for a task the pass cannot ask for (merged, closed, released, a pull request closed or on other code: `reviewsCanBeAsked`);
+ * proof every surface reads, so a reader and the asker cannot disagree, and never guessed from the reason that won a row. A review that is CERTAIN to be asked later is owed now, so the card never reads Ready before it:
+ *   - before the files are verified (no verified row), with no pull request yet, or with the pull request still on the code before this one: kind reviews need no list, and for tests what is known without it (`testKeyClaimsOf`,
+ *     a superset, conservative) is owed, until the asker can ask and says exactly;
+ *   - a look at the verified row that FAILED holds every requirement (fail closed: nothing is shown as proven on a read nobody could make).
+ * Empty:
+ *   - for a task the pass will never ask for (merged, closed, released, a pull request merged or closed: `reviewsCanBeAskedLater`);
  *   - for old code: no kept row and a proof with no rules stamp, which is read with no review at all (`testRequirementInputOf`);
  *   - for a key the plan no longer needs, or a settled one (an answer, a final failure, the attempts used: `isSettledIn`): the asker does not ask it;
- *   - once the sweep's own end is past (`TEST_REVIEW_GIVE_UP_MS` from the verify): the sweep ends every review still owed with no call, so nothing is owed any more;
- *   - when the verified file list is not kept yet (nothing to judge from).
- * `known`: the verified row when the caller has already read it (no second read). The cheap checks come first: a code with every review settled reads nothing and builds nothing.
+ *   - once the sweep ended the code's reviews (`testReviewGaveUp`: the asker no longer asks), or `TEST_REVIEW_HOLD_MS` is past: counted from the verify when the code is verified (the asker's own clock), else from when the
+ *     checks of this code were recorded (`workflow.verification.recordedAt`, the earliest time the code has), so a verify that never succeeds, a pull request never opened or one that never takes the push ends the hold too.
+ *     A verified row with NO time of its own (an older row) is bounded as the asker is, by its looks (`testReviewGaveUp`).
+ * `known`: the look at the verified row when the caller has already made it (no second read, whatever it found). The cheap checks come first: a code with every review settled reads nothing and builds nothing.
  */
-export async function reviewsStillOwed(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined }, task: AskedTask, workflow: Partial<WorkflowSnapshot> & Pick<WorkflowSnapshot, "candidate">, at: { proof: ProofContext; row: KeptRow | undefined; stamped: boolean; known?: VerifiedRead | undefined }): Promise<string[]> {
+export async function reviewsStillOwed(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined }, task: AskedTask, workflow: Partial<WorkflowSnapshot> & Pick<WorkflowSnapshot, "candidate">, at: { proof: ProofContext; row: KeptRow | undefined; stamped: boolean; known?: VerifiedLook | undefined }): Promise<string[]> {
   const digest = workflow.candidate?.digest;
   const { proof, row } = at;
-  if (digest === undefined || proof.plan === undefined || !reviewsCanBeAsked(task, workflow, digest)) return [];
+  if (digest === undefined || proof.plan === undefined || !reviewsCanBeAskedLater(task, workflow)) return [];
   // Old code: no kept row and no rules stamp: the table reads no review at all, and nothing here changes that.
   if (row === undefined && !at.stamped) return [];
   const kinds = owedKindReviewIdsOf(proof, row);
-  const testsMayBeOwed = testKeysMayBeOwed(proof, workflow, row);
-  if (kinds.length === 0 && !testsMayBeOwed) return [];
-  const verified = at.known ?? await verifiedRowOf(deps, task.workspaceId, digest);
-  if (verified === undefined) return [];
-  if (verified.verifiedAt !== undefined && (deps.now?.() ?? new Date()).getTime() - verified.verifiedAt >= TEST_REVIEW_GIVE_UP_MS) return [];
-  const tests = testsMayBeOwed ? owedTestReviewIdsOf(proof, workflow as WorkflowSnapshot, verified.read, row) : [];
+  const testKeys = testKeyClaimsOf(proof, workflow, row);
+  if (kinds.length === 0 && testKeys.length === 0) return [];
+  const look = at.known ?? await lookAtVerifiedRow(deps, task.workspaceId, digest);
+  if (look.state === "failed") return allRequirementIdsOf(proof);
+  if (holdEnded(deps, workflow, digest, look)) return [];
+  // The pull request holds this code and its files are verified: the asker's own reading. Otherwise what is known without them.
+  const pullRequests = workflow.pullRequests ?? [];
+  const askable = look.state === "found" && pullRequests.length > 0 && pullRequests.every((entry) => entry.candidateDigest === digest);
+  const tests = !askable ? testKeys : owedTestReviewIdsOf(proof, workflow as WorkflowSnapshot, look.state === "found" ? look.row.read : { files: [], complete: false }, row);
   return [...new Set([...tests, ...kinds])];
+}
+
+/**
+ * Whether the hold on the reviews of this code is over, by a time that already exists: the sweep's own end plus the longest ask from the verify (`TEST_REVIEW_HOLD_MS`; the asker's own 2 hours are unchanged), or the sweep ended the
+ * code's reviews (`testReviewGaveUp`). With no verified row, from when the checks of THIS code were recorded (`workflow.verification.recordedAt`, the earliest time the code has), so a verify that never succeeds, a pull request never
+ * opened or one that never takes the push ends the hold too; with no time at all (no checks recorded) there is nothing honest to count from, so nothing is held on a guess. A verified row with NO time of its own (an older row) is
+ * bounded as the asker is, by its looks (`testReviewGaveUp`).
+ */
+function holdEnded(deps: { now?: TaskFlowDeps["now"] | undefined }, workflow: Partial<WorkflowSnapshot>, digest: string, look: VerifiedLook): boolean {
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  if (look.state === "found") return look.row.gaveUp === true || (look.row.verifiedAt !== undefined && nowMs - look.row.verifiedAt >= TEST_REVIEW_HOLD_MS);
+  const checked = workflow.verification?.candidateDigest === digest ? Date.parse(workflow.verification.recordedAt) : Number.NaN;
+  return Number.isNaN(checked) || nowMs - checked >= TEST_REVIEW_HOLD_MS;
 }
 
 /**
@@ -303,32 +328,38 @@ export async function reviewsStillOwed(deps: Pick<TaskFlowDeps, "store" | "compa
 const withOwedReviews = (proof: ProofContext, owed: readonly string[], ended = false): ProofContext => ({ ...proof, testReviewOwed: owed.length === 0 ? undefined : owed, taskEnded: ended ? true : undefined });
 
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
-export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined; artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: AskedTask, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<WorkflowSnapshot>, given: ProofContext | undefined, known?: { verified?: VerifiedRead | undefined }): Promise<ProofContext | undefined> {
+export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined; artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: AskedTask, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<WorkflowSnapshot>, given: ProofContext | undefined, known?: { verified?: VerifiedLook | undefined }): Promise<ProofContext | undefined> {
   const digest = workflow.candidate?.digest;
   if (given === undefined) return given;
   const ended = taskHasEnded(task, workflow);
   if (digest === undefined) return withOwedReviews(given, [], ended);
+  // OP-HOLD 1225: every read of the store below is watched, whoever swallows its failure (a reader that "leaves its input out", the kept row read that says "no row"): a read that failed is never "nothing is owed".
+  const failed: string[] = [];
+  const guarded = { ...deps, store: watchedReads(deps.store, (path) => { failed.push(path); }) };
   try {
     // FX4 item 4: the evidence pack kept for this code rides on the context, so the run-inclusion rule and the record's per-test comparison read the worker's per-test report on hosted tasks too (one loader, `runPackOfTask`).
     // Review FX4: a load that fails is no pack, and ONLY no pack: it must not drop the kept reviews, measures and picture reads below (the catch at the end returns the context without them, so a page check's Proven row
     // would lose the picture check's hold or lowering). The task view's all-or-nothing read still sees the failure (`watchedReads` reports it before this catch).
     const proof = withRunPack(given, await runPackOfTask(deps, task, digest).catch(() => undefined)) ?? given;
-    const location = await workspaceKeys(deps, task.workspaceId);
+    const location = await workspaceKeys(guarded, task.workspaceId);
     // Beta 1211: the worker's measurement of the change's new tests on the original code (`test-proof.json`), read back for this code; without it no test could prove a requirement and no review of Rovara's tests was asked.
-    const measured = await withKeptTestProof(deps, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof);
+    const measured = await withKeptTestProof(guarded, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof);
     // EMULATOR 1213: the test services of the run that checked this code (the review is told which ones Rovara provides; the pull request names them).
-    const served = await withKeptTestServices({ store: deps.store, artifacts: deps.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured);
+    const served = await withKeptTestServices({ store: guarded.store, artifacts: deps.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured);
     // Each kept answer is read only for the words its requirement still has (`requirementTextDigest`). The whole row is read ONCE: its answers ride on the context, and the set of owed reviews is read from the same row below.
-    const row = await readKeptRow(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan));
+    const row = await readKeptRow(guarded, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan));
     const reviewed = withTestRules(served, row?.rules);
     // BV (wiring item 5): the independent reviews of the plan's measure checks kept for this code, with the models that may never be their reviewer.
-    const withMeasures = await withKeptPageMeasureReviews(deps, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
+    const withMeasures = await withKeptPageMeasureReviews(guarded, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
     // BV9: the picture check of this code rides on the same context (its kept reads, and the rows whose read is still owed), so every read of the proof sees it; it can only flag, hold or lower a row.
-    const seen = await proofWithVisionAt(deps.store, location.workspaceKey, digest, withMeasures);
-    // OP-HOLD 1225: the reviews still owed, read from the context every surface reads (the asker reads the same one), on every read.
-    return seen === undefined ? seen : withOwedReviews(seen, ended ? [] : await reviewsStillOwed(deps, task, workflow, { proof: seen, row, stamped: (proofRulesOf(measured?.testProof) ?? 0) >= REVIEW_RULES_SINCE, known: known?.verified }).catch(() => []), ended);
+    const seen = await proofWithVisionAt(guarded.store, location.workspaceKey, digest, withMeasures);
+    // OP-HOLD 1225: the reviews still owed, read from the context every surface reads (the asker reads the same one), on every read. A read that FAILS holds every requirement (fail closed): it is never "nothing is owed".
+    if (seen === undefined) return seen;
+    const owed = ended ? [] : await reviewsStillOwed(guarded, task, workflow, { proof: seen, row, stamped: (proofRulesOf(measured?.testProof) ?? 0) >= REVIEW_RULES_SINCE, known: known?.verified }).catch(() => allRequirementIdsOf(seen));
+    return withOwedReviews(seen, failed.length > 0 && !ended ? allRequirementIdsOf(seen) : owed, ended);
   } catch {
-    return withOwedReviews(given, [], ended);
+    // The proof's own reads failed (the kept reviews, the test proof, the pictures): what the reviews say is not known, so no requirement reads as proven, and the next good read says what is owed.
+    return withOwedReviews(given, ended ? [] : allRequirementIdsOf(given), ended);
   }
 }
 
@@ -600,6 +631,12 @@ const keepReader = (proof: ProofContext, workflow: WorkflowSnapshot): ((claimId:
 
 /** How long a claim on one test's review holds: longer than a review call may take (its deadline, with the meter's reads before it). A claim older than this was left by an asker that stopped; it may be taken again. */
 export const TEST_REVIEW_CLAIM_STALE_MS = 2 * REVIEW_TIMEOUT_MS + 60_000;
+
+/**
+ * OP-HOLD 1225: the longest the reader holds a review it says is owed, counted from the same time the asker's own end is (`TEST_REVIEW_GIVE_UP_MS` from the verify): the asker's end PLUS the longest one ask can take
+ * (`TEST_REVIEW_CLAIM_STALE_MS`: a claim older than that was left by an asker that stopped), so an ask started a moment before the asker's end and landing after it is still held for. The asker's own limit is unchanged.
+ */
+export const TEST_REVIEW_HOLD_MS = TEST_REVIEW_GIVE_UP_MS + TEST_REVIEW_CLAIM_STALE_MS;
 /** Where the claim on one test's review for this code is kept: only the asker holding it asks (and pays). */
 export const testReviewClaimKey = (workspace: DocumentKey, candidateDigest: string, checkId: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEW_CLAIM#${candidateDigest}#${checkId}` });
 

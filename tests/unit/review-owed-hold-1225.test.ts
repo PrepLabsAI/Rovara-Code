@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { ANSWER_CUT, ANSWER_CUT_AGAIN } from "../../packages/broker/src/core/build-step/test-review.js";
 import { TierReviewAnswerCut, TierReviewCapError } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
-import { outcomeAfterCut, readKeptRow, reviewIsSettled, reviewsStillOwed, TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_GAVE_UP, TEST_REVIEW_GIVE_UP_MS, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { outcomeAfterCut, readKeptRow, reviewIsSettled, reviewsStillOwed, TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_GAVE_UP, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_HOLD_MS, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { PROOF_RULES_VERSION, type TestReviewOutcome } from "@agentx/contracts";
 import { answersFine, CODE, kindReviewKeyFor, keyOf, kindsOf, P, world, type Reply, type Shape, type Surfaces, type World, type WorldOptions } from "../support/review-owed-world-1225.js";
 
@@ -304,9 +304,14 @@ describe("who is not held, and what stays as it was", () => {
     expect(owed).toEqual([]);
   });
 
-  // Kills: a code the file list is not kept for being held on a guess; and a plan with nothing the asker will ask.
-  it("no verified file list kept: nothing to judge from, nothing held", async () => {
+  // Kills: a card that reads Ready before the files are verified, with a review certain to be asked after. (This pinned the opposite, "nothing held": the false Ready window of review finding 1.) What is known without the list is held
+  // (every requirement a check links to that has no settled answer), until the asker says exactly, and no longer than `TEST_REVIEW_HOLD_MS` from when the checks of this code were recorded.
+  it("no verified file list kept yet: what is known without it is held, and the hold ends", async () => {
     const w = await world(answersFine, { shape: TWO, noVerifiedRow: true });
+    expect([...((await w.surfaces()).proof?.testReviewOwed ?? [])].sort()).toEqual(["1", "1.1", "1.2"]);
+    w.advance(TEST_REVIEW_HOLD_MS - 1);
+    expect((await w.surfaces()).held).toBeGreaterThan(0);
+    w.advance(1);
     expect((await w.surfaces()).proof?.testReviewOwed ?? []).toEqual([]);
   });
 
@@ -382,14 +387,14 @@ describe("how long each hold lasts, and what ends it", () => {
 
   // Kills: the LONGEST hold: every pass too short to start a review (nothing is asked, nothing counts as an ask): it lasts until the sweep's own end, 2 hours from the verify, and no longer; the reader lets go at that moment by itself,
   // and the pass's end then keeps a final "couldn't check" with no call.
-  it("every pass too short: held until the 2 hour end, then not held (the longest hold, unchanged)", async () => {
+  it("every pass too short: held until the 2 hour end plus the longest ask, then not held (the longest hold)", async () => {
     const w = await twoChecks(ran("detail", false), failure("cap"), 1, failsAsBehaviour);
     const callsBefore = w.calls.review;
     const tooShort = () => reviewOwedTestsOfTaskShort(w);
     let held = 0;
     let lastHeldAtMs = 0;
     const start = w.now();
-    for (let at = 0; at <= TEST_REVIEW_GIVE_UP_MS + 5 * 60_000; at += 10 * 60_000) {
+    for (let at = 0; at <= TEST_REVIEW_HOLD_MS + 10 * 60_000; at += 10 * 60_000) {
       const s = await w.surfaces();
       if (s.held > 0) { held += 1; lastHeldAtMs = w.now() - start; expectHeld(s, `minute ${String(at / 60_000)}`); }
       await w.mergeJob();
@@ -398,17 +403,20 @@ describe("how long each hold lasts, and what ends it", () => {
     }
     expect(held).toBeGreaterThan(5);
     expect(w.calls.review, "no pass was long enough to ask").toBe(callsBefore);
-    expect(lastHeldAtMs).toBeLessThan(TEST_REVIEW_GIVE_UP_MS);
+    expect(lastHeldAtMs, "held through the asker's own end (an ask started before it can still land)").toBeGreaterThanOrEqual(TEST_REVIEW_GIVE_UP_MS);
+    expect(lastHeldAtMs).toBeLessThan(TEST_REVIEW_HOLD_MS);
     const end = await w.surfaces();
     expect(end.held).toBe(0);
     expect(end.proof?.testReviewOwed ?? []).toEqual([]);
   });
 
   // Kills: the reader holding past the sweep's own end when the sweep did not run: the time bound is in the reader.
-  it("at two hours from the verify the reader lets go on its own, with no pass having run", async () => {
+  it("two hours and the longest ask after the verify the reader lets go on its own, with no pass having run", async () => {
     const w = await twoChecks(ran("detail", false), failure("cap"), 1, failsAsBehaviour);
     expectHeld(await w.surfaces(), "before");
-    w.advance(TEST_REVIEW_GIVE_UP_MS - 1);
+    w.advance(TEST_REVIEW_GIVE_UP_MS);
+    expect((await w.surfaces()).proof?.testReviewOwed, "at the asker's own end an ask can still be out").toEqual(["1.2"]);
+    w.advance(TEST_REVIEW_HOLD_MS - TEST_REVIEW_GIVE_UP_MS - 1);
     expect((await w.surfaces()).proof?.testReviewOwed).toEqual(["1.2"]);
     w.advance(1);
     expect((await w.surfaces()).proof?.testReviewOwed ?? []).toEqual([]);

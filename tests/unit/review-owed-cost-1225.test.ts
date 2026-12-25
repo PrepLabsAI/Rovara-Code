@@ -4,7 +4,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type * as ProofTableModule from "../../packages/broker/src/core/proof/proof-table.js";
 import { requirementProofOf, readProofOfTask } from "../../packages/broker/src/core/build-step/requirement-proof.js";
-import { answersFine, kindsOf, keyOf, P, world, type Reply, type Shape, type World } from "../support/review-owed-world-1225.js";
+import { descriptionInputsOf } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { lookAtVerifiedRow } from "../../packages/broker/src/core/build-step/verified-files.js";
+import { answersFine, CODE, kindsOf, keyOf, P, world, type Reply, type Shape, type World } from "../support/review-owed-world-1225.js";
 import { TierReviewCapError } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 
 const built = vi.hoisted(() => ({ count: 0 }));
@@ -80,5 +82,28 @@ describe("what the hold costs per read of a proof", () => {
     const big = await world(owedReply, { shape: { ...TWO, tree: "nested" } });
     await big.minute();
     expect(await proofRead(big)).toMatchObject({ reads: (await proofRead(small)).reads, tables: (await proofRead(small)).tables });
+  });
+});
+
+// Review finding 4: a verified row read and found MISSING was passed on as "not read" and read again. A read that found nothing is now a look of its own (`VerifiedLook`), handed to every reader. Store reads per read, on this tree,
+// equal the base tree's (1610f2ea1, measured by this same test file there): a task's proof 4 and the card's count 4, the description 8 (the look handed on, as every caller in the code does), before the files are verified, after, and
+// with a review owed or not. The tables built are the only difference (one more while a review is owed).
+describe("the verified row is read once, whether it is found or missing", () => {
+  const BASE_READS = { proof: 4, count: 4, description: 8 };
+  // The callers in the code hold the look already (the merge job's verify read the row to know what to do; `lookOfRow(kept)`, `justVerified`): the description's own reads are counted, handed that look.
+  const descriptionRead = async (w: World) => {
+    const look = await lookAtVerifiedRow(w.deps, w.task.workspaceId, CODE.digest);
+    return measure(w, async () => { await descriptionInputsOf(w.deps, w.task as never, w.task.workflow, CODE.digest, look); });
+  };
+  it.each([
+    ["before the files are verified (no verified row)", async () => world(answersFine, { shape: { checks: 1, tree: "flat", tag: "detail", page: false, detailTested: false }, noVerifiedRow: true })],
+    ["after the verify, the kind review owed", async () => world(answersFine, { shape: { checks: 1, tree: "flat", tag: "detail", page: false, detailTested: false } })],
+    ["after the verify, every review settled", async () => { const w = await world(answersFine, { shape: TWO }); await w.pass(); return w; }],
+    ["after the verify, the first test review owed", async () => world(answersFine, { shape: TWO })],
+  ] as const)("%s: the same reads as the base tree", async (_label, make) => {
+    const w = await make();
+    expect((await proofRead(w)).reads).toBe(BASE_READS.proof);
+    expect((await countRead(w)).reads).toBe(BASE_READS.count);
+    expect((await descriptionRead(w)).reads).toBe(BASE_READS.description);
   });
 });

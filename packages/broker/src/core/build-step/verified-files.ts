@@ -7,16 +7,42 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 /** Where the list read from the code host is kept, for the code with this digest. */
 export const verifiedFilesKey = (workspace: { pk: string }, candidateDigest: string) => ({ pk: workspace.pk, sk: `VERIFIED_FILES#${candidateDigest}` });
 
-/** What the verified row says: the files as the proof table reads them, and when (ms) the code was verified (absent when the row has no time of its own). */
-export interface VerifiedRead { read: ChangedFilesRead; verifiedAt?: number | undefined }
+/** What the verified row says: the files as the proof table reads them, when (ms) the code was verified (absent when the row has no time of its own), and whether the sweep gave up on the code's reviews (`testReviewGaveUp`). */
+export interface VerifiedRead { read: ChangedFilesRead; verifiedAt?: number | undefined; gaveUp?: true | undefined }
 
-/** The verified row of the task's current code, or undefined when there is none or it holds no list. ONE read, whatever the caller needs from it. */
+/**
+ * OP-HOLD 1225: what a look at the verified row found, so "read and not there" is never taken for "not read" (which reads again) nor for "read and failed" (which must fail closed): `found` (the row), `missing` (the read
+ * answered: no row, or a row holding no list), or `failed` (the read itself did not answer).
+ */
+export type VerifiedLook = { state: "found"; row: VerifiedRead } | { state: "missing" } | { state: "failed" };
+
+/** The verified row of the task's current code, or undefined when there is none or it holds no list. ONE read, whatever the caller needs from it. Throws when the read fails (`lookAtVerifiedRow` says so instead). */
 export async function verifiedRowOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined): Promise<VerifiedRead | undefined> {
   if (candidateDigest === undefined) return undefined;
-  const row = await deps.store.get(verifiedFilesKey((await workspaceKeys(deps, workspaceId)).workspaceKey, candidateDigest));
+  return verifiedReadOfRow(await deps.store.get(verifiedFilesKey((await workspaceKeys(deps, workspaceId)).workspaceKey, candidateDigest)));
+}
+
+/** What a stored verified row says (pure): undefined when there is no row or it holds no list. */
+export function verifiedReadOfRow(row: Record<string, unknown> | undefined): VerifiedRead | undefined {
   if (row === undefined || !Array.isArray(row["files"])) return undefined;
   const at = typeof row["verifiedAt"] === "string" ? Date.parse(row["verifiedAt"]) : Number.NaN;
-  return { read: { files: row["files"] as unknown as ChangedFilesRead["files"][number][], complete: row["complete"] === true }, ...(Number.isNaN(at) ? {} : { verifiedAt: at }) };
+  return { read: { files: row["files"], complete: row["complete"] === true }, ...(Number.isNaN(at) ? {} : { verifiedAt: at }), ...(row["testReviewGaveUp"] === true ? { gaveUp: true as const } : {}) };
+}
+
+/** The look a row the caller already holds amounts to (no read). */
+export function lookOfRow(row: Record<string, unknown> | undefined): VerifiedLook {
+  const read = verifiedReadOfRow(row);
+  return read === undefined ? { state: "missing" } : { state: "found", row: read };
+}
+
+/** `verifiedRowOf` as a look: the one read, its answer named (never throws). */
+export async function lookAtVerifiedRow(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined): Promise<VerifiedLook> {
+  try {
+    const row = await verifiedRowOf(deps, workspaceId, candidateDigest);
+    return row === undefined ? { state: "missing" } : { state: "found", row };
+  } catch {
+    return { state: "failed" };
+  }
 }
 
 /** The list read from the code host for the task's current code, when one was. */

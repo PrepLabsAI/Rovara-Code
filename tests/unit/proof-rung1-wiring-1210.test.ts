@@ -17,6 +17,7 @@ import { proofWithKeptTestRules, readKeptTestRules, reviewIsSettled, runTestRevi
 import { reviewRovaraTest } from "../../packages/broker/src/core/build-step/test-review.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { ORG } from "../support/service-host.js";
 
 // ---- the pure rules: weakest wins, one weak link blocks, (b) the refusal
@@ -424,6 +425,16 @@ function world(over: { call?: (prompt: string) => Promise<string>; meter?: () =>
   return { deps: deps as never, task: task as never, store, prompts, metered };
 }
 
+/**
+ * OP-HOLD 1225 (review finding 1): the code is published, its files verified and the reviews pass done with it (`testReviewGaveUp`: no further ask is made), as it is when the answers kept are read for good. Before that a review certain to be asked later is owed now (what is known without the list of files is
+ * held, `reviewsStillOwed`), so a state with no pull request and no verified row reads "being reviewed"; these cases are about what the rules say of the answers kept, which is read once the code is published and verified.
+ */
+async function published(deps: { store: MemoryDocumentStore }, workflow: WorkflowSnapshot): Promise<WorkflowSnapshot> {
+  const location = await workspaceKeys(deps as never, "ws-1");
+  await deps.store.put({ item: { ...verifiedFilesKey(location.workspaceKey, CODE.digest), entityType: "VERIFIED_FILES", candidateDigest: CODE.digest, complete: true, verifiedAt: now, files: files.files, testReviewsByPass: true, testReviewGaveUp: true } });
+  return WorkflowSnapshotSchema.parse({ ...workflow, pullRequests: [{ repositoryId: "sample", number: 1, url: "https://github.com/acme/sample/pull/1", headSha: "e".repeat(40), candidateDigest: CODE.digest, required: true, state: "OPEN" }] });
+}
+
 describe("runTestReviews asks once, through the install's call and meter, and keeps the answer", () => {
   // Kills: no call made; the review not metered as a code review; one call per requirement; asking again for the same code; the answer not reaching the proof.
   it("one review per owed requirement, metered, kept, never asked again, and the next read of the proof carries it", async () => {
@@ -448,8 +459,9 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const workflow = workflowOf();
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
     expect(prompts).toHaveLength(0);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
-    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_checked"], ["passed", "review_not_checked"]]);
+    const open = await published(deps, workflow);
+    const proof = await proofWithKeptTestRules(deps, task, open, baseProof);
+    expect(proofParts(open, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_checked"], ["passed", "review_not_checked"]]);
   });
 
   // Kills: an install with no reviewer wired blocking, or passing.
@@ -519,7 +531,8 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     await runTestReviews(deps, task, { workflow: workflowOf(), proof, read: files, files: patched });
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('"keepsBehaviour":true');
-    const rows = proofParts(workflowOf(), await proofWithKeptTestRules(deps, task, workflowOf(), proof), files)!.table.rows;
+    const open = await published(deps, workflowOf());
+    const rows = proofParts(open, await proofWithKeptTestRules(deps, task, open, proof), files)!.table.rows;
     expect(rows.map((row) => [row.result, row.ruleVerdict?.reason])).toEqual([["proven", "test_unchanged_passes_both"], ["passed", "test_passes_without_change"]]);
     // Not to keep: no flag, and the same reviewer fails the pass before and after.
     const plain = world({ call: async (prompt) => ruleReviewer(prompt) });
@@ -569,8 +582,9 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
     expect(kept?.reviews["check:ui#claim:1"]).toMatchObject({ ran: false });
     expect(kept?.reviews["check:api#claim:2"]).toMatchObject({ ran: false });
-    const proof = await proofWithKeptTestRules(deps, task, workflow, { ...baseProof, testProof: stampedProof });
-    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_set_up"], ["passed", "review_not_set_up"]]);
+    const open = await published(deps, workflow);
+    const proof = await proofWithKeptTestRules(deps, task, open, { ...baseProof, testProof: stampedProof });
+    expect(proofParts(open, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_set_up"], ["passed", "review_not_set_up"]]);
   });
 
   // Kills: a throw before the row was kept leaving the old reading (Proven): the stamp makes the read fail closed.
