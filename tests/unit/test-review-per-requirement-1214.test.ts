@@ -111,8 +111,7 @@ describe("calibration on the retest cells (one requirement the test does not ass
     const w = world(perRequirement(judgeEach));
     const plan = planOf(X11_FLAT);
     expect(await w.review(plan)).toBe("reviewed");
-    // OP-FIVE (1225): 14 requirements are asked 5 a call (the first ask is 3 calls, within half the head's count).
-    expect(w.prompts).toHaveLength(3);
+    expect(w.prompts).toHaveLength(2);
     const rows = await w.rows(plan);
     expect(rows).toHaveLength(14);
     expect(provenIds(rows)).toHaveLength(13);
@@ -138,12 +137,12 @@ describe("calibration on the retest cells (one requirement the test does not ass
     expect(rows.find((row) => row.claimId === "1")!.result).not.toBe("proven");
   });
 
-  it("X5 shape: 9 requirements, the __all__ / sorted() one fails: 8 Proven, in two calls of 5 and 4", async () => {
+  it("X5 shape: 9 requirements, the __all__ / sorted() one fails: 8 Proven, in one call", async () => {
     const w = world(perRequirement(judgeEach));
     const plan = planOf(X5);
     await w.review(plan);
     const rows = await w.rows(plan);
-    expect(w.prompts).toHaveLength(2);
+    expect(w.prompts).toHaveLength(1);
     expect(provenIds(rows)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8"]);
     expect(rows.find((row) => row.claimId === "9")!.ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
   });
@@ -209,13 +208,13 @@ describe("the reviewer can answer only for the ids it was given", () => {
     const w = world((prompt) => {
       const shown = promptRequirements(prompt).map((requirement) => requirement.id);
       const first = shown.includes("1");
-      // The first call passes its own ids, and forges passes for 11 and 12 (shown only in the last call) and for an id nobody has; the last call fails 11 and 12; the one between passes its own.
+      // The first call passes its own ids, and forges passes for 11 and 12 (shown only in the second call) and for an id nobody has; the second call fails 11 and 12.
       const answers = first ? [...shown.map((id) => ({ id, ...PASSED })), { id: "11", ...PASSED }, { id: "12", ...PASSED }, { id: "99", ...PASSED }]
-        : shown.includes("11") ? shown.map((id) => ({ id, ...PASSED, checks: { pass: false, reason: "does not assert the total" } })) : shown.map((id) => ({ id, ...PASSED }));
+        : shown.map((id) => ({ id, ...PASSED, checks: { pass: false, reason: "does not assert the total" } }));
       return JSON.stringify({ answers });
     });
     await w.review(plan);
-    expect(w.prompts.map((prompt) => promptRequirements(prompt).map((requirement) => requirement.id))).toEqual([["1", "2", "3", "4", "5"], ["6", "7", "8", "9", "10"], ["11", "12"]]);
+    expect(w.prompts.map((prompt) => promptRequirements(prompt).map((requirement) => requirement.id))).toEqual([["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["11", "12"]]);
     const kept = await readKeptTestRules(w.deps, await w.workspace(), CODE.digest);
     expect(Object.keys(kept!.reviews).sort()).toEqual(flatIds(plan.claims).map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
     const rows = await w.rows(plan);
@@ -312,7 +311,7 @@ describe("a kept answer stands only for the requirement and the words it was ask
     expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("unsettled");
     expect(provenIds(await w.rows(plan))).toEqual([]);
     expect(await w.review(plan)).toBe("reviewed");
-    expect(w.prompts.flatMap((prompt) => promptRequirements(prompt).map((requirement) => requirement.id))).toEqual(flatIds(plan.claims));
+    expect(promptRequirements(w.prompts[0]!).map((requirement) => requirement.id)).toEqual(flatIds(plan.claims));
     const row = await w.store.get(key);
     expect(row?.["reviewRules"]).toBe(TEST_REVIEW_RULES_VERSION);
     expect(Object.keys(row?.["reviews"] as object)).not.toContain(testReviewKey("proposed-1"));

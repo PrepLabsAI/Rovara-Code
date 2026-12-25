@@ -1,5 +1,5 @@
-// OP-FIVE (1225): the test review shows at most 5 requirements a call when the version's whole first ask stays within half the per-head call count, and 10, exactly as before, otherwise; a test review answer that stopped at its
-// length limit is asked once more (in groups of at most 5), and a second cut is final. The kind review and every other review keep their own shape; the per-head count is never passed.
+// OP-FIVE (1225): a test review answer that stopped at its length limit is its own failure, asked once more in groups of at most 5 (every first ask stays 10 a call, as mainline), and a second cut is final; an outage does not
+// use up the re-ask. The kind review and every other review keep their own shape; the per-head count is never passed.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, type PlanClaim, type PlanDocument } from "@agentx/contracts";
@@ -7,8 +7,8 @@ import { TierReviewAnswerCut, TierReviewCapError, type CheckingModel, type TierR
 import { REVIEWER_CALLS_PER_HEAD_MAX, reserveReviewerCall, reviewerCallsPk } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
-import { TEST_REVIEW_ATTEMPTS_MAX, callSizeOf, claimTextsOf, readKeptTestRules, reviewIsSettled, runTestReviews, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
-import { ANSWER_CUT, ANSWER_CUT_AGAIN, REQUIREMENTS_PER_CALL_MAX, REQUIREMENTS_PER_CALL_SMALL, requirementChunksOf, reviewCallPromptBytes, reviewRovaraTest, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
+import { TEST_REVIEW_ATTEMPTS_MAX, claimTextsOf, readKeptTestRules, reviewIsSettled, runTestReviews, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { ANSWER_CUT, ANSWER_CUT_AGAIN, REQUIREMENTS_PER_CALL_MAX, REQUIREMENTS_PER_CALL_SMALL, reviewCallPromptBytes, reviewRovaraTest, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
 import { reviewKinds } from "../../packages/broker/src/core/build-step/kind-review.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
@@ -75,84 +75,55 @@ const reqs = (count: number) => Array.from({ length: count }, (_unused, index) =
 const direct = (requirements: ReturnType<typeof reqs>, extra: Record<string, unknown> & { call: TierReviewCall }): TestReviewInput => ({ model: MODEL, requirements, testDiff: "+test('x', () => {})\n", results: { items: [] } as never, meter: async () => true, ...extra });
 
 describe("how many requirements one test review call shows", () => {
-  // Kills: a changed default (a caller that says nothing must be asked as mainline asks), and a size that is not the one the caller picked.
-  it("a review that is given no size is asked 10 a call, as before; given 5 it is asked 5", async () => {
+  // Kills: a first ask that is not 10 a call (a smaller one spends the per-head count twice as fast when the provider fails), and a re-ask that is not in groups of 5.
+  it("every first ask is 10 a call, as mainline; a requirement asked after a cut answer is asked 5 a call, mixed lists by kind", async () => {
     const sizes: number[] = [];
     const call = async (input: { prompt: string }) => { sizes.push(promptRequirements(input.prompt).length); return JSON.stringify({ answers: [] }); };
     await reviewRovaraTest(direct(reqs(12), { call }));
     expect(sizes.sort((a, b) => a - b)).toEqual([2, 10]);
     sizes.length = 0;
-    await reviewRovaraTest(direct(reqs(12), { call, perCall: REQUIREMENTS_PER_CALL_SMALL }));
-    expect(sizes.sort((a, b) => a - b)).toEqual([2, 5, 5]);
+    await reviewRovaraTest(direct(reqs(10), { call, afterCut: new Set(reqs(10).map((entry) => entry.id)) }));
+    expect(sizes).toEqual([5, 5]);
+    sizes.length = 0;
+    await reviewRovaraTest(direct(reqs(12), { call, afterCut: new Set(["1", "2", "3"]) }));
+    expect(sizes.sort((a, b) => a - b)).toEqual([3, 9]);
     expect(REQUIREMENTS_PER_CALL_SMALL).toBe(5);
     expect(REQUIREMENTS_PER_CALL_MAX).toBe(10);
   });
 
-  // Kills: a size picked from the unsettled part, a cut count above the half, and a size that ignores the kind review's calls that share the head.
-  it("is 5 only while the version's whole first ask is within half the per-head count, kind review calls included; else 10", () => {
-    const half = REVIEWER_CALLS_PER_HEAD_MAX / 2;
-    const group = (count: number) => reqs(count);
-    expect(callSizeOf([group(12)], [])).toBe(5);
-    expect(callSizeOf([group(5 * half)], [])).toBe(5);
-    expect(callSizeOf([group(5 * half + 1)], [])).toBe(10);
-    expect(callSizeOf([group(5 * half)], reqs(1)), "one kind call over the half").toBe(10);
-    expect(callSizeOf([group(5 * (half - 1))], reqs(1))).toBe(5);
-    expect(callSizeOf([group(5), group(5), group(5)], [])).toBe(5);
-    expect(callSizeOf([], [])).toBe(5);
-  });
-
-  // Kills: any plan size that loses something it has today: the small size is chosen only when its first ask stays within the half, and every other plan makes exactly the calls mainline makes.
-  it("makes either at most half the per-head count's calls at 5, or exactly mainline's calls; the same as mainline for 2 checks x 41 and 8 x 11", () => {
-    const callsAt = (groups: ReturnType<typeof reqs>[], size: number): number => groups.reduce((total, group) => total + requirementChunksOf(group, 4_000, size).length, 0);
-    const plans: ReturnType<typeof reqs>[][] = [[reqs(41), reqs(41)], Array.from({ length: 8 }, () => reqs(11)), [reqs(50), reqs(50)], [reqs(12)], [reqs(40), reqs(40)], Array.from({ length: 8 }, () => reqs(10)), Array.from({ length: 4 }, () => reqs(20))];
-    for (const groups of plans) {
-      const size = callSizeOf(groups, []);
-      const label = JSON.stringify(groups.map((group) => group.length));
-      if (size === 5) expect(callsAt(groups, 5), label).toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX / 2);
-      else expect(callsAt(groups, size), label).toBe(callsAt(groups, 10));
-    }
-    for (const groups of [[reqs(41), reqs(41)], Array.from({ length: 8 }, () => reqs(11))]) expect(callsAt(groups, callSizeOf(groups, []))).toBe(callsAt(groups, 10));
-    expect(callSizeOf([reqs(12)], [])).toBe(5);
-  });
-
-  // Kills: the time estimate reading a different chunking than the call makes (a review started that the pass's time cannot cover, or put off for nothing).
+  // Kills: the time estimate reading a different chunking than the call makes.
   it("the estimate's prompt size reads the same chunks the calls are made with", () => {
-    const input = { model: MODEL, testDiff: "+test('x', () => {})\n", results: { items: [] } as never, requirements: reqs(12) };
-    const at10 = reviewCallPromptBytes(input)!;
-    const at5 = reviewCallPromptBytes({ ...input, perCall: 5 })!;
-    expect(at5).toBeLessThan(at10);
-    expect(reviewCallPromptBytes({ ...input, perCall: 10 })).toBe(at10);
+    const input = { model: MODEL, testDiff: "+test('x', () => {})\n", results: { items: [] } as never, requirements: reqs(10) };
+    expect(reviewCallPromptBytes({ ...input, afterCut: new Set(["1"]) })!).toBeLessThanOrEqual(reviewCallPromptBytes(input)!);
+    expect(reviewCallPromptBytes({ ...input, afterCut: new Set(input.requirements.map((entry) => entry.id)) })!).toBeLessThan(reviewCallPromptBytes(input)!);
   });
 });
 
-describe("the whole run: the size is chosen once for the version", () => {
-  // Kills: 12 requirements still asked as 10 + 2.
-  it("12 requirements make 3 calls of 5, 5 and 2, all kept as answers", async () => {
-    const w = world(answerAll);
-    const plan = planOf(many(12));
-    await w.review(plan);
-    expect(w.shown().sort((a, b) => a - b)).toEqual([2, 5, 5]);
-    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled");
-    expect(await w.headCount()).toBe(3);
+describe("the whole run: first asks are 10 a call, so an outage costs what it costs on mainline", () => {
+  // Kills: any smaller first ask.
+  it("12 requirements make 2 calls (10 and 2) and 41 make 5", async () => {
+    const small = world(answerAll);
+    await small.review(planOf(many(12)));
+    expect(small.shown().sort((a, b) => a - b)).toEqual([2, 10]);
+    const wide = world(answerAll);
+    await wide.review(planOf(many(41)));
+    expect(wide.shown().sort((a, b) => a - b)).toEqual([1, 10, 10, 10, 10]);
   });
 
-  // Kills: a plan the half does not cover being changed from mainline: 41 requirements (9 calls at 5) stay 10 a call.
-  it("a version whose first ask would pass the half stays at 10 a call: 41 requirements make 5 calls", async () => {
-    const w = world(answerAll);
-    await w.review(planOf(many(41)));
-    expect(w.shown().sort((a, b) => a - b)).toEqual([1, 10, 10, 10, 10]);
-  });
-
-  // Kills: a size derived from what is left (unsettled): after two outages of 10, the leftovers would be 20 and flip to 5 a call (4 calls); the version's size stays 10 (2 calls).
-  it("a later pass that only asks leftovers keeps the version's size", async () => {
-    const w = world((prompt, call) => (call < 2 ? OUTAGE() : answerAll(prompt, call)));
-    const plan = planOf(many(41));
-    await w.review(plan);
-    expect(w.shown()).toHaveLength(5);
-    const before = w.prompts.length;
-    await w.review(plan);
-    expect(w.shown().slice(before)).toEqual([10, 10]);
-  });
+  // Kills: a first ask that spends the 16 calls faster when the provider fails before sending: each refused call is tried again after a second and both tries are counted. Mainline proves all of these after the failed passes:
+  // 16 and 30 requirements after two failed passes, 36 and 40 after one; the count it used is the one asserted.
+  for (const [count, failedPasses] of [[16, 2], [30, 2], [36, 1], [40, 1]] as const) {
+    it(`${String(count)} requirements: ${String(failedPasses)} failed pass(es) then a healthy one prove all of them, using exactly mainline's calls`, async () => {
+      const w = world((prompt, call) => (call < Math.ceil(count / 10) * failedPasses * 2 ? (() => { throw new Error("429"); })() : answerAll(prompt, call)));
+      const plan = planOf(many(count));
+      for (let pass = 0; pass < failedPasses + 1; pass += 1) await w.review(plan);
+      const calls = Math.ceil(count / 10);
+      expect(await w.headCount()).toBe(calls * 2 * failedPasses + calls);
+      expect(await w.headCount()).toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX);
+      expect(new Set(Object.values(await w.failures()))).toEqual(new Set(["ran"]));
+      expect(Object.keys(await w.failures())).toHaveLength(count);
+    }, 30_000);
+  }
 });
 
 describe("a test review answer that stopped at its length limit", () => {
@@ -169,18 +140,18 @@ describe("a test review answer that stopped at its length limit", () => {
 
   // Kills: a cut answer read as sent_unanswered (final) or as malformed; and a cut chunk that spoils the answered chunks of the same review.
   it("is its own failure for the requirements of the call that was cut, and the other calls keep their answers", async () => {
-    const result = await reviewRovaraTest(direct(reqs(12), { perCall: 5, call: async (input: { prompt: string }) => (promptRequirements(input.prompt).some((entry) => entry.id === "1") ? CUT() : answerAll(input.prompt, 0)) }));
-    expect(Object.entries(result).filter(([, outcome]) => outcome.ran === false).map(([id]) => id).sort()).toEqual(["1", "2", "3", "4", "5"]);
-    for (const id of ["1", "2", "3", "4", "5"]) expect(result[id]).toEqual({ ran: false, failure: ANSWER_CUT });
-    expect(result["6"]!.ran).toBe(true);
+    const result = await reviewRovaraTest(direct(reqs(12), { call: async (input: { prompt: string }) => (promptRequirements(input.prompt).some((entry) => entry.id === "1") ? CUT() : answerAll(input.prompt, 0)) }));
+    expect(Object.entries(result).filter(([, outcome]) => outcome.ran === false).map(([id]) => id).sort()).toEqual(["1", "10", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    for (const id of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]) expect(result[id]).toEqual({ ran: false, failure: ANSWER_CUT });
+    expect(result["11"]!.ran).toBe(true);
   });
 
   // Kills: a re-ask in the first ask's size (10): a cut 10 is asked again as two fives, the rest of a mixed list at the version's size.
   it("a cut call of 10 is asked once more as two calls of 5", async () => {
     const w = world((prompt, call) => (call === 0 ? CUT() : answerAll(prompt, call)));
-    const plan = planOf(many(41));
+    const plan = planOf(many(12));
     await w.review(plan);
-    expect(w.shown().sort((a, b) => a - b)).toEqual([1, 10, 10, 10, 10]);
+    expect(w.shown().sort((a, b) => a - b)).toEqual([2, 10]);
     const before = w.prompts.length;
     await w.review(plan);
     expect(w.shown().slice(before)).toEqual([5, 5]);
@@ -243,4 +214,18 @@ describe("a test review answer that stopped at its length limit", () => {
     const rows = await w.rows(plan);
     expect(rows.map((row) => row.ruleVerdict?.result)).toEqual(["could_not_check", "could_not_check"]);
   });
+
+  // Kills: the worst case with cut answers AND a failing provider: the first ask is cut, then every call is refused before it is sent (each tried twice, both counted). The count is never passed, every requirement ends "couldn't check"
+  // (never Proven), and the review ends by itself.
+  it("every answer cut, then the provider failing: the per-head count is never passed and nothing is Proven", async () => {
+    const plan = planOf(many(40));
+    const w = world((_prompt, call) => (call < 4 ? CUT() : (() => { throw new Error("429"); })()));
+    for (let pass = 0; pass < 6; pass += 1) { await w.review(plan); expect(await w.headCount()).toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX); }
+    expect(new Set(Object.values(await w.failures()))).toEqual(new Set([ANSWER_CUT]));
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled");
+    expect((await w.rows(plan)).every((row) => row.ruleVerdict?.result === "could_not_check")).toBe(true);
+    const settledAt = w.prompts.length;
+    await w.review(plan);
+    expect(w.prompts.length, "settled: nothing more is asked").toBe(settledAt);
+  }, 60_000);
 });

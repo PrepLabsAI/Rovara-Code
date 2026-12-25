@@ -89,9 +89,7 @@ export interface TestReviewInput {
   /** Batch P (P2, C3a): the whole text of the files `results.keptTests` are in, read at the head (`test-review-run.ts` `keptTestFilesOf`), bounded. */
   keptTestFiles?: readonly ReviewContextFile[] | undefined;
   results: TestReviewResults;
-  /** OP-FIVE: how many requirements one call shows, chosen once for the code (`test-review-run.ts` `callSizeOf`). Absent: `REQUIREMENTS_PER_CALL_MAX`, as before. */
-  perCall?: number | undefined;
-  /** OP-FIVE: the ids whose earlier answer was cut: they are asked in calls of at most `REQUIREMENTS_PER_CALL_SMALL` whatever `perCall` is. */
+  /** OP-FIVE: the ids whose earlier answer was cut: they are asked in calls of at most `REQUIREMENTS_PER_CALL_SMALL`; every first ask is `REQUIREMENTS_PER_CALL_MAX` a call, as before. */
   afterCut?: ReadonlySet<string> | undefined;
   timeoutMs?: number | undefined;
   /** `timeoutMs` is the pass's remaining time less a commit margin (`test-review-run.ts`), not the reviewer's own: a call it cuts is `CUT_SHORT` (asked again), never `SENT_UNANSWERED` (final). */
@@ -113,7 +111,7 @@ export type TestReviewAnswers = Record<string, TestReviewOutcome>;
  */
 export const REQUIREMENTS_PER_CALL_MAX_CHARS = 4_000;
 export const REQUIREMENTS_PER_CALL_MAX = 10;
-/** OP-FIVE: the smaller call: chosen for a version whose whole first ask stays within half the per-head call count (`callSizeOf`), and the most a requirement whose answer was cut is asked with again. The kind review never uses it. */
+/** OP-FIVE: the most a requirement whose answer was cut is asked with again (the first ask is always `REQUIREMENTS_PER_CALL_MAX`: a smaller first ask spends the per-head call count faster when the provider fails). The kind review never uses it. */
 export const REQUIREMENTS_PER_CALL_SMALL = 5;
 
 /** The requirements split into the calls that show them, in order, each requirement whole and in exactly one call. */
@@ -130,11 +128,10 @@ export function requirementChunksOf<T extends { text: string }>(requirements: re
   return chunks;
 }
 
-/** The calls a review is made in: the requirements asked after a cut answer in calls of at most `REQUIREMENTS_PER_CALL_SMALL`, every other in calls of `perCall`. With neither set, exactly `requirementChunksOf`'s. */
-function callChunksOf(input: Pick<TestReviewInput, "perCall" | "afterCut">, requirements: readonly ReviewedRequirement[]): ReviewedRequirement[][] {
-  const size = input.perCall ?? REQUIREMENTS_PER_CALL_MAX;
+/** The calls a review is made in: every requirement in calls of `REQUIREMENTS_PER_CALL_MAX`, except those asked after a cut answer, in calls of at most `REQUIREMENTS_PER_CALL_SMALL`. With none cut, exactly `requirementChunksOf`'s. */
+function callChunksOf(input: Pick<TestReviewInput, "afterCut">, requirements: readonly ReviewedRequirement[]): ReviewedRequirement[][] {
   const cutBefore = (requirement: ReviewedRequirement): boolean => input.afterCut?.has(requirement.id) === true;
-  return [...requirementChunksOf(requirements.filter((requirement) => !cutBefore(requirement)), REQUIREMENTS_PER_CALL_MAX_CHARS, size), ...requirementChunksOf(requirements.filter(cutBefore), REQUIREMENTS_PER_CALL_MAX_CHARS, Math.min(size, REQUIREMENTS_PER_CALL_SMALL))];
+  return [...requirementChunksOf(requirements.filter((requirement) => !cutBefore(requirement))), ...requirementChunksOf(requirements.filter(cutBefore), REQUIREMENTS_PER_CALL_MAX_CHARS, REQUIREMENTS_PER_CALL_SMALL)];
 }
 
 /**
