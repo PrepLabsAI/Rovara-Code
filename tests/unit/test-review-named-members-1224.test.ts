@@ -421,7 +421,7 @@ describe("review of the member check: nothing reads better than before, and one 
   it("a long list of members is cut short with a count, and the reason still says what is wrong", () => {
     const names = Array.from({ length: 8 }, (_, index) => `${"/admin/reports/".repeat(4)}${index}`);
     const outcome = outcomeOfReply({ ...ANSWERS, members: names.map((name) => member(name, null)) }, diffOf(MASKED_MAX_PATCH));
-    expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/ and 6 more: no line in the test exercises it$/u) } } });
+    expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/ and 6 more: no line in the test exercises it$/u) as string } } });
   });
 
   // Kills: the prompt asking for every line of every member (8 members with three lines each are 24 entries: over the 16 Rovara reads, so a good answer was malformed and final), and silence on more than 8 members.
