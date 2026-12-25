@@ -72,7 +72,7 @@ import { ProviderNotConfiguredError, ProviderUnavailableError, slackWorkspaceHin
 import type { SlackDirectory } from "./slack-directory.js";
 import { createSignInLinks } from "./sign-in-links.js";
 import { createIdentityLinkOffers, linkFamily } from "./identity-link-offer.js";
-import { indexSignInEmail } from "./identity-email-index.js";
+import { indexSignInEmail, verifiedEmailHash } from "./identity-email-index.js";
 import { createPersonSecurity } from "./person-security.js";
 import { deviceHintOf } from "./device-hint.js";
 import { adoptNewCompany, companyMayMint as mayMint, mintSession } from "./session-mint.js";
@@ -387,7 +387,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       issuer: config.issuer, subject: session.developerId, amr: session.amr, env: config.env, sessionId: session.sessionId, now: deps.now(),
       ...(client === undefined ? {} : { client: { clientId: client.clientId, audience: client.audience, scopes: (session.scopes ?? []).filter((scope) => client.scopes?.includes(scope as ClientScope) === true) } }),
     });
-  const sessionMethodLive = (session: SessionRecord) => enabledMethods(deps).includes(session.amr) && !startedBeforeMethodOn(session.startedAt, methodSince(config, session.amr));
+  const sessionMethodLive = (session: Pick<SessionRecord, "amr" | "startedAt">) => enabledMethods(deps).includes(session.amr) && !startedBeforeMethodOn(session.startedAt, methodSince(config, session.amr));
   // DEC 254w: connecting a second sign-in method to the signed-in person (sign-in-links.ts).
   const signInLinks = createSignInLinks({
     store, company: () => deps.company, provider, methodEnabled: (method) => enabledMethods(deps).includes(method),
@@ -757,6 +757,12 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     }
   }
 
+  function githubGrantProof(method: string, installProvider: boolean, merged: boolean, email: string | undefined) {
+    if (method !== "github" || !installProvider || merged) return {};
+    const githubPrimaryHash = verifiedEmailHash(email);
+    return githubPrimaryHash === undefined ? {} : { githubPrimaryHash };
+  }
+
   async function runSignIn(method: DeveloperSignInMethod, request: AuthRequestRecord, code: string | null, outcome: SignInOutcome, providerError: string | null = null): Promise<HttpResult> {
     const client = (params: Record<string, string>) => toClient(request.clientRedirectUri, { ...params, state: request.clientState });
     if (request.browserReturnTo !== undefined && !REVIEW_RETURN_TO.test(request.browserReturnTo)) return page(400, "Invalid review link", ["Open the review from Slack and sign in again."]);
@@ -933,6 +939,8 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       outcome.successLog = { event: "signin.browser_succeeded", method, developerId };
       return response;
     }
+    // Bind the verified primary email to THIS grant. Never inherit one from a previous sign-in or linked identity.
+    const githubProof = githubGrantProof(method, installProvider, merged, identity.email);
     const grant: CodeGrant & { codeChallenge: string; redirectUri: string } = {
       developerId, amr: method, ...(merged && signedInId !== developerId ? { signedInId } : {}), ...(slackUserId === undefined ? {} : { slackUserId }), codeChallenge: request.codeChallenge, redirectUri: request.clientRedirectUri,
       ...(request.clientId === undefined ? {} : { clientId: request.clientId }),
@@ -940,6 +948,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       ...deviceField(request),
       ...(companyId === undefined ? {} : { companyId }),
       ...(installMethod ? { installMethod: true as const } : {}),
+      ...githubProof,
       ...(joinedByInvite ? { joinedByInvite: true as const } : {}),
       // FR-005: only a company sign-in can make an administrator; only the install issuer can make an install-wide administrator (T3).
       // DEC 254b (a), #1650: and only into the install's own company (#1612); a member of another company signed in through the shared method never is one.
@@ -1237,7 +1246,11 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     if ("kind" in event) {
       if (event.kind === "slack-install") return deps.slackInstall === undefined ? { ok: false, error: "not_set_up" } : deps.slackInstall(event);
       if (deps.companyImport !== undefined && (event.kind === "company-import" || event.kind === "company-import-undo")) return companyImportOperator({ store: deps.companyImport, log: deps.log }, event);
-      if (deps.company !== undefined && typeof event.kind === "string" && event.kind.startsWith("company-")) return companyOperator({ store: deps.company, ...(deps.companyInvites === undefined ? {} : { invites: deps.companyInvites }), ...(deps.installCompany === undefined ? {} : { installCompany: deps.installCompany }), join: deps.companyJoin, clients: store, now: deps.now, log: deps.log }, event);
+      if (deps.company !== undefined && typeof event.kind === "string" && event.kind.startsWith("company-")) return companyOperator({ store: deps.company, ...(deps.companyInvites === undefined ? {} : { invites: deps.companyInvites }), ...(deps.installCompany === undefined ? {} : { installCompany: deps.installCompany }), join: deps.companyJoin, clients: store,
+        signup: { clients: store, methodLive: sessionMethodLive, async noLinkOffer(developerId, sessionId) {
+          const status = await identityLinks.status({ kind: "identity-link-status", developerId, sessionId });
+          return status.ok && (status.state === "none" || status.state === "declined");
+        } }, now: deps.now, log: deps.log }, event);
       // DEC 254w: connected sign-ins. Each checks the caller's own live session in this table.
       // AUTH-SESSIONS: also the person's sessions and sign-in alerts. Each checks the caller's own live session in this table.
       const accountOp = Object.hasOwn(accountOps, event.kind) ? accountOps[event.kind] : undefined;

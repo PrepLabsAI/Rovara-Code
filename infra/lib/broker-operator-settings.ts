@@ -3,6 +3,7 @@
 //  - BrokerMemoryMb: the function's memory (Lambda gives CPU in proportion to memory). The default is the 512 MB `packagedFunction` has always given the broker, so only an operator who sets it changes it.
 //  - BrokerSdkTracing: "true" makes the broker wrap its DynamoDB and S3 clients with X-Ray capture (packages/broker/src/aws/sdk-tracing.ts). It is packed to the broker as `bt`; "false" loads nothing.
 import { CfnParameter, Token, type Stack } from "aws-cdk-lib";
+import { INSTALL_ROWS } from "@agentx/contracts";
 
 /** The sizes the memory parameter allows, in MB. 1769 is one full vCPU: list requests are CPU-bound (measured on beta 2026-12-09). */
 export const BROKER_MEMORY_MB_VALUES = ["512", "1024", "1536", "1769", "2048"] as const;
@@ -16,19 +17,19 @@ export interface BrokerOperatorSettings {
   readonly memorySize: number;
 }
 
+/**
+ * The one place a control plane switch becomes a CloudFormation parameter FROM ITS INSTALL ROW: the id is the row's parameter name, and the default, the allowed values and the description are the row's, so the template and
+ * the row cannot say two things. Declares the broker's two operator settings below and the two public-work switches (PublicRuns, RovaraPublicSignup). A row that is not a choice on the control plane has no parameter to declare.
+ */
+export function declareRowParameter(stack: Stack, parameter: string): CfnParameter {
+  const row = INSTALL_ROWS.find((each) => each.install.part === "control-plane" && each.install.parameter === parameter);
+  if (row === undefined || row.type.kind !== "choice") throw new Error(`${parameter} has no choice row on the control plane`);
+  return new CfnParameter(stack, parameter, { type: "String", default: row.default, allowedValues: [...row.type.values], description: row.words });
+}
+
 /** Declares both parameters on the control plane stack, once. */
 export function declareBrokerOperatorSettings(stack: Stack): BrokerOperatorSettings {
-  const memoryMb = new CfnParameter(stack, "BrokerMemoryMb", {
-    type: "String",
-    default: BROKER_MEMORY_MB_DEFAULT,
-    allowedValues: [...BROKER_MEMORY_MB_VALUES],
-    description: "The broker function's memory in MB (512, 1024, 1536, 1769 or 2048; the default, 512, is today's size). Lambda gives CPU in proportion to memory, so more memory makes each request faster and costs more per second",
-  });
-  const sdkTracing = new CfnParameter(stack, "BrokerSdkTracing", {
-    type: "String",
-    default: "false",
-    allowedValues: ["true", "false"],
-    description: "true: the broker records each of its DynamoDB and S3 calls as an X-Ray subsegment, so a trace shows where a request's time went; false (the default): nothing is recorded and nothing changes",
-  });
+  const memoryMb = declareRowParameter(stack, "BrokerMemoryMb");
+  const sdkTracing = declareRowParameter(stack, "BrokerSdkTracing");
   return { memoryMb, sdkTracing, memorySize: Token.asNumber(memoryMb.valueAsString) };
 }

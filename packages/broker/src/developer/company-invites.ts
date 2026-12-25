@@ -2,12 +2,26 @@
 // the sign-in Lambda makes every write here. A code is stored only as its SHA-256 (the CLI makes the code and sends the
 // hash); no row, answer or log line ever holds the code. Every write commits with its audit row in one transaction.
 import { readingMembership } from "../core/membership-read.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { CompanySelfServeNameSchema, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteExpiryHoursSchema, OrgIdSchema, companyInviteCodeId, type CompanyInviteList, type CompanyInviteView } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
 import { CompanyPersonId, CompanyRecord, companyKey, generateCompanyId, type CompanySignInStore } from "./company-membership.js";
+import { CompanyJoinStore, effectiveJoinStatus } from "./company-join.js";
+import { sessionBindingOf } from "./session-binding.js";
+import { sessionRowKey } from "./identity-link-offer.js";
+import { signupSession, type SignupChecks } from "./github-signup.js";
+
+export const PUBLIC_SIGNUP_KEY = { pk: "COMPANY_SELF_SERVE", sk: "PUBLIC_SIGNUP_V1" };
+export const signupClaimKey = (personId: string) => ({ pk: `PUBLIC_SIGNUP#${CompanyPersonId.parse(personId)}`, sk: "CLAIM" });
+const nameHash = (name: string) => createHash("sha256").update(name).digest("hex");
+const PublicSetting = z.object({ entityType: z.literal("PUBLIC_SIGNUP_SETTING"), open: z.boolean(), updatedAt: z.iso.datetime(), policy: z.literal(1) }).strict();
+const SignupClaim = z.object({ entityType: z.literal("PUBLIC_SIGNUP_CLAIM"), companyId: z.string().regex(/^org_plg1[a-z0-9]{16}$/), personId: CompanyPersonId,
+  requestId: z.uuid(), nameHash: z.string().regex(/^[a-f0-9]{64}$/), policy: z.literal(1), mode: z.literal("github"), initialFunding: z.literal("pending"), createdAt: z.iso.datetime() }).strict();
+const DeclinedLink = z.object({ entityType: z.literal("IDENTITY_LINK_SESSION"), developerId: CompanyPersonId, declinedAt: z.iso.datetime(), activeLinkId: z.undefined().optional(), finishedAt: z.undefined().optional() });
+type GithubCreation = { kind: "company-github-create"; personId: string; sessionId: string; name: string; requestId: string };
+type GithubCheck = { kind: "company-github-check"; personId: string; sessionId: string };
 
 type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
 /** One partition for every code, so the operator's list is one bounded query. */
@@ -32,9 +46,18 @@ export const CompanyInviteRecord = z.object({
 type InviteRecord = z.infer<typeof CompanyInviteRecord>;
 const SelfServeRecord = z.object({ entityType: z.literal("COMPANY_SELF_SERVE_SETTING"), open: z.boolean(), updatedAt: z.iso.datetime(), updatedBy: Actor }).strict();
 
-export type SelfCreateResult = { ok: true; companyId: string; companyName: string } | { ok: false; error: "refused" | "already_member" | "rate_limited" | "unavailable" };
+export type SelfCreateResult = { ok: true; companyId: string; companyName: string } | { ok: false; error: "refused" | "already_member" | "conflict" | "rate_limited" | "unavailable" };
 const unavailable = () => new Error("company invites unavailable");
 const conditional = (error: unknown) => error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException");
+// A conflict or service failure is retryable, even if another item in the same transaction failed a condition.
+function conditionLost(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "ConditionalCheckFailedException") return true;
+  const reasons = (error as { CancellationReasons?: { Code?: string }[] }).CancellationReasons;
+  return error.name === "TransactionCanceledException" && Array.isArray(reasons)
+    && reasons.some((item) => item.Code === "ConditionalCheckFailed")
+    && reasons.every((item) => item.Code === "None" || item.Code === "ConditionalCheckFailed");
+}
 const strip = (item: unknown, key: { pk: string; sk: string }): unknown => {
   if (item === null || typeof item !== "object") return item;
   const { pk, sk, ...rest } = item as Record<string, unknown>;
@@ -46,7 +69,7 @@ export class CompanyInviteStore {
    * `selfServeAllowed`: always given. False: every create is the uniform refusal, whatever the stored setting says. #1614: the deployment passes true (there is no stack switch
    * any more), so the stored self-serve setting decides, behind an operator's invite code.
    */
-  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number; company: CompanySignInStore; selfServeAllowed: boolean; newCompanyId?: () => string }) {}
+  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number; company: CompanySignInStore; selfServeAllowed: boolean; publicSignup?: boolean; newCompanyId?: () => string }) {}
   private iso() { return new Date(this.input.now()).toISOString(); }
   private seconds() { return Math.floor(this.input.now() / 1000); }
   private async get(key: { pk: string; sk: string }): Promise<unknown> {
@@ -54,7 +77,7 @@ export class CompanyInviteStore {
     if (answer.Item !== undefined && Buffer.byteLength(JSON.stringify(answer.Item)) > 409_600) throw unavailable();
     return answer.Item;
   }
-  private audit(event: "company-invite-create" | "company-invite-revoke" | "company-invite-use" | "company-self-serve-set", fields: { codeId?: string; createdBy: string; companyId?: string; personId?: string; open?: boolean }): Write {
+  private audit(event: "company-invite-create" | "company-invite-revoke" | "company-invite-use" | "company-self-serve-set" | "company-public-signup-set" | "company-github-create", fields: { mode?: "github" | "invite"; policy?: 1; codeId?: string; createdBy: string; companyId?: string; personId?: string; open?: boolean }): Write {
     return { Put: { TableName: this.input.tableName, ConditionExpression: "attribute_not_exists(pk)",
       Item: { pk: INVITE_LOG_PK, sk: `${this.iso()}#${randomUUID()}`, entityType: "COMPANY_INVITE_LOG", event, at: this.iso(), ...fields } } };
   }
@@ -141,6 +164,111 @@ export class CompanyInviteStore {
     return developer === undefined || (developer.entityType === "DEVELOPER" && developer.revoked === false && developer.companyless === true && developer.mergedInto === undefined);
   }
 
+  /** Both creation modes write identical ownership records. The membership key belongs to the person across all companies. */
+  private ownership(personId: string, companyId: string, name: string, at: string): Write[] {
+    const TableName = this.input.tableName;
+    const company = CompanyRecord.parse({ entityType: "COMPANY", companyId, name, status: "active", createdAt: at, createdBy: "self-serve", selfServedBy: personId });
+    const membership = { entityType: "COMPANY_MEMBERSHIP" as const, personId, companyId, role: "owner" as const, joinedAt: at, joinedVia: "self-serve" as const };
+    return [
+      { Put: { TableName, Item: { ...companyKey(companyId), ...company }, ConditionExpression: "attribute_not_exists(pk)" } },
+      { Put: { TableName, Item: { ...membershipKey(personId), ...membership }, ConditionExpression: "attribute_not_exists(pk)" } },
+      { Put: { ...this.input.company.memberMirror(membership).Put!, ConditionExpression: "attribute_not_exists(pk)" } },
+      this.input.company.eventStep({ action: "company.self_created", company: companyId, at, actor: personId, people: [personId] }),
+      { ConditionCheck: { TableName, Key: SELF_SERVE_KEY, ConditionExpression: "attribute_not_exists(pk) OR (entityType = :type AND #open = :yes)",
+        ExpressionAttributeNames: { "#open": "open" }, ExpressionAttributeValues: { ":yes": true, ":type": "COMPANY_SELF_SERVE_SETTING" } } },
+    ];
+  }
+
+  /** Operator-only, independent of existing invitation creation. Once introduced the row remains even while paused. */
+  async setPublicSignup(open: boolean): Promise<void> {
+    if (open && !this.input.publicSignup) throw unavailable();
+    const record = PublicSetting.parse({ entityType: "PUBLIC_SIGNUP_SETTING", open, updatedAt: this.iso(), policy: 1 });
+    await this.commit([{ Put: { TableName: this.input.tableName, Item: { ...PUBLIC_SIGNUP_KEY, ...record } } },
+      this.audit("company-public-signup-set", { createdBy: "operator", open })]);
+  }
+
+  /** A retry may recover an existing result even during a pause. A claim alone never confers current ownership. */
+  private async recover(input: GithubCreation | GithubCheck, raw: unknown, sessionCompany: string | undefined): Promise<SelfCreateResult> {
+    if (input.kind === "company-github-check") return { ok: false, error: "refused" };
+    const claim = SignupClaim.safeParse(strip(raw, signupClaimKey(input.personId)));
+    if (!claim.success || claim.data.personId !== input.personId || claim.data.requestId !== input.requestId) return { ok: false, error: "already_member" };
+    const { companyId } = claim.data;
+    const [member, company] = await Promise.all([this.input.company.membership(input.personId), this.get(companyKey(companyId))]);
+    const record = CompanyRecord.safeParse(company);
+    if (!record.success || record.data.selfServedBy !== input.personId || record.data.companyId !== companyId
+      || (sessionCompany !== undefined && sessionCompany !== companyId) || member?.companyId !== companyId || member.revokedAt !== undefined || member.role !== "owner") return { ok: false, error: "refused" };
+    if (claim.data.nameHash !== nameHash(input.name)) return { ok: false, error: "conflict" };
+    return { ok: true, companyId, companyName: record.data.name };
+  }
+
+  /** The read-only offer and the explicit submit share all admission checks. Fail closed on missing or incomplete evidence. */
+  async github(input: GithubCreation | GithubCheck, checks: SignupChecks): Promise<SelfCreateResult | { ok: true; eligible: boolean }> {
+    const { personId, sessionId } = input;
+    const denied = { ok: false as const, error: "refused" as const };
+    if (input.kind === "company-github-check" && !this.input.publicSignup) return denied;
+    try {
+      const proof = await signupSession(checks, personId, sessionId, this.input.now(), (key) => this.get(key));
+      if (proof === undefined) return denied;
+      const claimKey = signupClaimKey(personId);
+      const previous = await this.get(claimKey);
+      if (previous !== undefined) return await this.recover(input, previous, proof.session.companyId);
+      if (proof.session.companyId !== undefined || proof.person.companyless !== true || !this.input.publicSignup) return denied;
+      if (input.kind === "company-github-create" && !await this.countTry(personId)) return { ok: false, error: "rate_limited" };
+      const policy = await this.signupPolicy(personId, sessionId, checks);
+      if (policy === "seated") return await this.recover(input, await this.get(claimKey), proof.session.companyId);
+      if (policy === undefined) return denied;
+      if (input.kind === "company-github-check") return { ok: true, eligible: await this.hasAttempts(personId) };
+      return await this.createGithubCompany(input, proof, policy);
+    } catch { return { ok: false, error: "unavailable" }; }
+  }
+
+  private async hasAttempts(personId: string): Promise<boolean> {
+    const rate = await this.get(selfCreateRateKey(personId, Math.floor(this.seconds() / 3600)));
+    const current = z.object({ entityType: z.literal("COMPANY_SELF_CREATE_RATE"), count: z.number().int().nonnegative().lt(SELF_CREATE_TRIES_PER_HOUR) });
+    return rate === undefined || current.safeParse(rate).success;
+  }
+
+  private async signupPolicy(personId: string, sessionId: string, checks: SignupChecks) {
+    const join = new CompanyJoinStore(this.input);
+    const linkKey = sessionRowKey(sessionBindingOf(sessionId));
+    const [open, raw, member, requests, noOffer, link] = await Promise.all([this.selfServeOpen(), this.get(PUBLIC_SIGNUP_KEY), this.get(membershipKey(personId)),
+      join.ownRequests(personId), checks.noLinkOffer(personId, sessionId), this.get(linkKey)]);
+    if (member !== undefined) return "seated";
+    const policy = PublicSetting.safeParse(strip(raw, PUBLIC_SIGNUP_KEY));
+    if (!open || !policy.success || !policy.data.open || !noOffer || requests.some((row) => effectiveJoinStatus(row, this.seconds()) === "pending")
+      || (link !== undefined && !DeclinedLink.extend({ developerId: z.literal(personId) }).safeParse(link).success)) return undefined;
+    return policy.data;
+  }
+
+  private async createGithubCompany(input: GithubCreation, proof: NonNullable<Awaited<ReturnType<typeof signupSession>>>, policy: z.infer<typeof PublicSetting>): Promise<SelfCreateResult> {
+    const { personId, sessionId } = input;
+    const claimKey = signupClaimKey(personId);
+    const linkKey = sessionRowKey(sessionBindingOf(sessionId));
+    const companyId = generateCompanyId("plg1");
+    const at = this.iso();
+    const TableName = this.input.tableName;
+    const claim = SignupClaim.parse({ entityType: "PUBLIC_SIGNUP_CLAIM", companyId, personId, requestId: input.requestId, nameHash: nameHash(input.name),
+      policy: 1, mode: "github", initialFunding: "pending", createdAt: at });
+    try {
+      await this.commit([
+        ...proof.fences(this.seconds()),
+        { ConditionCheck: { TableName, Key: linkKey, ConditionExpression: "attribute_not_exists(pk) OR (entityType = :type AND developerId = :person AND attribute_exists(declinedAt) AND attribute_not_exists(activeLinkId) AND attribute_not_exists(finishedAt))",
+          ExpressionAttributeValues: { ":type": "IDENTITY_LINK_SESSION", ":person": personId } } },
+        { ConditionCheck: { TableName, Key: PUBLIC_SIGNUP_KEY, ConditionExpression: "entityType = :type AND #open = :yes AND #policy = :one AND updatedAt = :at",
+          ExpressionAttributeNames: { "#open": "open", "#policy": "policy" }, ExpressionAttributeValues: { ":type": "PUBLIC_SIGNUP_SETTING", ":yes": true, ":one": 1, ":at": policy.updatedAt } } },
+        { Put: { TableName, Item: { ...claimKey, ...claim }, ConditionExpression: "attribute_not_exists(pk)" } },
+        ...this.ownership(personId, companyId, input.name, at),
+        this.audit("company-github-create", { createdBy: personId, companyId, personId, mode: "github", policy: 1 }),
+      ]);
+    } catch (error) {
+      const winner = await this.get(claimKey);
+      if (winner !== undefined) return await this.recover(input, winner, proof.session.companyId);
+      if (!conditionLost(error)) throw error;
+      return await this.get(membershipKey(personId)) === undefined ? { ok: false, error: "refused" } : { ok: false, error: "already_member" };
+    }
+    return { ok: true, companyId, companyName: input.name };
+  }
+
   /** Counted before any code is read, so guessing is throttled. A conditional increment: the sixth try in an hour fails. */
   private async countTry(personId: string): Promise<boolean> {
     const hour = Math.floor(this.seconds() / 3600);
@@ -151,6 +279,13 @@ export class CompanyInviteStore {
         ExpressionAttributeValues: { ":zero": 0, ":one": 1, ":entity": "COMPANY_SELF_CREATE_RATE", ":ttl": (hour + 2) * 3600, ":limit": SELF_CREATE_TRIES_PER_HOUR } }));
       return true;
     } catch (error) { if (conditional(error)) return false; throw error; }
+  }
+
+  // The public switch persists through a pause. Once enabled, operator codes remain in the capped cohort.
+  private async invitationCompany() {
+    const cohort = this.input.publicSignup === true || await this.get(PUBLIC_SIGNUP_KEY) !== undefined;
+    const companyId = OrgIdSchema.parse(cohort ? generateCompanyId("inv1") : (this.input.newCompanyId?.() ?? generateCompanyId()));
+    return { cohort, companyId };
   }
 
   /**
@@ -168,34 +303,25 @@ export class CompanyInviteStore {
       if (member !== undefined) return { ok: false, error: "already_member" };
       const code = CompanyInviteRecord.safeParse(strip(raw, companyInviteKey(codeHash)));
       if (!open || !code.success || code.data.status !== "live" || code.data.expiresAt <= this.seconds()) return { ok: false, error: "refused" };
-      const companyId = OrgIdSchema.parse(this.input.newCompanyId?.() ?? generateCompanyId());
+      const { cohort, companyId } = await this.invitationCompany();
       const at = this.iso();
-      const company = CompanyRecord.parse({ entityType: "COMPANY", companyId, name, status: "active", createdAt: at, createdBy: "self-serve", selfServedBy: personId });
-      const membership = { entityType: "COMPANY_MEMBERSHIP" as const, personId, companyId, role: "owner" as const, joinedAt: at, joinedVia: "self-serve" as const };
       const codeId = companyInviteCodeId(codeHash);
       const writes: Write[] = [
         { Update: { TableName: this.input.tableName, Key: companyInviteKey(codeHash), UpdateExpression: "SET #status = :used, usedBy = :person, usedAt = :at, companyId = :company",
           ConditionExpression: "#status = :live AND expiresAt > :now AND expiresAt = :expires AND createdAt = :created", ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: { ":used": "used", ":person": personId, ":at": at, ":company": companyId, ":live": "live", ":now": this.seconds(), ":expires": code.data.expiresAt, ":created": code.data.createdAt } } },
-        { Put: { TableName: this.input.tableName, Item: { ...companyKey(companyId), ...company }, ConditionExpression: "attribute_not_exists(pk)" } },
-        // One company per person (DEC 253z): the membership row is the person's, whatever company.
-        { Put: { TableName: this.input.tableName, Item: { ...membershipKey(personId), ...membership }, ConditionExpression: "attribute_not_exists(pk)" } },
-        this.input.company.memberMirror(membership),
-        // The audit event of the new company (an outbox row in the State table, in this same transaction).
-        this.input.company.eventStep({ action: "company.self_created", company: companyId, at, actor: personId, people: [personId] }),
-        this.audit("company-invite-use", { codeId, createdBy: personId, companyId, personId }),
-        // The switch is checked again inside the transaction: closing it races no create.
-        { ConditionCheck: { TableName: this.input.tableName, Key: SELF_SERVE_KEY, ConditionExpression: "attribute_not_exists(pk) OR #open = :true", ExpressionAttributeNames: { "#open": "open" }, ExpressionAttributeValues: { ":true": true } } },
+        ...this.ownership(personId, companyId, name, at),
+        this.audit("company-invite-use", { codeId, createdBy: personId, companyId, personId, ...(cohort ? { mode: "invite", policy: 1 } : {}) }),
+        ...(!cohort ? [{ ConditionCheck: { TableName: this.input.tableName, Key: PUBLIC_SIGNUP_KEY, ConditionExpression: "attribute_not_exists(pk)" } }] : []),
       ];
       try { await this.commit(writes); }
       catch (error) {
         // Only a failed condition is an answer about the code or the person; a conflict or anything else is "try again" (503), never the code refusal.
-        const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> } | null)?.CancellationReasons;
-        if (!conditional(error) || (Array.isArray(reasons) && reasons.some((reason) => reason?.Code !== undefined && reason.Code !== "None" && reason.Code !== "ConditionalCheckFailed"))) throw error;
+        if (!conditionLost(error)) throw error;
         // A lost race: whoever won, this person either has a company now or the code is spent.
         return await this.get(membershipKey(personId)) !== undefined ? { ok: false, error: "already_member" } : { ok: false, error: "refused" };
       }
-      return { ok: true, companyId, companyName: company.name };
+      return { ok: true, companyId, companyName: name };
     } catch { return { ok: false, error: "unavailable" }; }
   }
 }

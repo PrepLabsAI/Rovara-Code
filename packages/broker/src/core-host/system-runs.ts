@@ -1,3 +1,4 @@
+import { isPublicCompany } from "../core/public-compute.js";
 // Engine host (lead 4 L4-P1; owner DEC 254zzl): system-started runs on the core engine of a deployed install, for ONE company. What a project's system owner may start is a closed list (core/system-runs); this file is the
 // hosted wiring of that list, and nothing in it is on by itself:
 //
@@ -32,7 +33,7 @@ export function readSystemRunsSwitch(env: NodeJS.ProcessEnv = process.env): { va
 
 /** The operator's CEILING for this company as a gate (the install flag alone: it only ALLOWS). Nothing runs on this alone since L4-P2: use `effectiveSystemRunsGateOf`. */
 export function systemRunsGateOf(flag: CoreSwitch, companyId: string): { enabled(): boolean } {
-  return { enabled: () => switchCovers(flag, companyId) };
+  return { enabled: () => !isPublicCompany(companyId) && switchCovers(flag, companyId) };
 }
 
 /**
@@ -40,7 +41,7 @@ export function systemRunsGateOf(flag: CoreSwitch, companyId: string): { enabled
  * (read now from the company's own store; a read that fails is off). The one place the AND is made.
  */
 export function effectiveSystemRunsGateOf(flag: CoreSwitch, companyId: OrgId, store: Pick<DocumentStore, "get">): { enabled(): Promise<boolean> } {
-  return effectiveSystemRunsGate({ ceiling: () => switchCovers(flag, companyId), store, companyId });
+  return effectiveSystemRunsGate({ ceiling: () => !isPublicCompany(companyId) && switchCovers(flag, companyId), store, companyId });
 }
 
 /**
@@ -60,7 +61,7 @@ export function hostedSystemRunsFor(deps: { systemRuns?: { enabled(): boolean | 
  * refused; no company is ever reported available that has no starter. It is read from the flag each time, never remembered.
  */
 export function upkeepAvailableFor(flag: CoreSwitch): (companyId: string) => boolean {
-  return (companyId) => switchCovers(flag, companyId);
+  return (companyId) => !isPublicCompany(companyId) && switchCovers(flag, companyId);
 }
 
 /**
@@ -118,7 +119,7 @@ export interface HostedSystemRuns {
 /** The hosted system starter and the night service for one company, or undefined when the flag does not cover it (nothing is built). */
 export function createHostedSystemRuns(options: HostedSystemRunsOptions): HostedSystemRuns | undefined {
   const { flow, companyId, now } = options;
-  if (!switchCovers(options.flag, companyId)) return undefined;
+  if (isPublicCompany(companyId) || !switchCovers(options.flag, companyId)) return undefined;
   const deps = flow.deps;
   // Both locks, read now: the ceiling (`flag`) AND the company's consent.
   const gate = effectiveSystemRunsGateOf(options.flag, companyId, deps.store);

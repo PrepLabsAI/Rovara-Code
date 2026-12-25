@@ -338,6 +338,8 @@ export function createIdentityLinkOffers(options: SignInLinkOptions) {
           { Put: { TableName: tableName, ConditionExpression: "attribute_not_exists(pk)", Item: {
             ...linkKey(id), entityType: "IDENTITY_LINK", id, developerId, sessionBinding: binding, companyId: candidate.companyId, targetPersonId: candidate.personId,
             signedInMethod: candidate.signedIn.method, proofMethod: method, nonce, challenge, returnTo, clientState: state, expiresAt } } },
+          // A concurrent workspace creation cannot leave a new link offer waiting on an already seated identity.
+          { ConditionCheck: { TableName: tableName, Key: membershipKey(developerId), ConditionExpression: "attribute_not_exists(pk)" } },
           // The session's own row: one active link (a new start voids the last), a count of starts, and the end marks a decline or a finish leaves. TTL: a day after the last link.
           { Update: { TableName: tableName, Key: sessionRowKey(binding),
             UpdateExpression: "SET entityType = :type, developerId = :dev, activeLinkId = :id, starts = if_not_exists(starts, :zero) + :one, expiresAt = :ttl",

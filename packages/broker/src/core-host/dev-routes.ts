@@ -1,3 +1,4 @@
+import { checkedCandidate } from "./checked-candidate.js";
 import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js";
@@ -1062,7 +1063,12 @@ async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> 
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
   const card = await taskPlanCard(target, record, served, money, sourceCode, { membership: ctx.membership, caller: ctx.caller });
-  return assembleTaskView(record, served.view, { ...(await taskViewMore(target, record, served, ctx.caller, ctx.membership)), money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card.card === undefined ? {} : { card: card.card }), ...(card.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
+  const more = await taskViewMore(target, record, served, ctx.caller, ctx.membership);
+  const view = assembleTaskView(record, served.view, { ...more, money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card.card === undefined ? {} : { card: card.card }), ...(card.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
+  // A checks-only fallback can describe older work. Require the current full proof and the reader's source permission.
+  const checked = sourceCode && more.proof !== undefined && ctx.caller.scriptToken === undefined
+    ? checkedCandidate(record, view) : undefined;
+  return checked === undefined ? view : Object.assign(view, { checked });
 }
 
 /**

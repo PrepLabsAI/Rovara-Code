@@ -41,7 +41,7 @@ export interface DeveloperRecord { developerId: string; provider: DeveloperSignI
   firstSignInAt: string; lastSignInAt: string; revoked: boolean; sessionsEndedAt?: string }
 /** Spec 063: `clientId`, the registered client it belongs to (absent: the CLI or a review page); `administrator`, its
  * company sign-in carried the administrator claim (FR-005). */
-export interface SessionRecord { signedInId?: string; sessionId: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; startedAt: string; endsAt: number; reviewExpiresAt?: number; lastRefreshAt?: string; revokedAt?: string; revokedReason?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true;
+export interface SessionRecord { githubPrimaryHash?: string; signedInId?: string; sessionId: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; startedAt: string; endsAt: number; reviewExpiresAt?: number; lastRefreshAt?: string; revokedAt?: string; revokedReason?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true;
   /** AUTH-SESSIONS: the device name the sign-in carried (device-hint.ts). */ device?: string;
   /** AUTH-SESSIONS: set by "sign out everywhere else" on the one session it keeps: the session survives an end of the person's sessions up to and including this time (see `sessionEndBasis`). */ keptAt?: string }
 
@@ -57,7 +57,7 @@ export interface SessionRecord { signedInId?: string; sessionId: string; develop
  * whole credential and it has no refresh token to give). Spec 063: and only by the client the session was issued to, not across a removal and re-registration.
  */
 export const refreshableBy = (session: SessionRecord, clientId: string | undefined): boolean => session.reviewExpiresAt === undefined && session.clientId === clientId;
-export interface CodeGrant { /** DEC 254w: the identity that signed in when it is not `developerId` (seated as its person); each redeem and refresh walks it again. */ signedInId?: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true; device?: string }
+export interface CodeGrant { githubPrimaryHash?: string; /** DEC 254w: the identity that signed in when it is not `developerId` (seated as its person); each redeem and refresh walks it again. */ signedInId?: string; developerId: string; amr: DeveloperSignInMethod; slackUserId?: string; clientId?: string; administrator?: true; scopes?: string[]; companyId?: string; installMethod?: true; joinedByInvite?: true; device?: string }
 
 
 /** A method's enabled-since cutoff from its environment variable, epoch seconds; "0", empty or unreadable means none. */
@@ -144,6 +144,7 @@ function grantOfCode(record: CodeRecord): CodeGrant {
     ...(record.scopes === undefined ? {} : { scopes: record.scopes }),
     ...(record.companyId === undefined ? {} : { companyId: record.companyId }),
     ...(record.installMethod === true ? { installMethod: true as const } : {}),
+    ...(record.amr === "github" && typeof record.githubPrimaryHash === "string" ? { githubPrimaryHash: record.githubPrimaryHash } : {}),
     ...(record.joinedByInvite === true ? { joinedByInvite: true as const } : {}),
     ...(typeof record.device === "string" ? { device: record.device } : {}),
   };

@@ -66,7 +66,7 @@ it.each([{ entityType: "OTHER" }, { personId: "2".repeat(64) }, { companyId: "wr
 
 const operatorKinds = ["company-create", "company-preapprove", "company-preapproval-withdraw", "company-preapproval-resend", "company-preapprovals-list", "company-member-revoke", "company-member-restore", "company-member-role-set", "company-member-list", "company-issuer-set", "company-signin-client-set",
   // DEC 254a, 253z: invite codes and the self-serve switch (an administrator's applied change), and self-serve create (the broker's route).
-  "company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create",
+  "company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create", "company-github-check", "company-github-create", "company-public-signup-set",
   // #1612: the install's own company, made or adopted once, and read.
   "company-install-ensure", "company-install-read",
   // #1613: the company's new name (the broker's company details route, which pins the live owner or admin).
@@ -89,7 +89,7 @@ it("only the strict member helper constructs member kinds; broker sources never 
   // All broker directories, with exact owner exceptions (no company-*.ts wildcard).
   for (const source of sources.filter((entry) => entry.path.startsWith("packages/broker/src/") && !operatorOwners.has(entry.path))) {
     expect(source.text, source.path).not.toContain("company-operator");
-    const allowed = source.path === "packages/broker/src/aws/developer-routes.ts" ? ["company-preapprove", "company-preapproval-withdraw", "company-preapproval-resend", "company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create"] : source.path === "packages/broker/src/aws/company-member-forwarding.ts" ? ["company-member-revoke", "company-member-role-set", "company-member-list"]
+    const allowed = source.path === "packages/broker/src/aws/developer-routes.ts" ? ["company-preapprove", "company-preapproval-withdraw", "company-preapproval-resend", "company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create", "company-github-check", "company-github-create"] : source.path === "packages/broker/src/aws/company-member-forwarding.ts" ? ["company-member-revoke", "company-member-role-set", "company-member-list"]
       : source.path === "packages/broker/src/aws/company-details-routes.ts" ? ["company-rename"]
         // #1647: the company's invites, for the route that pins the live owner or admin's company.
         : source.path === "packages/broker/src/aws/company-preapproval-list.ts" ? ["company-preapprovals-list"]

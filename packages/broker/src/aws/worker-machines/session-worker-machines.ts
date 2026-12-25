@@ -1,3 +1,4 @@
+import { isPublicCompany } from "../../core/public-compute.js";
 // Engine host (migration plan v3.2 lane E2, step 4): the EC2 workspace sessions of Code's AWS deployment on the core's `WorkerMachines` port. Ported from the monolith's adapter.
 //
 // A machine is one ec2-ebs workspace's compute, exactly as the deployed broker runs it today: `start` is `SessionManager.ensureSession` (which starts the session provisioner state machine: the
@@ -57,7 +58,7 @@ export interface SessionWorkerMachinesDependencies {
   /** Broker restriction: the broker cannot end an instance, so stop asks the session's reaper to (the volume is kept); live health and dispatch refuse. Absent preserves dispatcher behavior. */
   brokerOnly?: boolean;
   /** `releaseForResume` is required: every install that parks tasks must be able to give a parked workspace's machine and volume back (an optional one was left out of the broker's wiring, so no release ever held). */
-  sessions: Pick<SessionManager, "get" | "ensureSession" | "deleteSession" | "claimStop" | "requestStop" | "markStopped" | "releaseForResume">;
+  sessions: Pick<SessionManager, "get" | "ensureSession" | "deleteSession" | "claimStop" | "requestStop" | "markStopped" | "releaseForResume"> & Partial<Pick<SessionManager, "assertPublicLease">>;
   /** The company a workspace belongs to (its record's company), or undefined when there is no such workspace. Read on every call, never cached. */
   companyOfWorkspace: (workspaceId: string) => Promise<OrgId | undefined>;
   /** Where the workspace's worker runs (the install's own subnets and launch template on Code's deployment; never a binding a company writes). Asked only for a workspace of this adapter's company. */
@@ -203,7 +204,7 @@ export class SessionWorkerMachines implements WorkerMachines {
     let result: Awaited<ReturnType<SessionManager["ensureSession"]>>;
     try {
       // No waiting outbox record: the core retries its own message until the machine answers `ready`.
-      result = await this.#deps.sessions.ensureSession({ workspaceId, binding });
+      result = await this.#deps.sessions.ensureSession({ workspaceId, binding, ...(isPublicCompany(this.companyId) ? { admittedPublicCompany: this.companyId } : {}) });
     } catch (error) {
       throw asMachineError(error);
     }
@@ -295,6 +296,7 @@ export class SessionWorkerMachines implements WorkerMachines {
     const signature = await this.#deps.sign(Buffer.from(payload, "ascii"));
     // The last thing before the bytes leave: a machine that is not the session's gets nothing. The core forgets a machine that is gone and starts another for its retry.
     if (!(await this.#machineIsTheSessions(workspaceId, session))) throw new MachineError("not_found", "the worker's machine is gone");
+    await this.#checkPublicDelivery(invocation, workspaceId, session);
     let response: { status: number; body: string };
     try {
       response = await this.#deps.post(`http://${session.privateIp}:${SESSION_WORKER_PORT}/invocations`, {
@@ -308,6 +310,15 @@ export class SessionWorkerMachines implements WorkerMachines {
     const answer = readAnswer(response.body);
     const answered = (ANSWERED_INVOCATION_KINDS as readonly string[]).includes(invocation.kind);
     return { duplicate: answer.duplicate === true, ...(answered ? { answer } : {}) };
+  }
+
+  async #checkPublicDelivery(invocation: WorkerInvocation, workspaceId: string, session: WorkspaceSession): Promise<void> {
+    if (isPublicCompany(this.companyId) && invocation.kind !== "cancel") {
+      const sessions = this.#deps.sessions;
+      if (sessions.assertPublicLease === undefined) throw new MachineError("rejected", "Public compute is unavailable.");
+      try { await sessions.assertPublicLease({ companyId: this.companyId, workspaceId, generation: session.generation }); }
+      catch { throw new MachineError("rejected", "Public compute is unavailable."); }
+    }
   }
 
   // ---- internals ----

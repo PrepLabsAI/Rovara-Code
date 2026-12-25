@@ -284,7 +284,7 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
       // The State table: the company sign-in audit write.
       signInAudit: createCompanySignInAuditWriter({ documentClient, tableName: stateTableName, now }),
       // DEC 254a, 253z: invite codes and self-serve create; the stored self-serve setting decides (#1614: no stack switch).
-      companyInvites: new CompanyInviteStore({ documentClient, tableName, now, company, selfServeAllowed: true }),
+      companyInvites: new CompanyInviteStore({ documentClient, tableName, now, company, selfServeAllowed: true, publicSignup: env.ROVARA_PUBLIC_SIGNUP === "on" }),
       // Join policy and requests to join (item 23).
       companyJoin: new CompanyJoinStore({ documentClient, tableName, now, company }),
       // #1612: the install's own company, made or adopted once by the operator (init and upgrade).

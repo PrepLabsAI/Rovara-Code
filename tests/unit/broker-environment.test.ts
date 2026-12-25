@@ -53,6 +53,8 @@ const SETTINGS = {
   coreDesignReview: "1",
   // BV9 calibration: the beta stack's secret ARN (packed `vc`, beta release only), read as VISION_CAL_TOKEN_SECRET_ARN.
   visionCalTokenSecret: "arn:aws:secretsmanager:us-east-1:123456789012:secret:rovara/vision-cal/gateway-token-AbCdEf",
+  // PUBLIC-RUNS: the public runs switch (packed `pr`), "off" unless the operator turns it on.
+  publicRuns: "off",
   // #1149: a named broker's settings: the legacy layout marker (installLayout) is the legacy install's alone.
 } as const satisfies Record<Exclude<BrokerSettingKey, "installLayout">, string>;
 

@@ -1,3 +1,4 @@
+import { isPublicCompany } from "../public-compute.js";
 // L4-EVH (DEC 254zzz20 D5): hands a claimed health run to a worker. It makes ONE read-only preparation of the project's repositories at the main heads the broker read and claimed (`pins`, which the worker refuses if its own
 // resolution differs), carrying `evalHealth: { requestId, claimId }`. The preparation's capability names only what the run needs (`eval-plan` for its plan and grant, `eval-health-result` for its one result, and model access,
 // which the broker describes from the claim, core/model-gateway/health.ts). Like a saved image's rebuild, the workspace is in no list of workspaces: it belongs to no one's work.
@@ -25,6 +26,7 @@ const documentOf = <T extends object>(value: T): StoredDocument => JSON.parse(JS
 export interface EvalHealthLaunch { project: string; requestId: string; claimId: string; bases: ReadonlyArray<{ repositoryId: string; baseCommitSha: string }>; owner: string }
 
 export async function launchEvalHealthRun(flow: TaskFlowDeps, job: EvalHealthLaunch): Promise<boolean> {
+  if (isPublicCompany(flow.companyId)) return false;
   try {
     const project = await flow.projects.latest(job.project);
     if (project === undefined || project.archived === true) return false;

@@ -1,3 +1,4 @@
+import { guardedBoot } from "./public-machines.js"; import { publicRunsOn } from "../core/public-compute.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -66,6 +67,7 @@ export interface SessionStepsDependencies {
   /** The invoke signing key's public key as base64 DER, as KMS GetPublicKey returns it. */
   invokePublicKey: () => Promise<string>;
   bootScript: () => string;
+  guardBoot?: (workspaceId: string, generation: number, script: string, session: WorkspaceSession | undefined) => Promise<string>;
   controlPlaneUrl: string;
   logGroupName: string;
   /** GET on the worker's /ping; resolves to what it reported, rejects when unreachable. */
@@ -136,6 +138,11 @@ export async function pingWorker(url: string, timeoutMs = PING_TIMEOUT_MS): Prom
   };
 }
 
+async function bootScriptFor(deps: SessionStepsDependencies, workspaceId: string, generation: number, session: WorkspaceSession | undefined): Promise<string> {
+  const script = deps.bootScript();
+  return deps.guardBoot === undefined ? script : deps.guardBoot(workspaceId, generation, script, session);
+}
+
 export function createSessionStepsHandler(dependencies: SessionStepsDependencies) {
   return async (event: unknown): Promise<unknown> => {
     const step = SessionStepSchema.parse(event);
@@ -163,7 +170,7 @@ export function createSessionStepsHandler(dependencies: SessionStepsDependencies
           ...(dependencies.savedEnvBuilderImage ? { savedEnvBuilderImage: dependencies.savedEnvBuilderImage } : {}),
           ...(dependencies.sandboxEgressGateway === true ? { sandboxEgress: "gateway" as const } : {}),
           logGroupName: dependencies.logGroupName,
-        }, dependencies.bootScript());
+        }, await bootScriptFor(dependencies, step.workspaceId, step.generation, session));
         // Already base64 gzip, the form RunInstances takes (#229).
         return { userData };
       }
@@ -210,7 +217,7 @@ export function createSessionStepsHandler(dependencies: SessionStepsDependencies
   };
 }
 
-const awsClientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
+const environment = process.env; const awsClientConfiguration = environment.AWS_REGION === undefined ? {} : { region: environment.AWS_REGION };
 const ssm = new SSMClient(awsClientConfiguration);
 const kms = new KMSClient(awsClientConfiguration);
 let publicKey: Promise<string> | undefined;
@@ -252,6 +259,7 @@ export const handler = createSessionStepsHandler({
     return publicKey;
   },
   // Bundled beside the handler from packages/worker/ec2/boot.sh.
+  guardBoot: (workspaceId, generation, script, session) => guardedBoot({ documentClient: stepsClient, tableName: stepsTable }, workspaceId, generation, script, session, publicRunsOn(environment)),
   bootScript: () => readFileSync(join(process.env.LAMBDA_TASK_ROOT ?? ".", "boot.sh"), "utf8"),
   controlPlaneUrl: process.env.CONTROL_PLANE_URL ?? "",
   logGroupName: process.env.WORKER_LOG_GROUP_NAME ?? "",

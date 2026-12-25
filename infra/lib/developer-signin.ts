@@ -12,6 +12,7 @@ import { packagedFunction } from "./control-plane.js";
 import type { CompanySignInGrants } from "./company-signin.js";
 import { canaryParametersWhere, canarySessionWhere, tokenSigners, type CanarySessionParameters } from "./canary-session.js";
 import { signInEnvLabelVariables } from "./signin-env-label.js";
+import { declareRowParameter } from "./broker-operator-settings.js";
 
 const SIGN_IN_ROUTE_KEY = "ANY /v1/auth/{proxy+}";
 const DEV_ROUTE_KEY = "ANY /v1/dev/{proxy+}";
@@ -323,6 +324,8 @@ export class DeveloperSignIn extends Construct {
       if (p.github === undefined) throw new Error("a deployment with developer tasks declares the GitHub sign-in parameters");
       // DEC 254h: GitHub sign-in. The client secret is read by reference (its name) by this function only; the grant names that one secret.
       const githubSecretName = `agentx/${props.env}/developer-github`;
+      const publicSignup = declareRowParameter(stack, "RovaraPublicSignup");
+      fn.addEnvironment("ROVARA_PUBLIC_SIGNUP", publicSignup.valueAsString);
       fn.addEnvironment("DEVELOPER_SIGNIN_GITHUB", p.github.enabled.valueAsString);
       fn.addEnvironment("DEVELOPER_GITHUB_CLIENT_ID", p.github.clientId.valueAsString);
       fn.addEnvironment("DEVELOPER_GITHUB_SECRET_ID", githubSecretName);
@@ -363,12 +366,12 @@ export class DeveloperSignIn extends Construct {
         // member's join into the install's own company, which checks the install company record is unchanged (install-company.ts seat: INSTALL_COMPANY).
         new iam.PolicyStatement({
           actions: ["dynamodb:ConditionCheckItem"], resources: [table.tableArn],
-          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["COMPANY_MEMBER#*", "COMPANY_SELF_SERVE", "DEVELOPER#*", "SESSION#*", "INSTALL_COMPANY"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["COMPANY_MEMBER#*", "COMPANY_SELF_SERVE", "DEVELOPER#*", "SESSION#*", "INSTALL_COMPANY", "SIGNIN_CLIENTS", "IDLINK_SESSION#*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
         }),
         // (2) Lists: a company's members (and the last-owner check), its pending pre-approvals, the invite codes, a person's connected sign-ins, and (AUTH-SESSIONS) a person's own session index and sign-in alerts.
         new iam.PolicyStatement({
           actions: ["dynamodb:Query"], resources: [table.tableArn],
-          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*", "PERSON_SECURITY#*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*", "PERSON_SECURITY#*", "JOIN_REQUEST_BY_PERSON#*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
         }),
         // (4) Unlinking a connected sign-in deletes its link row only (sign-in-links.ts); the linked identity's DEVELOPER# record is kept, never deleted.
         new iam.PolicyStatement({
@@ -517,7 +520,7 @@ export class DeveloperSignIn extends Construct {
           actions: ["dynamodb:ConditionCheckItem"],
           resources: [table.tableArn],
           conditions: {
-            "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["COMPANY_MEMBER#*"] },
+            "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["COMPANY_MEMBER#*", "SESSION#*", "ORG#org_plg1????????????????#COMPANY", "ORG#org_inv1????????????????#COMPANY"] },
             Null: { "dynamodb:LeadingKeys": "false" },
           },
         }),

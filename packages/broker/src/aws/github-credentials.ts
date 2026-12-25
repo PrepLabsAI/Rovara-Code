@@ -2,7 +2,7 @@
 // (GITHUB_APP_CREDENTIAL_REF, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_SECRET_ARN) and the same secret.
 import { GetSecretValueCommand, type SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { AgentXError, agentXError, companyScoped, GITHUB_DISCONNECTED_MESSAGE, GITHUB_PERMISSION_LEVELS, type GithubPermissionLevel, GITHUB_WEBHOOK_SECRET_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, REPOSITORY_ACCESS_STATES, type ClientRepositoriesResponse, type RepositoryAccessState } from "@agentx/contracts";
-import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { boundedCompanyReads } from "./company-check.js";
 import { isConditional } from "./broker-shared.js";
@@ -486,9 +486,12 @@ export class GithubInstallationBindings {
    * person's GitHub check saw (active, or suspended if GitHub still says so), conditionally on what was read, with an audit row naming the person. A webhook never re-activates
    * an uninstalled binding. `seen.accountType` is kept on a new binding (for the uninstall page's address).
    */
-  async claimPerson(companyId: string, installation: { installationId: number; accountLogin: string }, personId: string, seen: { accountType?: "User" | "Organization"; suspended?: boolean } = {}): Promise<PersonClaimOutcome> {
+  async claimPerson(companyId: string, installation: { installationId: number; accountLogin: string }, personId: string, seen: { checks?: NonNullable<NonNullable<TransactWriteCommandInput["TransactItems"]>[number]["ConditionCheck"]>[]; accountType?: "User" | "Organization"; suspended?: boolean } = {}): Promise<PersonClaimOutcome> {
     return this.run(async send => {
       OrgIdSchema.parse(companyId); installationSchema.parse(installation); PersonIdSchema.parse(personId);
+      // A capped workspace cannot use a claim path which skipped the live creator and session checks.
+      if (/^org_(?:plg1|inv1)/u.test(companyId) && !seen.checks?.length) throw githubBindingRefusal();
+      const checks = (seen.checks ?? []).map((ConditionCheck) => ({ ConditionCheck }));
       const fields = { installationId: installation.installationId, accountLogin: installation.accountLogin, ...(seen.accountType === undefined ? {} : { accountType: z.enum(["User", "Organization"]).parse(seen.accountType) }) };
       const target: InstallationState = seen.suspended === true ? "suspended" : "active";
       // `retry`: after a lost race. A reconnect is then never re-attempted on the strength of a GitHub check made before the race (the person claims again).
@@ -500,7 +503,7 @@ export class GithubInstallationBindings {
           const at = new Date(this.clock()).toISOString();
           if (stateOf(row) === "active" || stateOf(row) === target) {
             try {
-              await send(new TransactWriteCommand({ TransactItems: [
+              await send(new TransactWriteCommand({ TransactItems: [...checks,
                 { ConditionCheck: { TableName: this.tableName, Key: bindingKey(installation.installationId), ...fence } },
                 { Put: { TableName: this.tableName, Item: companyInstallationRow(companyId, row) } },
               ] }));
@@ -509,7 +512,7 @@ export class GithubInstallationBindings {
           }
           if (retry) return undefined;
           try {
-            await send(new TransactWriteCommand({ TransactItems: [
+            await send(new TransactWriteCommand({ TransactItems: [...checks,
               { Update: { TableName: this.tableName, Key: bindingKey(installation.installationId), UpdateExpression: "SET #state = :to, stateAt = :at", ...fence,
                 ExpressionAttributeValues: { ...fence.ExpressionAttributeValues, ":to": target, ":at": at } } },
               { Put: { TableName: this.tableName, Item: { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: `AUDIT#RECONNECT#${at}#${personId}`,
@@ -525,7 +528,7 @@ export class GithubInstallationBindings {
       if (before !== undefined) return before;
       const at = new Date(this.clock()).toISOString();
       try {
-        await send(new TransactWriteCommand({ TransactItems: [
+        await send(new TransactWriteCommand({ TransactItems: [...checks,
           { Put: { TableName: this.tableName, Item: { ...bindingKey(installation.installationId), ...fields,
             entityType: "GITHUB_INSTALLATION_BINDING", companyId, boundAt: at, boundBy: personId, ...(target === "active" ? {} : { state: target, stateAt: at }) }, ...unboundCondition } },
           { Put: { TableName: this.tableName, Item: { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: `AUDIT#CLAIM#${at}#${personId}`,

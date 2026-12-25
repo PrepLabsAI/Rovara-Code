@@ -1,3 +1,4 @@
+import { checkPublicProject, checkStartRoom, isPublicCompany, PUBLIC_BACKGROUND, PUBLIC_ORIGINS, PUBLIC_PAUSED, publicStartItems } from "../public-compute.js";
 import { prepareTaskStartShare } from "./share.js";
 import { parsePreviewV2 } from "@agentx/contracts";
 import { captureStartQuote } from "../cost/run-usage.js";
@@ -18,6 +19,7 @@ import {
   StartDeveloperTaskRequestSchema,
   WORKFLOW_PATH_REQUIRED,
   agentXError,
+  isSystemOwnerId,
   startClientName,
   createWorkflowSnapshot,
   workspaceProjectIndexAttributes,
@@ -150,7 +152,27 @@ const queuedRunLeaveItems = (deps: TaskFlowDeps, run: { setupAgent?: SetupAgentS
  */
 export interface WikiBuildStart { wire: WikiBuildWire; itemsFor(taskId: string): TransactItem[] }
 
-export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run?: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart; /** The queued task this start makes real: its ids and quote were fixed when it queued. */ fromQueue?: QueuedStart }): Promise<StartResult> {
+type StartRun = { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart; /** The queued task this start makes real: its ids and quote were fixed when it queued. */ fromQueue?: QueuedStart };
+
+// A queued task already consumed its daily start. It must still pass the
+// caller and pinned-project checks before creating a workspace.
+function publicStartPolicy(deps: TaskFlowDeps, caller: TaskStartCaller, origin: string, run: StartRun | undefined) {
+  const publicWork = isPublicCompany(deps.companyId);
+  const kind = run?.setupAgent === undefined ? "task" as const : "setup" as const;
+  const chargeStart = publicWork && run?.fromQueue === undefined;
+  return {
+    forbidden: publicWork && (isSystemOwnerId(caller.principal.personId) || !PUBLIC_ORIGINS.has(origin) || caller.scriptToken !== undefined),
+    detectDrift: !publicWork && run?.setupAgent === undefined,
+    marker: publicWork ? { publicStart: kind } : {},
+    items: (at: string) => chargeStart ? publicStartItems(deps.companyId, kind, at) : [],
+    checkRoom: async (at?: string) => {
+      if (publicWork && deps.admission.enforcesCost !== true) throw agentXError("RUNTIME_UNAVAILABLE", PUBLIC_PAUSED);
+      if (chargeStart) await checkStartRoom(deps.store, deps.companyId, kind, at ?? iso(deps));
+    },
+  };
+}
+
+export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run?: StartRun): Promise<StartResult> {
   const parsedRequest = parseRequest(value);
   const { principal } = caller;
   if (principal.companyId !== deps.companyId) throw agentXError("FORBIDDEN", "this person belongs to another company");
@@ -196,8 +218,11 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
 
   // Access comes from the identity adapter's read-only answer; it is asked again at every step that spends.
   // Refuse before readiness (and its in-use mark); the refusal audit records the access denial without revealing readiness.
-  const verdict = await deps.access.checkStart(principal, request.project, run?.setupAgent !== undefined ? "setup_agent" : run?.wikiBuild !== undefined ? "wiki_build" : undefined, origin.data);
+  const purpose = run?.setupAgent !== undefined ? "setup_agent" : run?.wikiBuild !== undefined ? "wiki_build" : undefined;
+  const verdict = await deps.access.checkStart(principal, request.project, purpose, origin.data);
   if (!verdict.allowed) return refused(agentXError(verdict.code, verdict.message));
+  const cohort = publicStartPolicy(deps, caller, origin.data, run);
+  if (cohort.forbidden) return refused(agentXError("FORBIDDEN", PUBLIC_BACKGROUND));
 
   // Hosted signed-price readiness can throw here: no in-use mark, refusal
   // audit, admission or task write may precede it. Ordinary model refusals
@@ -218,6 +243,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   if (project === undefined) return refused(agentXError("PROJECT_NOT_FOUND", `project \`${request.project}\` doesn't exist`));
   // An archived project accepts no new work (Cloud's requireNewWorkAllowed).
   if (project.archived === true) return refused(agentXError("PROJECT_ARCHIVED", `project \`${request.project}\` is archived; unarchive it to start new work`));
+  await checkPublicProject(deps.store, deps.companyId, project.definition);
+  await cohort.checkRoom();
   const policy = developerTaskPolicy(project.definition);
   if (!policy.enabled) return refused(agentXError("FORBIDDEN", "tasks from AI tools are turned off for this project"));
   let share;
@@ -269,7 +296,11 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   const title = redactedTitle(request);
   const ownerKey = taskOwnerKey(developerId, taskId);
   const requestText = storedRequestText(request.instructions);
-  const queueFacts: QueueFacts = { caller, value, taskId, payloadHash, idempotencyKey, project: request.project, title, revision: project.definition.revision, ownerKey, requestText, client, origin: origin.data, share, charge, quote, limitFor: (comparison) => limitFor(comparison).task };
+  const replay = async () => {
+    const winner = await earlier();
+    return winner === undefined ? undefined : returning(winner);
+  };
+  const queueFacts: QueueFacts = { replay, caller, value, taskId, payloadHash, idempotencyKey, project: request.project, title, revision: project.definition.revision, ownerKey, requestText, client, origin: origin.data, share, charge, quote, limitFor: (comparison) => limitFor(comparison).task };
   // A wiki build is never queued. A Get ready run queues when it brings its own facts (`queuedRun`, owner decision 8, 2026-12-15): the same line, the same fence and the same limit as a task.
   Object.assign(queueFacts, queuedSetupFacts(deps, run, request.project, aiOff));
   const queueGate = { limits, queueable: isQueueable(run), facts: queueFacts, refuse: refused };
@@ -284,10 +315,10 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   const conversationId = idOr(deps, run?.fromQueue?.conversationId);
   const prepareOperationId = newId(deps);
   const revision = project.definition.revision;
-  const extras = deps.startExtras?.({ taskId, workspaceId, project: request.project, title, principal, client, receivedAt, origin: origin.data, ...(run?.setupAgent !== undefined ? { purpose: "setup_agent" as const } : run?.wikiBuild !== undefined ? { purpose: "wiki_build" as const } : {}), ...(caller.ticket === undefined ? {} : { ticket: caller.ticket }) });
+  const extras = deps.startExtras?.({ taskId, workspaceId, project: request.project, title, principal, client, receivedAt, origin: origin.data, ...(purpose === undefined ? {} : { purpose }), ...(caller.ticket === undefined ? {} : { ticket: caller.ticket }) });
   // L4-DR (DEC 254z c): the free drift check. No model runs; the base commit's setup files are compared with the snapshot saved at the setup's approval, and a change starts the project's own setup check by itself (once per
   // commit, under the monthly cap on automatic runs). The task is not held here: only its first coding run waits for the result. A setup run (it IS the fix) is never checked; any fault is logged and the start goes on.
-  const driftItems = run?.setupAgent === undefined ? await setupDriftAtStart(deps, { project: request.project, taskId, definition: project.definition }) : [];
+  const driftItems = cohort.detectDrift ? await setupDriftAtStart(deps, { project: request.project, taskId, definition: project.definition }) : [];
   // The approved test environment the task starts with, pinned in the start's own transaction: a later approval changes the NEXT task, never this one.
   const testEnvironment = asWorkflow ? await deps.testEnvironment?.forStart({ project: request.project, taskId, definition: project.definition }) : undefined;
 
@@ -305,6 +336,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   }
   const workspace: WorkspaceRecord = {
     ...workspaceKey(deps.companyId, workspaceId), sk: "META", entityType: "WORKSPACE", id: workspaceId, companyId: deps.companyId, orgId: deps.companyId, ownerKey,
+    ...cohort.marker,
     projectName: project.definition.name, projectRevision: revision, ...(playbookCommit === undefined ? {} : { playbookCommit }), ...(standingPin === undefined ? {} : { standingPin: toDocument(standingPin) }), environmentPin: environment.pins, status: "PREPARING", activeOperationId: prepareOperationId, fence: 1,
     ...workspaceProjectIndexAttributes({ orgId: deps.companyId, projectName: project.definition.name, createdAt: receivedAt }),
     createdAt: receivedAt, updatedAt: receivedAt,
@@ -374,6 +406,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   };
   const steps = (staged: readonly TransactItem[], taskItem: TaskRecord): TransactItem[] => [
     ...chargeItems(charge, limits, taskId, receivedAt),
+    ...cohort.items(receivedAt),
     ...staged,
     ...stageAudit(deps, { eventId: `task.started:${taskId}`, actor: { type: "person", id: developerId }, action: "task.started", subject: { type: "task", id: taskId }, details: { project: request.project, workflow: asWorkflow, ...(asWorkflow ? { path: workflowPath } : {}) } }),
     { kind: "put", item: toDocument(workspace), condition: when.absent() },
@@ -441,6 +474,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     if (lost !== undefined) return lost;
     const concurrent = conflict === "already_charged" || failed.includes(idempotencyIndex(items)) ? await earlier() : undefined;
     if (concurrent !== undefined) return returning(concurrent);
+    await cohort.checkRoom(receivedAt);
     if (conflict === "member" || conflict === "organization") return queueOrRefuse(deps, queueGate, conflict);
     log(deps, { event: "task_flow.start_retry", attempt, failed: failed.length });
   }

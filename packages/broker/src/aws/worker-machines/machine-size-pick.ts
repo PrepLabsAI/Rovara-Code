@@ -1,3 +1,4 @@
+import { isPublicCompany } from "../../core/public-compute.js";
 // MEASURE: the size a workspace's next worker launches as. Always on: there is no switch, and the session manager is built with a picker everywhere (a required dependency, not an optional spread).
 //
 // The decision is contracts' `pickMachine`, fed by `decideMachine` (core/test-env/machine-size.ts): the project's override, its recent measured runs and the defaults. Whose project: the workspace's own record
@@ -32,7 +33,7 @@ export function machineSizePicker(dependencies: MachinePickDependencies): (works
       const rows = { store: new DynamoDocumentStore({ client: dependencies.documentClient, tableName: dependencies.tableName }), now: dependencies.now ?? Date.now };
       const meta = await readWorkspaceMeta(dependencies.documentClient, dependencies.tableName, workspaceId);
       const owner = meta === undefined ? undefined : ownerOf(meta.item);
-      if (owner === undefined) return DEFAULT_PICK;
+      if (owner === undefined || isPublicCompany(owner.companyId)) return DEFAULT_PICK;
       const decided = await decideMachine(rows, owner.companyId, owner.project);
       const machine = machineLaunchOf(decided.rowId);
       if (machine === undefined) return DEFAULT_PICK;

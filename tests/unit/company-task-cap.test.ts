@@ -16,7 +16,7 @@ const ISSUER = "https://install-a.example/v1/auth";
 const settings: HostedAdmissionSettings = { taskCapMicros: 50_000_000, companyDayCapMicros: 100_000_000 };
 
 /** The broker's reader talking to the gateway's real route and the real token check, with only the network replaced. */
-function world(config: ConstructorParameters<typeof StaticBudgetCaps>[0] | "missing") {
+function world(config: ConstructorParameters<typeof StaticBudgetCaps>[0] | "missing", funded?: () => boolean) {
   const w = signingWorld();
   const now = 1_800_000_000_000;
   const verify = createSignedTokenVerifier({ registry: new StaticInstallRegistry([{ issuer: ISSUER, jwksUrl: `${ISSUER}/.well-known/jwks.json`, taskKids: [w.published.kid] }]), readJwks: async () => [w.published], now: () => now }, TASK_CAP_READ_TOKEN_KIND);
@@ -25,7 +25,7 @@ function world(config: ConstructorParameters<typeof StaticBudgetCaps>[0] | "miss
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     calls.push(url.pathname);
-    const answer = await answerTaskCapRead({ verify, caps }, { method: init?.method ?? "GET", url: url.pathname, headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])) });
+    const answer = await answerTaskCapRead({ verify, caps, funding: funded && { source: async () => undefined, ready: async () => funded() } }, { method: init?.method ?? "GET", url: url.pathname, headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])) });
     return new Response(JSON.stringify(answer.body), { status: answer.status });
   };
   return { reader: companyTaskCapReader({ gatewayUrl: "https://gateway.example", issuer: ISSUER, signer: w.signer, fetch, now: () => now }), calls, verify, caps };
@@ -35,6 +35,18 @@ function capsOf(config: ConstructorParameters<typeof StaticBudgetCaps>[0] | "mis
 }
 
 describe("the company's per-task cap, from the gateway that enforces it (finding F2)", () => {
+  it("requires a new positive funding check on every signed public request", async () => {
+    const company = "org_plg1aaaaaaaaaaaaaaaa";
+    const config = { companyMonth: 100_000_000, task: 10_000_000 };
+    let open = true;
+    const w = world(config, () => open);
+    expect(await w.reader(company, "web")).toBe(10_000_000);
+    open = false;
+    await expect(w.reader(company, "web")).rejects.toThrow();
+    expect(w.calls).toHaveLength(3); // Initial success plus the bounded 503 retry. No stale success.
+    await expect(world(config).reader(company, "web")).rejects.toThrow();
+  });
+
   it("the gateway answers with the cap the agent route holds a company's task to, signed and per company", async () => {
     const w = world({ companyMonth: 100_000_000, task: 10_000_000 });
     expect(await w.reader(COMPANY, "web")).toBe(10_000_000);

@@ -312,7 +312,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
       const route: GatewayRoute = {
         // Vertex calls are logged and corrected on the Gemini rows, priced at the dearer of those and the Vertex rows (alsoPricedAs).
         provider: wire !== undefined ? wire.priced : bedrockPath !== undefined ? "bedrock" : "gemini", product: true, meter: options.meter, prefix: PRODUCT_PREFIX,
-        get payer() { return bedrockPath === undefined ? undefined : "bedrock_byo"; },
+        // Who pays: the company's own Bedrock role, or the project's own saved key on a plain-token wire once admission opened it. Gemini and Vertex name no source a company can choose, so they name no payer.
+        get payer() { return bedrockPath !== undefined ? "bedrock_byo" : wire !== undefined && resolution !== undefined ? `${wire.provider}_key` : undefined; },
         // Every product call is on a saved customer key (admission read it): checked after the call, even where no receipt can name the source (Gemini, Vertex).
         get ownKey() { return resolution === undefined ? undefined : true as const; },
         get chargeSource() { return chargeSourceOf(wire, resolution, bedrock?.row); },

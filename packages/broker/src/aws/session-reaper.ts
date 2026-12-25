@@ -1,3 +1,5 @@
+import { sweepPublicMachines } from "./public-machines.js"; import { publicRunsOn } from "../core/public-compute.js";
+import { emitCapacityMetric } from "./capacity-metrics.js";
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
 import { DescribeInstancesCommand, DescribeVolumesCommand, EC2Client, TerminateInstancesCommand } from "@aws-sdk/client-ec2";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -141,25 +143,27 @@ async function terminate(dependencies: ReaperDependencies, session: WorkspaceSes
   }
 }
 
-const awsClientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
+const environment = process.env; const awsClientConfiguration = environment.AWS_REGION === undefined ? {} : { region: environment.AWS_REGION };
 const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(awsClientConfiguration));
 const ec2 = new EC2Client(awsClientConfiguration);
 const sfn = new SFNClient(awsClientConfiguration);
 const tableName = process.env.STATE_TABLE_NAME ?? "";
 
-export const handler = createReaperHandler({
-  sessions: new SessionManager({
-    documentClient,
-    tableName,
-    executions: {
-      provisionerArn: process.env.PROVISIONER_ARN ?? "",
-      deleterArn: process.env.DELETER_ARN ?? "",
-      async start(input) {
-        return (await sfn.send(new StartExecutionCommand(input))).executionArn!;
-      },
+const sessions = new SessionManager({
+  documentClient,
+  tableName,
+  executions: {
+    provisionerArn: process.env.PROVISIONER_ARN ?? "",
+    deleterArn: process.env.DELETER_ARN ?? "",
+    async start(input) {
+      return (await sfn.send(new StartExecutionCommand(input))).executionArn!;
     },
-    pickMachine: machineSizePicker({ documentClient, tableName }),
-  }),
+  },
+  pickMachine: machineSizePicker({ documentClient, tableName }),
+});
+
+const reapIdle = createReaperHandler({
+  sessions,
   async activeOperation(workspaceId) {
     const item = (await readWorkspaceMeta(documentClient, tableName, workspaceId))?.item;
     return typeof item?.activeOperationId === "string";
@@ -201,3 +205,33 @@ export const handler = createReaperHandler({
     }));
   },
 });
+
+// A public lease is independent of a task queue slot. A task may release its
+// queue slot before EC2 confirms termination. Keep billing until that proof.
+export async function handler(): Promise<ReaperReport> {
+  const publicPass = sweepPublicMachines({ documentClient, tableName }, {
+    now: Date.now(), publicRuns: publicRunsOn(environment), confirmedAt: Date.now, session: (id) => sessions.get(id),
+    warn: () => emitCapacityMetric("PublicMachineWarning", 1, "Count"),
+    slow: () => emitCapacityMetric("PublicMachineStopSlow", 1, "Count"),
+    async stop(session) {
+      if (session.state === "READY" && !await sessions.claimPublicCutoff(session)) return;
+      await ec2.send(new TerminateInstancesCommand({ InstanceIds: [session.instanceId!] }));
+    },
+    async gone(lease) {
+      const result = await ec2.send(new DescribeInstancesCommand({ Filters: [
+        { Name: "tag:agentx:workspace", Values: [lease.workspaceId] },
+        { Name: "tag:agentx:generation", Values: [String(lease.generation)] },
+        { Name: "tag:DeploymentMode", Values: ["ec2-ebs"] },
+      ] }));
+      if (result.NextToken !== undefined || result.Reservations === undefined) return false;
+      const instances = result.Reservations.flatMap((reservation) => reservation.Instances ?? []).filter((instance) => instance.State?.Name !== "terminated");
+      for (const instance of instances) {
+        if (instance.InstanceId && instance.State?.Name !== "shutting-down") await ec2.send(new TerminateInstancesCommand({ InstanceIds: [instance.InstanceId] }));
+      }
+      return instances.length === 0;
+    },
+    abandoned: (lease) => sessions.abandonPublicStart(lease),
+  }).catch(() => emitCapacityMetric("PublicMachineMeterError", 1, "Count"));
+  const [report] = await Promise.all([reapIdle(), publicPass]);
+  return report;
+}

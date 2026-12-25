@@ -21,7 +21,9 @@ The first way you signed in can't be removed. A sign-in that is already someone 
 
 ## Create or join a company
 
-A Rovara administrator can create a single-use company invite code with `agentx admin company-invite create`. Sign in, then use the code with `POST /v1/dev/company` to create a company. After the company is created, sign in again to enter it.
+If [public workspace creation](architecture/public-signup.md) is enabled, sign in directly with GitHub using a verified primary email. Resolve any pending identity link or team request first. You can belong to one company. Confirm the workspace name in the web app to create your own.
+
+A Rovara administrator can create a single-use company invite code with `agentx admin company-invite create`. Sign in, then use the code with `POST /v1/dev/company` to create a company. After the company is created, refresh your session or sign in again to enter it.
 <!-- Source: packages/cli/src/main.ts; packages/broker/src/developer/company-invites.ts; packages/broker/src/aws/developer-routes.ts; PrepLabsAI/Rovara-Code#823. -->
 
 ## Invite a teammate
@@ -83,7 +85,7 @@ Through the API, `POST /v1/dev/company/preapprovals` makes an invite, `GET /v1/d
 
 ## Connect GitHub and create projects
 
-A company owner or admin can connect GitHub through the API. For a GitHub User installation, the person claiming the connection must use the same GitHub account. For a GitHub Organization installation, the person must be an active organization admin.
+A company owner or admin can normally connect GitHub through the API. For a workspace in the capped beta, the original owner must connect it through the web app. If you created the workspace through GitHub signup, sign in and authorize the App with that same GitHub account. For a GitHub User installation, the person claiming the connection must use the same GitHub account. For a GitHub Organization installation, the person must be an active organization admin.
 <!-- Source: packages/broker/src/github-connect-routes.ts; PrepLabsAI/Rovara-Code#830; PrepLabsAI/Rovara-Code#832. -->
 
 Project creation is available to a company owner or admin once GitHub is connected. A Rovara administrator (the person who runs your Rovara installation) can create projects too. A project can include several repositories, or you can create one project per repository. Above 8 selected repositories, Rovara preselects separate projects. You can select at most 32 repositories at a time. Company-created project names are unique within that company.
