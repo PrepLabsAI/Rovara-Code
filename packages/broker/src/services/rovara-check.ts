@@ -14,7 +14,7 @@ import { growthOwedFor, mergeHostHoldOf, mergeNoCiOf, pullRequestMergeableOf, tr
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { log } from "../core/task-flow/support.js";
-import { testReviewClaimKey } from "../core/build-step/test-review-run.js";
+import { TEST_REVIEW_CLAIM_STALE_MS, testReviewClaimKey } from "../core/build-step/test-review-run.js";
 import { taskHasEnded } from "../core/proof/review-owed.js";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 
@@ -83,11 +83,13 @@ async function keepFinalProof(flow: TaskFlowDeps, task: NonNullable<Awaited<Retu
   if (!await storeFinalProof(flow.store, { orgId: flow.companyId, taskId: task.taskId, ...keys, summary })) log(flow, { event: "merge_standing.proof_not_stored", taskId: task.taskId });
 }
 
-/** Whether a review claim stands for this code (a call in flight, or one left by an asker that stopped). A read that fails counts as one: nothing is kept blind. */
+/** Whether a review claim stands for this code (a call in flight; one older than its own limit was left by an asker that stopped and does not count). A read that fails counts as one: nothing is kept blind. */
 async function reviewCallInFlight(flow: TaskFlowDeps, task: { workspaceId: string }, candidateDigest: string): Promise<boolean> {
   try {
     const prefix = testReviewClaimKey((await workspaceKeys(flow, task.workspaceId)).workspaceKey, candidateDigest, "");
-    return (await flow.store.query({ pk: prefix.pk, sk: { op: "beginsWith", prefix: prefix.sk }, limit: 1 })).items.length > 0;
+    const nowMs = (flow.now?.() ?? new Date()).getTime();
+    // A claim older than its own limit was left by an asker that stopped (the next asker takes it): it holds nothing, so it does not hold the copy back for as long as the store keeps it.
+    return (await flow.store.query({ pk: prefix.pk, sk: { op: "beginsWith", prefix: prefix.sk } })).items.some((claim) => typeof claim["claimedAt"] !== "number" || nowMs - claim["claimedAt"] < TEST_REVIEW_CLAIM_STALE_MS);
   } catch {
     return true;
   }

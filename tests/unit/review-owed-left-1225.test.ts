@@ -3,7 +3,7 @@
 // again, so a later end is marked and rewritten again.
 import { describe, expect, it } from "vitest";
 import { TEST_REQUIREMENT_WORDS, change } from "@agentx/contracts";
-import { testReviewClaimKey } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { TEST_REVIEW_CLAIM_STALE_MS, testReviewClaimKey } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { answersFine, CODE, world, type Shape, type World } from "../support/review-owed-world-1225.js";
@@ -20,7 +20,7 @@ async function severalWorld(states: readonly [PullRequestState, PullRequestState
   return { w, ...repos };
 }
 const claimOf = async (w: World) => testReviewClaimKey((await workspaceKeys(w.deps, w.task.workspaceId)).workspaceKey, CODE.digest, "proposed-1");
-const putClaim = async (w: World) => w.store.put({ item: { ...(await claimOf(w)), entityType: "TEST_REVIEW_CLAIM", taskId: w.task.taskId, token: "t", claimedAt: new Date(w.now()).toISOString() } });
+const putClaim = async (w: World, ageMs = 0) => w.store.put({ item: { ...(await claimOf(w)), entityType: "TEST_REVIEW_CLAIM", taskId: w.task.taskId, token: "t", claimedAt: w.now() - ageMs } });
 
 describe("L1: no final proof is kept for an ended task while a review call is in flight", () => {
   // Kills: the copy made while the claim stands (the pass read "Couldn't check" for a review being asked now); the copy is made once nothing is in flight.
@@ -37,6 +37,17 @@ describe("L1: no final proof is kept for an ended task while a review call is in
     expect(JSON.stringify(kept)).not.toContain(TEST_REQUIREMENT_WORDS.review_not_asked);
     // The next pass reads the copy: one record, as before.
     expect((await standing(w))?.ask.state).toBe("could_not_check");
+  });
+
+  // Kills: a claim left by an asker that stopped holding the final proof back for as long as the store keeps it (a day): past its own limit it is ignored, as the next asker ignores it.
+  it("a claim older than its own limit (left by an asker that stopped) does not stop the copy; a younger one does", async () => {
+    const { w } = await severalWorld(["MERGED", "OPEN"]);
+    await putClaim(w, TEST_REVIEW_CLAIM_STALE_MS - 1_000);
+    await standing(w);
+    expect(await storedProof(w), "a claim still inside its limit holds").toBeUndefined();
+    await putClaim(w, TEST_REVIEW_CLAIM_STALE_MS + 1_000);
+    await standing(w);
+    expect(await storedProof(w), "a stale claim is ignored").toBeDefined();
   });
 
   // Kills: an extra read on the normal path: a task with no pull request ended never asks for a claim, and a copy that is read back asks no more than it did.
