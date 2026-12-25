@@ -171,10 +171,19 @@ async function run(c: Case): Promise<string | undefined> {
   if (seen.held > 0 && seen.owed.length === 0) return `held ${String(seen.held)} with nothing owed: a hold of the table itself that no asker ends`;
   if (seen.owed.length > 0) {
     // The last bound: the sweep's own end plus the longest ask, from the verify (or from the checks recorded, with no verify): the reader lets go by itself, with no pass.
+    const owedBefore = seen.owed.length;
     w.advance(TEST_REVIEW_HOLD_MS);
     seen = await look("after the end of the hold");
     if (problem !== undefined) return problem;
     if (seen.owed.length > 0) return `still owed ${seen.owed.join(",")} past the end of the hold`;
+    // (round three, rule A) A code never verified (the host never answered) whose reviews were owed reads "Couldn't check" past the bound, never Ready; a later good verify may improve it, never from Ready back.
+    if (c.hostDown && owedBefore > 0 && seen.ready === true) return "the card reads Ready past the bound with the code never verified and its reviews never asked";
+    if (c.hostDown && owedBefore > 0) {
+      w.host.broken = false;
+      await w.minute();
+      await look("after the late verify");
+      if (problem !== undefined) return problem;
+    }
   }
   return problem;
 }

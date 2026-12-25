@@ -471,6 +471,12 @@ const PASS_STOP_NAMES: ReadonlySet<string> = new Set(["GithubBudgetExhaustedErro
 /** Brings each listed pull request's description up to date (only one nobody edited since Rovara wrote it). Returns the numbers whose update FAILED (not those left alone because a person edited them), and whether a failure was the pass's own allowance. */
 async function updateDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; inputs: DescriptionInputs; hosts: readonly DescriptionTarget[]; read: ChangedFilesRead; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<{ failed: number[]; allowanceOnly: boolean }> {
   const { workflow, inputs, hosts, read, location, beforeRequest } = input;
+  // OP-HOLD 1225 (second review, B): a read of the proof's own records failed, so the proof holds every requirement for the moment and says nothing of what is owed. No description is written from it (it would say a review is owed
+  // when none is, and be taken as the settled text): every one is left pending, tried again as any other that could not be written (`retryDescriptions`, at most `DESCRIPTION_TRIES_MAX` times).
+  if (inputs.proof?.readsFailed === true) {
+    log(deps, { event: "build_step.description_not_updated", taskId: task.taskId, reason: "proof_read_failed" });
+    return { failed: hosts.map((entry) => entry.number), allowanceOnly: false };
+  }
   const failed: number[] = [];
   let allowanceOnly = true;
   for (const entry of hosts) {

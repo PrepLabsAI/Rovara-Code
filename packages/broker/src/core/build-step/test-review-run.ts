@@ -290,42 +290,56 @@ const allRequirementIdsOf = (proof: ProofContext): string[] => flatClaims(proof.
  * `known`: the look at the verified row when the caller has already made it (no second read, whatever it found). The cheap checks come first: a code with every review settled reads nothing and builds nothing.
  */
 export async function reviewsStillOwed(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined }, task: AskedTask, workflow: Partial<WorkflowSnapshot> & Pick<WorkflowSnapshot, "candidate">, at: { proof: ProofContext; row: KeptRow | undefined; stamped: boolean; known?: VerifiedLook | undefined }): Promise<string[]> {
+  return (await reviewsOwedState(deps, task, workflow, at)).owed;
+}
+
+/** What the reviews of this code are at this moment: `owed` (held as "being reviewed": they will be asked) and `neverAsked` (the hold's bound ended with the code never verified: they read "Couldn't check"). Never both. */
+export interface ReviewsOwedState { owed: string[]; neverAsked: string[] }
+const NONE_OWED: ReviewsOwedState = { owed: [], neverAsked: [] };
+
+/** `reviewsStillOwed`, with the one state the bound can leave a code in that is not "owed": see `holdOf`. */
+export async function reviewsOwedState(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined }, task: AskedTask, workflow: Partial<WorkflowSnapshot> & Pick<WorkflowSnapshot, "candidate">, at: { proof: ProofContext; row: KeptRow | undefined; stamped: boolean; known?: VerifiedLook | undefined }): Promise<ReviewsOwedState> {
   const digest = workflow.candidate?.digest;
   const { proof, row } = at;
-  if (digest === undefined || proof.plan === undefined || !reviewsCanBeAskedLater(task, workflow)) return [];
+  if (digest === undefined || proof.plan === undefined || !reviewsCanBeAskedLater(task, workflow)) return NONE_OWED;
   // Old code: no kept row and no rules stamp: the table reads no review at all, and nothing here changes that.
-  if (row === undefined && !at.stamped) return [];
+  if (row === undefined && !at.stamped) return NONE_OWED;
   const kinds = owedKindReviewIdsOf(proof, row);
   const testKeys = testKeyClaimsOf(proof, workflow, row);
-  if (kinds.length === 0 && testKeys.length === 0) return [];
+  if (kinds.length === 0 && testKeys.length === 0) return NONE_OWED;
   const look = at.known ?? await lookAtVerifiedRow(deps, task.workspaceId, digest);
-  if (look.state === "failed") return allRequirementIdsOf(proof);
-  if (holdEnded(deps, workflow, digest, look)) return [];
+  if (look.state === "failed") return { owed: allRequirementIdsOf(proof), neverAsked: [] };
+  const hold = holdOf(deps, workflow, digest, look);
+  if (hold === "ended") return NONE_OWED;
   // The pull request holds this code and its files are verified: the asker's own reading. Otherwise what is known without them.
   const pullRequests = workflow.pullRequests ?? [];
   const askable = look.state === "found" && pullRequests.length > 0 && pullRequests.every((entry) => entry.candidateDigest === digest);
   const tests = !askable ? testKeys : owedTestReviewIdsOf(proof, workflow as WorkflowSnapshot, look.state === "found" ? look.row.read : { files: [], complete: false }, row);
-  return [...new Set([...tests, ...kinds])];
+  const ids = [...new Set([...tests, ...kinds])];
+  return hold === "unasked" ? { owed: [], neverAsked: ids } : { owed: ids, neverAsked: [] };
 }
 
 /**
- * Whether the hold on the reviews of this code is over, by a time that already exists: the sweep's own end plus the longest ask from the verify (`TEST_REVIEW_HOLD_MS`; the asker's own 2 hours are unchanged), or the sweep ended the
- * code's reviews (`testReviewGaveUp`). With no verified row, from when the checks of THIS code were recorded (`workflow.verification.recordedAt`, the earliest time the code has), so a verify that never succeeds, a pull request never
- * opened or one that never takes the push ends the hold too; with no time at all (no checks recorded) there is nothing honest to count from, so nothing is held on a guess. A verified row with NO time of its own (an older row) is
- * bounded as the asker is, by its looks (`testReviewGaveUp`).
+ * Where the hold on the reviews of this code stands, by a time that already exists: `ended` (the sweep ended the code's reviews, `testReviewGaveUp`, or the sweep's own end plus the longest ask is past, `TEST_REVIEW_HOLD_MS`, from the
+ * verify; or no checks were recorded for this code, so there is nothing honest to count from); `held` (before the bound); `unasked` (no verify took within the bound of the checks recorded for this code, whether its pull request was
+ * never opened, never took the push or the host never answered: the reviews were never asked, so they read "Couldn't check" and never Proven or Ready, until a later verify starts them as usual). A verified row with NO time of its own (an older row) is bounded as the asker is, by its looks (`testReviewGaveUp`).
  */
-function holdEnded(deps: { now?: TaskFlowDeps["now"] | undefined }, workflow: Partial<WorkflowSnapshot>, digest: string, look: VerifiedLook): boolean {
+function holdOf(deps: { now?: TaskFlowDeps["now"] | undefined }, workflow: Partial<WorkflowSnapshot>, digest: string, look: VerifiedLook): "held" | "ended" | "unasked" {
   const nowMs = (deps.now?.() ?? new Date()).getTime();
-  if (look.state === "found") return look.row.gaveUp === true || (look.row.verifiedAt !== undefined && nowMs - look.row.verifiedAt >= TEST_REVIEW_HOLD_MS);
+  if (look.state === "found") return look.row.gaveUp === true || (look.row.verifiedAt !== undefined && nowMs - look.row.verifiedAt >= TEST_REVIEW_HOLD_MS) ? "ended" : "held";
   const checked = workflow.verification?.candidateDigest === digest ? Date.parse(workflow.verification.recordedAt) : Number.NaN;
-  return Number.isNaN(checked) || nowMs - checked >= TEST_REVIEW_HOLD_MS;
+  if (Number.isNaN(checked)) return "ended";
+  return nowMs - checked < TEST_REVIEW_HOLD_MS ? "held" : "unasked";
 }
 
 /**
  * The owed set on the context: always SET (an earlier context's value never survives the spread), and absent-valued (`undefined`) when nothing is owed, so a context nothing is owed for compares as it always did. `ended`
  * (hole 5): the task has ended, so a review never asked reads "Couldn't check" (`withEndedReviews`); set on every read too, and absent when the task is open.
  */
-const withOwedReviews = (proof: ProofContext, owed: readonly string[], ended = false): ProofContext => ({ ...proof, testReviewOwed: owed.length === 0 ? undefined : owed, taskEnded: ended ? true : undefined });
+const withOwedReviews = (proof: ProofContext, state: ReviewsOwedState | readonly string[], ended = false, readsFailed = false): ProofContext => {
+  const { owed, neverAsked } = Array.isArray(state) ? { owed: state as readonly string[], neverAsked: [] as readonly string[] } : state as ReviewsOwedState;
+  return { ...proof, testReviewOwed: owed.length === 0 ? undefined : owed, testReviewNeverAsked: neverAsked.length === 0 ? undefined : neverAsked, taskEnded: ended ? true : undefined, readsFailed: readsFailed ? true : undefined };
+};
 
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
 export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined; artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: AskedTask, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<WorkflowSnapshot>, given: ProofContext | undefined, known?: { verified?: VerifiedLook | undefined }): Promise<ProofContext | undefined> {
@@ -355,11 +369,13 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     const seen = await proofWithVisionAt(guarded.store, location.workspaceKey, digest, withMeasures);
     // OP-HOLD 1225: the reviews still owed, read from the context every surface reads (the asker reads the same one), on every read. A read that FAILS holds every requirement (fail closed): it is never "nothing is owed".
     if (seen === undefined) return seen;
-    const owed = ended ? [] : await reviewsStillOwed(guarded, task, workflow, { proof: seen, row, stamped: (proofRulesOf(measured?.testProof) ?? 0) >= REVIEW_RULES_SINCE, known: known?.verified }).catch(() => allRequirementIdsOf(seen));
-    return withOwedReviews(seen, failed.length > 0 && !ended ? allRequirementIdsOf(seen) : owed, ended);
+    let threw = false;
+    const state = ended ? NONE_OWED : await reviewsOwedState(guarded, task, workflow, { proof: seen, row, stamped: (proofRulesOf(measured?.testProof) ?? 0) >= REVIEW_RULES_SINCE, known: known?.verified }).catch(() => { threw = true; return { owed: allRequirementIdsOf(seen), neverAsked: [] }; });
+    const readFailed = (failed.length > 0 || threw) && !ended;
+    return withOwedReviews(seen, failed.length > 0 && !ended ? { owed: allRequirementIdsOf(seen), neverAsked: [] } : state, ended, readFailed);
   } catch {
     // The proof's own reads failed (the kept reviews, the test proof, the pictures): what the reviews say is not known, so no requirement reads as proven, and the next good read says what is owed.
-    return withOwedReviews(given, ended ? [] : allRequirementIdsOf(given), ended);
+    return withOwedReviews(given, ended ? [] : allRequirementIdsOf(given), ended, !ended);
   }
 }
 
