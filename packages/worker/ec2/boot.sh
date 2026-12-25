@@ -1,5 +1,4 @@
 #!/bin/bash
-# EC2 worker user data: mount the workspace EBS volume and start the worker (#81).
 set -euo pipefail
 
 readonly MOUNT_PATH=/mnt/workspace
@@ -241,7 +240,6 @@ f iptables DOCKER-USER -i rvi+ ! -o rvi+ -j DROP
 for r in $(awk '$1=="nameserver"&&$2~/^[0-9.]+$/{print $2}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null); do
   for p in udp tcp; do f iptables DOCKER-USER -i rvb+ -d $r -p $p --dport 53 -j RETURN; done
 done
-# Setup runs (rvbs<slot>: helper .2, sandbox .3) get only their helper's port 53, above every rvb+ rule; failing that, exactly these 5 go and setup is refused.
 S=("-i rvbs+ -o rvbs+ -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN" "-i rvbs+ -o rvbs+ -m physdev --physdev-is-bridged -d 172.29.0.0/16 -p udp --dport 53 -j RETURN" "-i rvbs+ -o rvbs+ -m physdev --physdev-is-bridged -d 172.29.0.0/16 -p tcp --dport 53 -j RETURN" "-i rvbs+ -s 172.29.0.3/255.255.0.255 -p udp --dport 53 ! -o rvbs+ -j DROP" "-i rvbs+ -s 172.29.0.3/255.255.0.255 -p tcp --dport 53 ! -o rvbs+ -j DROP")
 x() { for r in "${S[@]}"; do while iptables -C DOCKER-USER $r 2>/dev/null; do iptables -D DOCKER-USER $r || return; done; done; }
 y() {
@@ -279,6 +277,14 @@ EOF
 registry_login() {
   timeout "$(try_seconds 60)" aws ecr get-login-password --region "$1" \
     | timeout "$(try_seconds 60)" docker login --username AWS --password-stdin "$2"
+}
+
+drop_old_images() {
+  local r e=${EXECUTOR_IMAGE:-} keep
+  keep=" ${AGENTX_WORKER_IMAGE%@*} ${e%@*} "
+  { timeout "$(try_seconds 30)" docker image ls --digests --format '{{.Repository}}@{{.Digest}}' || :; } | while read -r r; do
+    [[ $keep == *" ${r%@*} "* && $r != "$AGENTX_WORKER_IMAGE" && $r != "$e" ]] && { timeout "$(try_seconds 60)" docker image rm "$r" >/dev/null 2>&1 || log "kept $r"; }
+  done || :
 }
 
 pull_image_once() { timeout "$(try_seconds 300)" docker pull "$1"; }
@@ -438,7 +444,6 @@ WantedBy=multi-user.target
 EOF
 }
 
-# DEC 254zm: the test-services stage is in the worker image pulled by digest; it never stops the boot.
 test_services_stage() {
   local f=/run/agentx-ts-stage.sh
   timeout "$(try_seconds 60)" docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat "$AGENTX_WORKER_IMAGE" /opt/agentx/packages/worker/ec2/test-services-stage.sh >"$f" && . "$f" && test_services_stage_main "$1"
@@ -565,6 +570,7 @@ main() {
   BOOT_STEP="set up Docker"
   ensure_docker
   phase docker
+  drop_old_images
   BOOT_STEP="download the worker image"
   pull_worker_image "$region"
   phase worker-image
