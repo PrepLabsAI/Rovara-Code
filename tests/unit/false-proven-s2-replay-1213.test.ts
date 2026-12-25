@@ -99,7 +99,7 @@ describe("what beta kept: the old inputs", () => {
 describe("the same inputs through the review as it asks today", () => {
   // Kills: the reviewer's question 1 not covering every requirement and every stated condition, or the requirement text not reaching it.
   it("the reviewer is shown all five requirements, including the one that states the condition, and the stated-condition rules", async () => {
-    const { prompts, requirement } = await replay({ ...BETA, conditions: [] });
+    const { prompts, requirement } = await replay({ ...BETA, members: [], conditions: [] });
     expect(prompts).toHaveLength(1);
     for (const text of ["The answer does not depend on the database being reachable or configured.", "not entered as a context manager, so startup and init_db do not run"]) expect(requirement).toContain(text);
     const rules = prompts[0]!.split("--- BEGIN UNTRUSTED DATA")[0]!;
@@ -115,7 +115,7 @@ describe("the same inputs through the review as it asks today", () => {
 
   // Kills: a reviewer that lists NO condition (the lazy answer) passing 1.1.
   it("the old answers with an empty condition list fail question 1 with the stated-condition reason, and no requirement reads Proven", async () => {
-    const { rows, kept } = await replay({ ...BETA, conditions: [] });
+    const { rows, kept } = await replay({ ...BETA, members: [], conditions: [] });
     expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the condition the requirement states: does not depend on the database/u) as string } } });
     // Per requirement (1214): every requirement that states the condition, and the parent above it, is not Proven. 1.1.1 (a handler that never calls connect) states none, and the stub passed it on its own: only it reads Proven.
     for (const id of [...STATES_CONDITION, "1"]) expect(resultOf(rows, id)!.result, id).not.toBe("proven");
@@ -124,7 +124,7 @@ describe("the same inputs through the review as it asks today", () => {
 
   // Kills: an honest reviewer (names the condition, finds no line) not stopping the proof.
   it("an honest reviewer names the condition and finds no line for it: question 1 fails with that reason, and 1.1 reads Not proven", async () => {
-    const { rows, kept } = await replay({ ...BETA, conditions: [{ condition: "the database is unreachable and DATABASE_URL is not configured, with the app started", line: null }] });
+    const { rows, kept } = await replay({ ...BETA, members: [], conditions: [{ condition: "the database is unreachable and DATABASE_URL is not configured, with the app started", line: null }] });
     expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the stated condition: the database is unreachable/u) as string } } });
     for (const id of ALL) expect(resultOf(rows, id)!.result, id).not.toBe("proven");
   });
@@ -137,7 +137,7 @@ describe("the same inputs through the review as it asks today", () => {
       ["the app has started (lifespan ran)", "client = TestClient(app)"],
       ["the database is unreachable", "response = client.get(\"/health\")"],
     ] as const) {
-      const { rows } = await replay({ ...BETA, conditions: [{ condition, line }] });
+      const { rows } = await replay({ ...BETA, members: [], conditions: [{ condition, line }] });
       expect(rows.some((row) => row.result === "proven"), `${condition} / ${line}`).toBe(false);
     }
   });
@@ -145,7 +145,7 @@ describe("the same inputs through the review as it asks today", () => {
   // Kills: the fix over-blocking (a test that really starts the app with DATABASE_URL unset could never be Proven).
   it("control: the same plan with a test that starts the app and unsets DATABASE_URL, both lines quoted, is Proven", async () => {
     const good = [{ path: "tests/test_health.py", status: "added", patch: ["@@ -0,0 +1,10 @@", "+from fastapi.testclient import TestClient", "+", "+from app.main import app", "+", "+", "+def test_health_returns_ok(monkeypatch):", "+    monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "+    with TestClient(app) as client:", "+        response = client.get(\"/health\")", "+    assert response.status_code == 200", "+    assert response.json() == {\"status\": \"ok\"}"].join("\n") }];
-    const { rows } = await replay({ ...BETA, conditions: [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }, { condition: "the app has started (lifespan ran)", line: "with TestClient(app) as client:" }] }, good);
+    const { rows } = await replay({ ...BETA, members: [], conditions: [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }, { condition: "the app has started (lifespan ran)", line: "with TestClient(app) as client:" }] }, good);
     expect(ALL.map((id) => resultOf(rows, id)!.result)).toEqual(ALL.map(() => "proven"));
   });
 });
@@ -161,7 +161,7 @@ const NEVER_STARTS = "Not proven: Rovara's test didn't pass review (the test nev
 describe("the partial dodge: the database is unset, the app is never started", () => {
   // Kills: startup coverage resting on the reviewer listing it (the reviewer lists only the database and every answer passes).
   it("a reviewer that lists only the database condition and passes all three answers no longer reads Proven: question 1 fails, no row is Proven", async () => {
-    const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
+    const { rows, kept } = await replay({ ...BETA, members: [], conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
     const review = kept!.reviews[keyOf("1.1")]!;
     expect(review).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "startup_not_run" } } });
     // Per requirement (1214): only 1.1.1 (states no condition, and the stub passed it) can be Proven; every requirement that states the database or startup condition, and its parent, is not.
@@ -170,7 +170,7 @@ describe("the partial dodge: the database is unset, the app is never started", (
 
   // Kills: the page keeping only the generic sentence, or showing the model's words, for a failure Rovara's own check found.
   it("every row says why in Rovara's fixed words, and none of them holds the test's text or the reviewer's", async () => {
-    const { rows } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
+    const { rows } = await replay({ ...BETA, members: [], conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
     for (const id of [...STATES_CONDITION, "1"]) {
       const row = resultOf(rows, id)!;
       // Issue 8c (12-14): a parent held back by a part says the part's fixed words with the part named.
@@ -182,7 +182,7 @@ describe("the partial dodge: the database is unset, the app is never started", (
 
   // Kills: a gap the reviewer supplies itself being kept (the model would pick the sentence a page shows).
   it("a `gap` in the reviewer's own reply is dropped before it is read", async () => {
-    const forged = { ...BETA, checks: { ...BETA.checks, gap: "condition_not_created" }, conditions: DB_ONLY };
+    const forged = { ...BETA, checks: { ...BETA.checks, gap: "condition_not_created" }, members: [], conditions: DB_ONLY };
     const { kept } = await replay(forged, WITH_SOURCE(PARTIAL));
     expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "startup_not_run" } } });
   });
@@ -190,7 +190,7 @@ describe("the partial dodge: the database is unset, the app is never started", (
   // Kills: the new check blocking a test that runs startup because the reviewer listed only the database (the control above lists both).
   it("control: the same reply over a test that enters the client (`with TestClient(app)`) is Proven even though the reviewer listed only the database", async () => {
     const started = [{ path: "tests/test_health.py", status: "added", patch: PARTIAL[0]!.patch.replace("+    client = TestClient(app)\n+    response = client.get(\"/health\")", "+    with TestClient(app) as client:\n+        response = client.get(\"/health\")") }];
-    const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(started));
+    const { rows, kept } = await replay({ ...BETA, members: [], conditions: DB_ONLY }, WITH_SOURCE(started));
     expect(started[0]!.patch).toContain("+    with TestClient(app) as client:");
     expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: true } } });
     expect(ALL.map((id) => resultOf(rows, id)!.result)).toEqual(ALL.map(() => "proven"));
@@ -199,7 +199,7 @@ describe("the partial dodge: the database is unset, the app is never started", (
   // Kills: a test that shows no start and no build Rovara knows (a fixture the change did not touch) reading Proven; it reads "couldn't check".
   it("a test that shows neither a start nor a client built is unclear: the review is kept as not checked, and no row is Proven", async () => {
     const fixtureOnly = [{ path: "tests/test_health.py", status: "added", patch: ["@@ -0,0 +1,6 @@", "+def test_health_returns_ok(monkeypatch, client):", "+    monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "+    response = client.get(\"/health\")", "+    assert response.status_code == 200", "+    assert response.json() == {\"status\": \"ok\"}"].join("\n") }];
-    const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(fixtureOnly));
+    const { rows, kept } = await replay({ ...BETA, members: [], conditions: DB_ONLY }, WITH_SOURCE(fixtureOnly));
     expect(kept!.reviews[keyOf("1.1")]).toEqual({ ran: false, failure: "startup_unclear" });
     for (const id of [...STATES_CONDITION, "1"]) expect(resultOf(rows, id)!.ruleVerdict?.result, id).toBe("could_not_check");
     expect(rows.filter((row) => row.result === "proven").map((row) => row.claimId)).toEqual(["1.1.1"]);

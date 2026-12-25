@@ -60,7 +60,7 @@ function world(options: { host?: boolean } = {}) {
   const bodies: string[] = [];
   const logs: Array<Record<string, unknown>> = [];
   let clock = Date.parse(now);
-  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, members: [], conditions: [] });
   const registry = createAdapterRegistry();
   registry.register("code-host", "fake", {
     kind: "fake",

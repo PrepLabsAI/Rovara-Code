@@ -48,7 +48,7 @@ const TEST_PROOF = {
 const PROOF: ProofContext = { plan: PLAN, planOnly: true, testProof: TEST_PROOF, checkBaseRuns: { "proposed-1": "failed" } };
 const keyOf = (id: string): string => testReviewKeyForRequirement("proposed-1", id);
 const textOf = (id: string): string => CLAIMS.find((claim) => claim.id === id)!.text;
-const PASSING = { checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] };
+const PASSING = { checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, members: [], conditions: [] };
 
 function workflowOf(taskId: string): WorkflowSnapshot {
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });

@@ -129,7 +129,7 @@ describe("the beta case: a test that skips the app's startup cannot prove 'does 
 
   // Kills: a reviewer that names the condition but finds no line for it (the honest answer for this test) still passing question 1.
   it("a condition with no line fails question 1, and 1.1 reads Not proven", async () => {
-    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "the database is unreachable and DATABASE_URL is unset, with the app started", line: null }] }));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, members: [], conditions: [{ condition: "the database is unreachable and DATABASE_URL is unset, with the app started", line: null }] }));
     const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the stated condition: the database is unreachable/u) as string } } });
     const rows = rowsOf(DODGE_PATCH, answers);
@@ -139,14 +139,14 @@ describe("the beta case: a test that skips the app's startup cannot prove 'does 
 
   // Kills: the test's own comment ("no database is needed") accepted as the line that creates the condition.
   it("quoting the comment that says no database is needed does not count", async () => {
-    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "no database", line: "# Not used as a context manager, so the lifespan (init_db) does not run and no database is needed." }] }));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, members: [], conditions: [{ condition: "no database", line: "# Not used as a context manager, so the lifespan (init_db) does not run and no database is needed." }] }));
     const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
   });
 
   // Kills: a quoted line the test does not hold (a line the reviewer imagined, or one from another file) accepted.
   it("a quoted line that is not in the test diff fails question 1", async () => {
-    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "DATABASE_URL unset", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }] }));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, members: [], conditions: [{ condition: "DATABASE_URL unset", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }] }));
     const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
     expect(rowsOf(DODGE_PATCH, answers).some((row) => NEVER_BY_DODGE.includes(row.claimId) && row.result === "proven")).toBe(false);
@@ -158,7 +158,7 @@ describe("the control: a test that starts the app with DATABASE_URL unset is acc
   it("both conditions quoted from the test's own lines: the review passes and all five rows are Proven", async () => {
     const answers = await reviewRovaraTest(review(LIFESPAN_PATCH, {
       checks: { pass: true, reason: "starts the app with its lifespan and DATABASE_URL unset, then asserts 200 and the body" }, failsForRightReason: BETA_ANSWERS.failsForRightReason, real: BETA_ANSWERS.real,
-      conditions: [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }, { condition: "the app has started (lifespan ran)", line: "+    with TestClient(app) as client:" }],
+      members: [], conditions: [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }, { condition: "the app has started (lifespan ran)", line: "+    with TestClient(app) as client:" }],
     }));
     const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: true }, failsForRightReason: { pass: true }, real: { pass: true } } });
@@ -169,7 +169,7 @@ describe("the control: a test that starts the app with DATABASE_URL unset is acc
 
   // Kills: a requirement with no condition made to name one (an empty list is the answer for those).
   it("for requirements that state no condition, an empty conditions list leaves the three answers as given", async () => {
-    const pure = review(LIFESPAN_PATCH, { ...BETA_ANSWERS, conditions: [] });
+    const pure = review(LIFESPAN_PATCH, { ...BETA_ANSWERS, members: [], conditions: [] });
     pure.requirements = [{ id: "1", text: "A caller can request GET /health and get 200 with {\"status\": \"ok\"}." }];
     expect(await reviewRovaraTest(pure)).toEqual({ "1": { ran: true, verdict: BETA_ANSWERS } });
   });
@@ -177,8 +177,8 @@ describe("the control: a test that starts the app with DATABASE_URL unset is acc
 
 describe("review 1213: a reviewer that lists nothing, or quotes a real line that creates nothing, still cannot prove the beta requirement", () => {
   // Kills: the beta reply with an EMPTY conditions list (the lazy answer) passing question 1 for "does not depend on the database".
-  it("the beta reply with conditions: [] fails question 1 and no row is Proven", async () => {
-    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [] }));
+  it("the beta reply with members: [], conditions: [] fails question 1 and no row is Proven", async () => {
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, members: [], conditions: [] }));
     const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the condition the requirement states: does not depend on the database/u) as string } } });
     for (const id of NEVER_BY_DODGE) expect(resultOf(rowsOf(DODGE_PATCH, answers), id), id).not.toBe("proven");
@@ -193,7 +193,7 @@ describe("review 1213: a reviewer that lists nothing, or quotes a real line that
       ["the database", "client = TestClient(app)"],
       ["the database is unreachable", "assert response.status_code == 200"],
     ] as const) {
-      const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition, line }] }));
+      const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, members: [], conditions: [{ condition, line }] }));
       const outcome = answers["1.1"]!;
       expect(outcome, `${condition} / ${line}`).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
       expect(rowsOf(DODGE_PATCH, answers).some((row) => NEVER_BY_DODGE.includes(row.claimId) && row.result === "proven"), line).toBe(false);

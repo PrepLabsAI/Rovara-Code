@@ -131,11 +131,11 @@ describe("fix 4: what the reviewer is shown beside the diff", () => {
     const line = "monkeypatch.delenv(\"DATABASE_URL\", raising=False)";
     const whole = ["def test_old(monkeypatch):", `    ${line}`, "    assert client.get('/health').status_code == 200", "def test_new():", "    assert client.get('/health').status_code == 200"].join("\n");
     const testDiff = "--- tests/test_h.py\n@@ -3,0 +4,2 @@\n+def test_new():\n+    assert client.get('/health').status_code == 200";
-    const call = async () => JSON.stringify({ answers: [{ id: "1", ...answer, conditions: [{ condition: "DATABASE_URL unset", line }] }] });
+    const call = async () => JSON.stringify({ answers: [{ id: "1", ...answer, members: [], conditions: [{ condition: "DATABASE_URL unset", line }] }] });
     const review = await reviewRovaraTest({ call, model: { model: "m" } as never, requirements: [{ id: "1", text: "Health answers when the database is not configured" }], testDiff, context: { testFiles: [{ path: "tests/test_h.py", text: whole }], readFiles: [{ path: "tests/conftest.py", text: line }] }, results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } }, meter: async () => true });
     expect(review["1"]).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
     // The same line inside the diff still reads.
-    expect(outcomesOfReply({ answers: [{ id: "1", ...answer, conditions: [{ condition: "DATABASE_URL unset", line }] }] }, [{ id: "1", text: "Health answers when the database is not configured" }], `${testDiff}\n+    ${line}`)["1"]).toMatchObject({ verdict: { checks: { pass: true } } });
+    expect(outcomesOfReply({ answers: [{ id: "1", ...answer, members: [], conditions: [{ condition: "DATABASE_URL unset", line }] }] }, [{ id: "1", text: "Health answers when the database is not configured" }], `${testDiff}\n+    ${line}`)["1"]).toMatchObject({ verdict: { checks: { pass: true } } });
   });
 
   // Kills: an unbounded number of host reads (each import without an extension tries 14 paths; a test naming hundreds of missing modules was thousands of calls).
@@ -172,7 +172,7 @@ describe("fix 4 through the run: the reviewer gets the seed data, and the review
       tierReviewCall: async ({ prompt }: { prompt: string }) => {
         prompts.push(prompt);
         const seen = prompt.includes("\\\"quantity\\\": 2");
-        return JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, checks: seen ? { pass: true, reason: "seed has quantity 2" } : { pass: false, reason: "the fixture is not shown to have quantities above 1" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" }, conditions: [] })) });
+        return JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, checks: seen ? { pass: true, reason: "seed has quantity 2" } : { pass: false, reason: "the fixture is not shown to have quantities above 1" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" }, members: [], conditions: [] })) });
       },
     } as never;
     const read = { files: files.map((file) => ({ repository: "app", path: file.path, added: 1, removed: 0 })), complete: true };

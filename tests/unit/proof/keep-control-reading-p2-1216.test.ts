@@ -278,7 +278,7 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
       tierReviewCall: async ({ prompt }: { prompt: string }) => {
         prompts.push(prompt);
         const seesGreet = prompt.includes("Hello, Ann") && prompt.includes("greet says hello");
-        return JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, checks: requirement.keepsBehaviour !== true || seesGreet ? pass : { pass: false, reason: "The test diff only exercises slugify" }, failsForRightReason: pass, real: pass, conditions: [] })) });
+        return JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, checks: requirement.keepsBehaviour !== true || seesGreet ? pass : { pass: false, reason: "The test diff only exercises slugify" }, failsForRightReason: pass, real: pass, members: [], conditions: [] })) });
       },
     } as never;
     const raw = testProofOf(tests);
