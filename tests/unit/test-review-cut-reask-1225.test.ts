@@ -222,7 +222,8 @@ describe("a test review answer that stopped at its length limit", () => {
   // (never Proven), and the review ends by itself.
   it("every answer cut, then the provider failing: the per-head count is never passed and nothing is Proven", async () => {
     const plan = planOf(many(40));
-    const w = world((_prompt, call) => (call < 4 ? CUT() : (() => { throw new Error("429"); })()));
+    // The cut text names an id the call asked (a text naming an id the call did not ask is stopped for good, by the cut-start rule): the first id of each call's own prompt.
+    const w = world((prompt, call) => { if (call >= 4) throw new Error("429"); throw new TierReviewAnswerCut(`{"answers":[{"id":"${promptRequirements(prompt)[0]!.id}","checks":{"pass":true,"reason":"asserts`); });
     for (let pass = 0; pass < 6; pass += 1) { await w.review(plan); expect(await w.headCount()).toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX); }
     expect(new Set(Object.values(await w.failures()))).toEqual(new Set([ANSWER_CUT]));
     expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled");

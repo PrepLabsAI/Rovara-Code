@@ -19,16 +19,20 @@ export const patched = [{ path: "test/notes.test.js", status: "added", patch: TE
 export const files = { files: [{ repository: "app", path: "src/notes.js", added: 12, removed: 0 }, { repository: "app", path: "test/notes.test.js", added: 6, removed: 0 }], complete: true };
 export const stampedProof = (labels: readonly string[]) => ({ schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items: labels.map((label, index) => ({ checkId: `readiness:${String(index)}`, label, granularity: "check", verdict: "proves_change", reason: "new_code_missing_on_old" })) }) as never;
 export const flatIds = (claims: readonly PlanClaim[]): string[] => claims.flatMap((claim) => [claim.id, ...flatIds(claim.children ?? [])]);
-export function planOf(claims: PlanClaim[]): PlanDocument {
-  return { schemaVersion: 1, title: "Change", why: [{ text: "Do it.", author: "Owner" }], notChanging: [], risks: [], decisions: [], claims, checks: { proposed: [SUITE], proves: { "proposed-1": flatIds(claims) }, expectOnBase: { "proposed-1": "fail" } } };
+export const SUITE2 = { ...SUITE, id: "proposed-2", label: "The second suite passes", command: { ...SUITE.command, args: ["run", "test2"] } };
+/** One check proving every claim, or two checks that prove the same claims (each is reviewed on its own). */
+export function planOf(claims: PlanClaim[], checks = 1): PlanDocument {
+  const suites = checks === 2 ? [SUITE, SUITE2] : [SUITE];
+  return { schemaVersion: 1, title: "Change", why: [{ text: "Do it.", author: "Owner" }], notChanging: [], risks: [], decisions: [], claims, checks: { proposed: suites, proves: Object.fromEntries(suites.map((suite) => [suite.id, flatIds(claims)])), expectOnBase: Object.fromEntries(suites.map((suite) => [suite.id, "fail" as const])) } };
 }
 export const many = (count: number): PlanClaim[] => Array.from({ length: count }, (_unused, index) => ({ id: String(index + 1), text: `The note case ${String(index + 1)} is stored` }));
-export function workflowOf(): WorkflowSnapshot {
+export function workflowOf(checks = 1): WorkflowSnapshot {
+  const suites = checks === 2 ? [SUITE, SUITE2] : [SUITE];
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
   return WorkflowSnapshotSchema.parse({
     ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now, definitionVersion: "1.1.0" }),
-    stage: "PULL_REQUEST", state: "READY", candidate: CODE, checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [SUITE] },
-    verification: { candidateDigest: CODE.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: now, results: [{ checkId: SUITE.id, status: "PASS" }] },
+    stage: "PULL_REQUEST", state: "READY", candidate: CODE, checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: suites },
+    verification: { candidateDigest: CODE.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: now, results: suites.map((suite) => ({ checkId: suite.id, status: "PASS" })) },
     reviews: [review("CRITIC"), review("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: now } },
   });
 }
@@ -39,20 +43,22 @@ export const PASSED = { checks: yes("asserts it"), failsForRightReason: yes("the
 export const reply = (entries: readonly object[]): string => JSON.stringify({ answers: entries });
 
 /** The world of one case: a store, a clock the reviewer's time and the claim's age both follow, and the scripted reviewer. */
-export function world(reviewer: (prompt: string, call: number) => string | Promise<string>, count = 3) {
+export function world(reviewer: (prompt: string, call: number) => string | Promise<string>, count = 3, checks = 1, logs?: object[]) {
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   let clock = Date.parse(now);
-  const plan = planOf(many(count));
+  const plan = planOf(many(count), checks);
+  const labels = checks === 2 ? [SUITE.label, SUITE2.label] : [SUITE.label];
+  const baseRuns = Object.fromEntries((checks === 2 ? ["proposed-1", "proposed-2"] : ["proposed-1"]).map((id) => [id, "failed"]));
   const deps = {
-    store, companyId: ORG, now: () => new Date(clock), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined },
+    store, companyId: ORG, now: () => new Date(clock), log: (entry: object) => { logs?.push(entry); }, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined },
     tierReviewCall: async (input: { prompt: string }) => { prompts.push(input.prompt); return reviewer(input.prompt, prompts.length - 1); }, tierReviewMeter: async () => true,
   } as never;
   const task = { taskId, workspaceId: "ws-1", project: "app", startingRevision: 1 } as never;
-  const review = (options: { endsAt?: number } = {}) => runTestReviews(deps, task, { workflow: workflowOf(), proof: { plan, planOnly: true, testProof: stampedProof([SUITE.label]), checkBaseRuns: { "proposed-1": "failed" } } as unknown as ProofContext, read: files, files: patched, ...options });
+  const review = (options: { endsAt?: number } = {}) => runTestReviews(deps, task, { workflow: workflowOf(checks), proof: { plan, planOnly: true, testProof: stampedProof(labels), checkBaseRuns: baseRuns } as unknown as ProofContext, read: files, files: patched, ...options });
   const kept = async () => readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest, PROOF_RULES_VERSION, claimTextsOf(plan));
-  const results = async (): Promise<Record<string, string>> => Object.fromEntries(proofParts(workflowOf(), { plan, planOnly: true, testProof: stampedProof([SUITE.label]), checkBaseRuns: { "proposed-1": "failed" }, testRules: await kept() } as unknown as ProofContext, files)!.table.rows.map((row) => [row.claimId, row.result]));
-  const failures = async (): Promise<Record<string, string>> => Object.fromEntries(Object.entries((await kept())?.reviews ?? {}).map(([key, outcome]) => [key.split("#claim:")[1]!, outcome?.ran === false ? outcome.failure : outcome?.verdict.checks.pass === false ? "ran-no" : "ran"]));
+  const results = async (): Promise<Record<string, string>> => Object.fromEntries(proofParts(workflowOf(checks), { plan, planOnly: true, testProof: stampedProof(labels), checkBaseRuns: baseRuns, testRules: await kept() } as unknown as ProofContext, files)!.table.rows.map((row) => [row.claimId, row.result]));
+  const failures = async (): Promise<Record<string, string>> => Object.fromEntries(Object.entries((await kept())?.reviews ?? {}).filter(([key]) => key.startsWith("check:proposed-1#")).map(([key, outcome]) => [key.split("#claim:")[1]!, outcome?.ran === false ? outcome.failure : outcome?.verdict.checks.pass === false ? "ran-no" : "ran"]));
   return { store, review, prompts, results, failures, now: () => clock, advance: (ms: number) => { clock += ms; } };
 }
 

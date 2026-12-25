@@ -1,0 +1,1037 @@
+{
+ "0: prose then bare JSON with a full no": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "1: JSON then trailing prose": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "2: JSON in a fence (reads)": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "ran-no",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "3: fence, no newline before the close": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "4: fence tagged JSON upper case": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "5: two fences, one per requirement": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "not_answered",
+   "3": "not_answered"
+  },
+  "result": "passed"
+ },
+ "6: unescaped quote inside the no's reason": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "7: trailing comma": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "8: raw newline inside the reason": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "9: one JSON object per line": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "10: truncated JSON after the no": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "11: JSON as a string in JSON": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "12: python style False": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "13: plain prose: fail": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "14: verdict: fail": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "15: result: failed": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "16: status: not_checked": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "17: passed: false": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "18: passes: false": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "19: Pass: false": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "20: ok: false": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "21: pass: 0": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "22: pass: 'not passed'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "23: pass: 'fails'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "24: pass: 'no.'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "25: pass: 'partial'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "26: pass: null + reason no": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "27: checks: 'No, it only checks the status'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "28: checks: 'does not check'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "29: reason-only no, pass missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "30: condition line missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "31: condition line empty string": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "32: condition line 'null' string": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "33: condition line 'none'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "34: member masked 'true'": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "35: member under other key": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "36: numeric id with pass false": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "not_answered",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "37: id 'requirement 2' with a no": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "not_answered",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "38: id '2 ' with the no + unreadable entry 2": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "39: top array, a no": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "40: extra top key, a no": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "41: no inside a string: 2's note": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "42: answers keyed by id with 'fail'": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "43: bare {'1':true,'2':false}": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "44: the entries pass, and the extra key says requirement 2 is not checked": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "45: the entries pass, and `overall` is false": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "46: the entries pass, and a second list fails 2": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "47: 2's entry does not read, and a failing entry with no id stands beside it": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "48: 2's entry does not read, and its no is under the id `requirement 2`": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "49: a condition line that says it is not shown": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "50: a condition line that is N/A": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "51: a condition line that is a dash": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "52: a verdict of rejected, and a sentence after the JSON": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "53: a condition with no line, and a sentence after the JSON": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "54: a word in single quotes where `pass` is": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "55: plain words: a cross": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "56: plain words: rejected": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "57: plain words: omits": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "58: plain words: a low score": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "59: plain words: N": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "60: plain words in German": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "61: a table with crosses": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "62: a sentence, then the whole JSON answer with the no": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "63: the whole JSON answer with the no, then a sentence": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "64: a quote mark not escaped inside the no's reason": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "65: a trailing comma": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "66: a fence closed on the last line of the JSON": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "67: the answer stops after the no": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "68: plain words": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "69: verdict: fail": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "70: passed: false": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "71: a sentence where the question is": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "72: the no only in the reason, `pass` null": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "73: a stated condition with an empty line": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "74: a stated condition with a null line": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "75: a named member with a null line": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "76: a named member that is masked": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "77: a masked member written as a word": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "78: a no only in the reason of a question whose `pass` is true": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "79: a no only in the reason of a passing `real`, a question missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "80: a list where the answers should be": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "81: a markdown table": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "82: a key with a negative value": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "83: an unknown key that is false": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "84: a lone verdict with no answers by id": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "85: a no for an id nobody asked": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "86: a no with no id at all": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "not_answered",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "87: two entries for 2, one a no": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "not_answered",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "88: an id as a number": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "not_answered",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "89: an entry with the id last": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "90: the id of 2 inside the text of 1's reason": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "91: checks said no as false, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "92: checks said no as word, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "93: checks said no as null, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "94: checks said no as zero, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "95: checks said no as bare, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "96: failsForRightReason said no as false, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "97: failsForRightReason said no as word, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "98: failsForRightReason said no as null, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "99: failsForRightReason said no as zero, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "100: failsForRightReason said no as bare, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "101: real said no as false, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "102: real said no as word, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "103: real said no as null, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "104: real said no as zero, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "105: real said no as bare, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "106: doubt said no as false, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "107: doubt said no as word, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "108: doubt said no as null, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "109: doubt said no as zero, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "110: doubt said no as bare, `members` missing": {
+  "calls": 1,
+  "kept": {
+   "1": "ran",
+   "2": "malformed",
+   "3": "ran"
+  },
+  "result": "passed"
+ },
+ "111: a sentence before the JSON, with a no on checks": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "112: a trailing comma, with a no on checks": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "113: a fence closed on the JSON's own line, with a no on checks": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ },
+ "114: the JSON, then a sentence, with a no on checks": {
+  "calls": 1,
+  "kept": {
+   "1": "malformed",
+   "2": "malformed",
+   "3": "malformed"
+  },
+  "result": "passed"
+ }
+}

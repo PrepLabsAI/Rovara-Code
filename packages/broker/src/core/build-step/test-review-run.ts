@@ -745,10 +745,19 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     });
     // M1: written only while this asker still holds the claim: one that outlasted it (a call that ran past the claim's life) must not write over the answers of the asker that took it over.
     if (!(await keepReview(deps, workspace, digest, { answers: kept, testSources: input.testSources, ...(fresh?.stale === true ? { stale: true } : {}) }, { key: claim, token }))) return "lost";
+    logFirstCuts(deps, task, asking.map((requirement) => ({ earlier: fresh?.rules.reviews[testReviewKeyForRequirement(checkId, requirement.id)], answer: answers[requirement.id] })));
     return "asked";
   } finally {
     await releaseClaim(deps, claim, token);
   }
+}
+
+/** OP-CUT 1225: one line per review whose answer was cut for the first time, after the keep: how many requirements were stopped (final "couldn't check") and how many are asked again. Fixed words and numbers. */
+function logFirstCuts(deps: TaskFlowDeps, task: TaskRecord, results: ReadonlyArray<{ earlier: TestReviewOutcome | undefined; answer: TestReviewOutcome | undefined }>): void {
+  const first = results.filter(({ earlier, answer }) => answer?.ran === false && !(earlier?.ran === false && earlier.failure === ANSWER_CUT));
+  const stopped = first.filter(({ answer }) => answer?.ran === false && answer.failure === ANSWER_CUT_AGAIN).length;
+  const askAgain = first.filter(({ answer }) => answer?.ran === false && answer.failure === ANSWER_CUT).length;
+  if (stopped + askAgain > 0) log(deps, { event: "test_review.cut", taskId: task.taskId, stopped, askAgain });
 }
 
 /** OP-FIVE: the ids among `requirements` whose kept answer on this check is a cut one: they are asked in calls of at most `REQUIREMENTS_PER_CALL_SMALL`. */
