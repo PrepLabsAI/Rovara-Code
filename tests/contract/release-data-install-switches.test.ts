@@ -26,10 +26,10 @@ describe("install switches in release data", () => {
     }
   });
 
-  it("WorkflowDependenciesEnabled ships on in both (production's value), and SDK tracing is on in both", () => {
+  it("WorkflowDependenciesEnabled ships on in both (production's value), and SDK tracing is off in both", () => {
     for (const env of RELEASE_ENVIRONMENTS) {
       expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].WorkflowDependenciesEnabled).toBe("true");
-      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].BrokerSdkTracing).toBe("true");
+      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].BrokerSdkTracing).toBe("false");
     }
   });
 

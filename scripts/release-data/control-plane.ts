@@ -18,15 +18,15 @@ const RUNTIME_RELEASE_PARAMETERS: Readonly<Record<string, string>> = Object.free
  *  - CoreCompanyEmergencyStop: the operator's emergency stop. A release must never turn it off behind the operator's back.
  *  - parameters whose value is empty today (CorePolicyHook, CoreLearningModel, CoreAttentionEmailSender, PublicApiUrl): an empty value is "not set", which the stack's previous value already says.
  *  - secret ARNs, network ids and image digests: they name the account's own resources (identity), and the release already derives the ones it needs from stack outputs.
- * Values: what both environments run today, except WorkflowDependenciesEnabled (production's `true`: new behaviour ships on, and beta must run what production runs) and BrokerSdkTracing (beta's `true`:
- * owner-approved beta first on 2026-12-04, proven since; production changes on its next release, PROD-CHECKLIST F1).
+ * Values: what both environments run today, except WorkflowDependenciesEnabled (production's `true`: new behaviour ships on, and beta must run what production runs) and BrokerSdkTracing (off on both,
+ * owner 2026-12-25: measured on beta, it adds about a tenth to the Tasks list's time; an operator turns it on while investigating, and the next release turns it off again).
  * OpenRouterSecretArn is the one empty value written on purpose (PROD-CHECKLIST F4, owner 2026-12-12): no worker uses an install-wide OpenRouter key, and beta holds none, so production's was set by hand and the
  * release now clears it. Company keys are not this: they live in the model gateway's own key store.
  */
 function installSwitches(): Readonly<Record<string, string>> {
   return {
     BrokerMemoryMb: "1769",
-    BrokerSdkTracing: "true",
+    BrokerSdkTracing: "false",
     CoreAnswersModel: "claude-haiku-4-5",
     CoreAttentionEmail: "off",
     CoreLessons: "on",
