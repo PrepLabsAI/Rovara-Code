@@ -31,7 +31,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -323,10 +323,11 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
 /** Runs the reviews of Rovara's own tests with what the pass gives them (the store it is built on, its end), and tells the pass when one waits for a later pass. */
 async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, pass: VerifyPassOptions): Promise<TestReviewRunOutcome> {
   // OP-FIVE: a re-ask after a cut test-review answer waits while the kind review or an owed review (a measure review, the picture check) is still owed (`TestReviewRunInput.othersOwed`).
-  const othersOwed = anyReviewOwed(input.proof) || await kindReviewsOwed(deps, task, input);
+  const kindsEnded = input.kindsEnded === true && input.giveUp !== true;
+  const othersOwed = anyReviewOwed(input.proof) || (!kindsEnded && await kindReviewsOwed(deps, task, input));
   const tests = await runTestReviews(deps, task, { ...input, ...(othersOwed ? { othersOwed: true as const } : {}), paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // P3 (owner D3, D4): the kind review of the detail and file-text rows no test carries, kept in the same row (so the sweep's "settled" counts it); asked after the test reviews, which clear a row kept under older rules first.
-  const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
+  const kinds: TestReviewRunOutcome = kindsEnded ? "not_applicable" : await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // BV (wiring item 5) and BV9P: the owed reviews beside the test reviews (`owed-reviews.ts`): the independent review of the plan's measure checks and the picture check, each with its own claim and kept row, the pass's time and
   // the same estimate gate. BV9W: the test reviews' end (W9/D2, timed from the verify) ends one only once its OWN time is past (`pastOwnTime`, from when it was first owed), so a review first owed late (a task in flight at the
   // release, pictures read late) is asked, never given up unasked; it still always ends, by its attempts or its own time.
@@ -820,7 +821,8 @@ async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
   const read: ChangedFilesRead = { files: Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [], complete: kept["complete"] === true };
   const hosts = await descriptionTargetsOf(deps, task, pullRequests);
   // Ending the reviews makes no call, so it reads no file at the head for a reviewer.
-  const reviewed = await testReviewsInPass(deps, task, { workflow, proof: inputs.proof, read, files, ...(mode.giveUp === true ? { giveUp: true as const } : { readHeadFile: headFileReader(deps, hosts, pullRequests) }) }, pass);
+  const late = lateChecksAfterEnd(workflow, candidate.digest, typeof input.kept["verifiedAt"] === "string" ? Date.parse(input.kept["verifiedAt"]) : Number.NaN);
+  const reviewed = await testReviewsInPass(deps, task, { workflow, proof: inputs.proof, read, files, ...(late ? { kindsEnded: true as const } : {}), ...(mode.giveUp === true ? { giveUp: true as const } : { readHeadFile: headFileReader(deps, hosts, pullRequests) }) }, pass);
   if (reviewed !== "reviewed") return reviewed;
   await rewriteAfterReview(deps, task, input, { inputs, read, hosts });
   return reviewed;

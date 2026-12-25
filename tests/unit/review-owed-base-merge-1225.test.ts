@@ -87,10 +87,10 @@ describe("new code verified, its checks rerun more than 2 hours later (base merg
     expect(w.calls).toEqual({ review: 0, kind: 0 });
   });
 
-  // FOUND (not fixed): the pass did not run for the whole of the limit and the hold's extra minutes (it was not asked, or was down), and nothing ended the reviews. The reader's own bound then reads the owed kind review as ended, and Ready
-  // shows from it; checks recorded for this code after that start the clock again, the kind review is asked, and the answer (the detail decides its parent and no test carries it) takes the Ready back. It needs a pass that does not run
-  // for 2 h 5 min on a task that waits for the merge, then checks recorded for the same code after that; no step offered while a task waits for the merge records checks for the code it holds (`recordWorkflowVerification` is VERIFY's).
-  it("FOUND: with the pass never run, a Ready read from the reader's bound is taken back when late checks start the clock", async () => {
+  // The pass did not run for the whole of the limit and the hold's extra minutes (it was not asked, or was down), and nothing ended the reviews. The reader's own bound reads the owed kind review as ended, and Ready shows from it.
+  // Checks recorded for this code after that bound (`lateChecksAfterEnd`) restart the clock only for the reviews of the tests they report: the kind review is not asked again and a requirement that reads Proven is held by nothing,
+  // so the Ready that could have been shown is never taken back.
+  it("the pass never ran: a Ready read from the reader's bound is kept when late checks restart the clock, and no kind review is asked", async () => {
     const w = await pageProvedWorld();
     const { workflow, full } = await untilT1(w);
     const readyAt: Array<[string, boolean | undefined]> = [];
@@ -102,7 +102,8 @@ describe("new code verified, its checks rerun more than 2 hours later (base merg
     await look("T2");
     await w.pass();
     await look("after the pass");
-    expect(readyAt).toEqual([["T1", false], ["T1 + 2 h 10 min", true], ["T2", false], ["after the pass", false]]);
+    expect(readyAt).toEqual([["T1", false], ["T1 + 2 h 10 min", true], ["T2", true], ["after the pass", true]]);
+    expect(w.calls.kind, "the kind review is not asked again by the late clock").toBe(0);
   });
 });
 

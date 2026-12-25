@@ -293,7 +293,7 @@ export async function reviewsStillOwed(deps: Pick<TaskFlowDeps, "store" | "compa
 }
 
 /** What the reviews of this code are at this moment: `owed` (held as "being reviewed": they will be asked) and `neverAsked` (the hold's bound ended with the code never verified: they read "Couldn't check"). Never both. */
-export interface ReviewsOwedState { owed: string[]; neverAsked: string[] }
+export interface ReviewsOwedState { owed: string[]; neverAsked: string[]; /** Late checks after the earlier clock ended (`lateChecksAfterEnd`): a requirement that reads Proven is not held for them. */ keepsProven?: true }
 const NONE_OWED: ReviewsOwedState = { owed: [], neverAsked: [] };
 
 /** `reviewsStillOwed`, with the one state the bound can leave a code in that is not "owed": see `holdOf`. */
@@ -312,10 +312,17 @@ export async function reviewsOwedState(deps: Pick<TaskFlowDeps, "store" | "compa
   if (hold === "ended") return NONE_OWED;
   // The pull request holds this code and its files are verified: the asker's own reading. Otherwise what is known without them.
   const pullRequests = workflow.pullRequests ?? [];
-  const askable = look.state === "found" && pullRequests.length > 0 && pullRequests.every((entry) => entry.candidateDigest === digest);
-  const tests = !askable ? testKeys : owedTestReviewIdsOf(proof, workflow as WorkflowSnapshot, look.state === "found" ? look.row.read : { files: [], complete: false }, row);
-  const ids = [...new Set([...tests, ...kinds])];
-  return hold === "unasked" ? { owed: [], neverAsked: ids } : { owed: ids, neverAsked: [] };
+  const found = look.state === "found" ? look.row : undefined;
+  const askable = found !== undefined && pullRequests.length > 0 && pullRequests.every((entry) => entry.candidateDigest === digest);
+  const tests = !askable ? testKeys : owedTestReviewIdsOf(proof, workflow as WorkflowSnapshot, found.read, row);
+  return owedStateOf(hold, { tests, kinds, late: lateChecksAfterEnd(workflow, digest, found?.verifiedAt ?? Number.NaN) });
+}
+
+/** The state the hold leaves the owed reviews in: held (`owed`), or never asked past the bound. Late checks after the earlier clock ended (`lateChecksAfterEnd`) restart the test reviews only, and hold no row that reads Proven. */
+function owedStateOf(hold: "held" | "unasked", at: { tests: readonly string[]; kinds: readonly string[]; late: boolean }): ReviewsOwedState {
+  const ids = [...new Set([...at.tests, ...(at.late ? [] : at.kinds)])];
+  if (at.late && ids.length === 0) return NONE_OWED;
+  return hold === "unasked" ? { owed: [], neverAsked: ids } : { owed: ids, neverAsked: [], ...(at.late ? { keepsProven: true as const } : {}) };
 }
 
 /**
@@ -327,6 +334,17 @@ export function reviewClockOf(workflow: Partial<Pick<WorkflowSnapshot, "verifica
   if (Number.isNaN(verifiedAt)) return Number.NaN;
   const recorded = workflow.verification?.candidateDigest === digest ? Date.parse(workflow.verification.recordedAt) : Number.NaN;
   return Number.isNaN(recorded) ? verifiedAt : Math.max(verifiedAt, recorded);
+}
+
+/**
+ * OP-REPOS 1225: whether the checks recorded for this code came AFTER the earlier clock (from the verify) had ended (`TEST_REVIEW_HOLD_MS` past it): by then the card could already have read a requirement Proven and the task Ready. From the stored
+ * times alone, so the reader and the asker always agree. The late clock then restarts the reviews of the tests the late checks report, as `reviewClockOf` says, but never the kind reviews, and a requirement that reads Proven stays held by nothing
+ * (`ReviewsOwedState.keepsProven`): nothing that could have been shown as Ready is taken back, and nothing new reads Ready. Before the earlier clock ended, the later clock applies to everything.
+ */
+export function lateChecksAfterEnd(workflow: Partial<Pick<WorkflowSnapshot, "verification">>, digest: string, verifiedAt: number): boolean {
+  if (Number.isNaN(verifiedAt)) return false;
+  const recorded = workflow.verification?.candidateDigest === digest ? Date.parse(workflow.verification.recordedAt) : Number.NaN;
+  return !Number.isNaN(recorded) && recorded > verifiedAt && recorded - verifiedAt >= TEST_REVIEW_HOLD_MS;
 }
 
 /**
@@ -350,8 +368,8 @@ function holdOf(deps: { now?: TaskFlowDeps["now"] | undefined }, workflow: Parti
  * (hole 5): the task has ended, so a review never asked reads "Couldn't check" (`withEndedReviews`); set on every read too, and absent when the task is open.
  */
 const withOwedReviews = (proof: ProofContext, state: ReviewsOwedState | readonly string[], ended = false, readsFailed = false): ProofContext => {
-  const { owed, neverAsked } = Array.isArray(state) ? { owed: state as readonly string[], neverAsked: [] as readonly string[] } : state as ReviewsOwedState;
-  return { ...proof, testReviewOwed: owed.length === 0 ? undefined : owed, testReviewNeverAsked: neverAsked.length === 0 ? undefined : neverAsked, taskEnded: ended ? true : undefined, readsFailed: readsFailed ? true : undefined };
+  const { owed, neverAsked, keepsProven } = Array.isArray(state) ? { owed: state as readonly string[], neverAsked: [] as readonly string[], keepsProven: undefined } : state as ReviewsOwedState;
+  return { ...proof, testReviewOwedKeepsProven: keepsProven === true && owed.length > 0 ? true : undefined, testReviewOwed: owed.length === 0 ? undefined : owed, testReviewNeverAsked: neverAsked.length === 0 ? undefined : neverAsked, taskEnded: ended ? true : undefined, readsFailed: readsFailed ? true : undefined };
 };
 
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
@@ -470,6 +488,8 @@ const linkedTestsOf = (proof: ProofContext, workflow: WorkflowSnapshot, claimId:
 
 export interface TestReviewRunInput {
   workflow: WorkflowSnapshot;
+  /** OP-REPOS 1225: the checks were recorded after the earlier clock ended (`lateChecksAfterEnd`): the kind reviews are not asked again for this code. */
+  kindsEnded?: true | undefined;
   proof: ProofContext | undefined;
   /** The files the code host lists, as the proof section reads them. */
   read: ChangedFilesRead;

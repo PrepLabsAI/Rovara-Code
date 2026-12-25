@@ -37,9 +37,12 @@ function ancestorsOf(claims: readonly PlanClaim[], owed: ReadonlySet<string>): S
 const keepsOwnReading = (row: ProofRow): boolean => row.result === "failed" || row.ruleVerdict?.reason === "review_failed" || row.ruleVerdict?.result === "failed";
 
 /** The table with the rows whose review is owed held, and every proven row above one. Nothing owed: the very same table. */
-export function withReviewsOwed(table: ProofTable, plan: Pick<PlanDocument, "claims">, owed: readonly string[] | undefined): ProofTable {
+export function withReviewsOwed(table: ProofTable, plan: Pick<PlanDocument, "claims">, owed: readonly string[] | undefined, keepsProven = false): ProofTable {
   if (owed === undefined || owed.length === 0) return table;
-  const own = new Set(owed);
+  // OP-REPOS 1225: a row that already reads Proven is not held for a review owed after the earlier clock ended (its Proven could already have been shown): only the rows that do not read Proven are.
+  const proven = keepsProven ? new Set(table.rows.filter((row) => row.result === "proven").map((row) => row.claimId)) : new Set<string>();
+  const own = new Set(owed.filter((id) => !proven.has(id)));
+  if (own.size === 0) return table;
   const above = ancestorsOf(plan.claims, own);
   let changed = false;
   const rows = table.rows.map((row) => {
