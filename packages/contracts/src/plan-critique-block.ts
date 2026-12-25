@@ -83,3 +83,58 @@ export function readPlanCritique(answer: string): ReadPlanCritique {
   const ordered = [...kept.filter((entry) => entry.severity === "blocking"), ...kept.filter((entry) => entry.severity === "note")];
   return { ok: true, verdict, points: ordered.slice(0, PLAN_CRITIC_POINTS_MAX) };
 }
+
+/** The string that opens at `at`: what is inside it as written, and where it ends (the end of the text when it was cut off). */
+function quotedAt(text: string, at: number): { value: string; end: number } {
+  let i = at + 1;
+  while (i < text.length && text[i] !== "\"") i += text[i] === "\\" ? 2 : 1;
+  return { value: text.slice(at + 1, Math.min(i, text.length)), end: Math.min(i + 1, text.length) };
+}
+
+/** How a character opens (+1) or closes (-1) an object or a list. */
+const bracketStep = (c: string): number => ("{[".includes(c) ? 1 : "}]".includes(c) ? -1 : 0);
+
+/** The string a `verdict` key is given, when the string just read is that key and a colon and a quote follow it; undefined for any other string. */
+function verdictValueAfter(text: string, key: { value: string; end: number }): { value: string; end: number } | undefined {
+  const colon = key.value === "verdict" ? /^\s*:\s*/u.exec(text.slice(key.end, key.end + 40)) : null;
+  const at = key.end + (colon?.[0].length ?? 0);
+  return colon !== null && text[at] === "\"" ? quotedAt(text, at) : undefined;
+}
+
+/** The verdicts the top-level object that opens at `open` plainly names (`"verdict": "ok"`), reading strings whole, so a verdict quoted inside a point's text is text. */
+function verdictsOfObjectAt(text: string, open: number): string[] {
+  const verdicts: string[] = [];
+  let depth = 0;
+  let i = open;
+  while (i < text.length) {
+    const c = text[i]!;
+    if (c === "\"") {
+      const key = quotedAt(text, i);
+      const value = depth === 1 ? verdictValueAfter(text, key) : undefined;
+      if (value !== undefined) verdicts.push(value.value);
+      i = (value ?? key).end;
+      continue;
+    }
+    const step = bracketStep(c);
+    depth += step;
+    if (step < 0 && depth === 0) break;
+    i += 1;
+  }
+  return verdicts;
+}
+
+/**
+ * The verdict a plan check's answer plainly says even when its block cannot be read (cut off, unclosed, a trailing comma): `revise` when the last `rovara-plan-critique` block's own top-level `verdict` says it (a
+ * `revise` wins over any other word there), `ok` when it says only that, else undefined. It never makes an answer readable: it lets the worker see that an answer which `readPlanCritique` refuses still said `revise`, so
+ * that a second answer which reads `ok` does not stand in for it (OP-MUSTFIX 1225). Strings are read whole: a verdict quoted inside a point's text, or words before the block, say nothing.
+ */
+export function visiblePlanVerdict(answer: string): "ok" | "revise" | undefined {
+  const lines = answer.replace(/\r\n?/gu, "\n").split("\n");
+  const fence = lines.findLastIndex((line) => line.trimEnd().startsWith("```") && line.trimEnd().slice(3).trim() === PLAN_CRITIQUE_INFO_STRING);
+  if (fence < 0) return undefined;
+  const body = lines.slice(fence + 1).join("\n");
+  const open = body.indexOf("{");
+  if (open < 0) return undefined;
+  const verdicts = verdictsOfObjectAt(body, open);
+  return verdicts.includes("revise") ? "revise" : verdicts.includes("ok") ? "ok" : undefined;
+}
