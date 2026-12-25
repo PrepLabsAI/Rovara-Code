@@ -281,11 +281,12 @@ export class CompanyInviteStore {
     } catch (error) { if (conditional(error)) return false; throw error; }
   }
 
-  // The public switch persists through a pause. Once enabled, operator codes remain in the capped cohort.
-  private async invitationCompany() {
-    const cohort = this.input.publicSignup === true || await this.get(PUBLIC_SIGNUP_KEY) !== undefined;
-    const companyId = OrgIdSchema.parse(cohort ? generateCompanyId("inv1") : (this.input.newCompanyId?.() ?? generateCompanyId()));
-    return { cohort, companyId };
+  // Owner decision: an operator's code always makes an ordinary, full-access company, whatever the public switch is (on, off, paused, or its row ever written).
+  // Only public GitHub sign-up makes capped `plg1` ids, and `inv1` is no longer issued (old `inv1` ids stay capped); an id source that returns either is refused, so no code can make a capped company.
+  private invitationCompanyId(): string {
+    const companyId = OrgIdSchema.parse(this.input.newCompanyId?.() ?? generateCompanyId());
+    if (/^org_(?:plg1|inv1)/u.test(companyId)) throw unavailable();
+    return companyId;
   }
 
   /**
@@ -303,7 +304,7 @@ export class CompanyInviteStore {
       if (member !== undefined) return { ok: false, error: "already_member" };
       const code = CompanyInviteRecord.safeParse(strip(raw, companyInviteKey(codeHash)));
       if (!open || !code.success || code.data.status !== "live" || code.data.expiresAt <= this.seconds()) return { ok: false, error: "refused" };
-      const { cohort, companyId } = await this.invitationCompany();
+      const companyId = this.invitationCompanyId();
       const at = this.iso();
       const codeId = companyInviteCodeId(codeHash);
       const writes: Write[] = [
@@ -311,8 +312,7 @@ export class CompanyInviteStore {
           ConditionExpression: "#status = :live AND expiresAt > :now AND expiresAt = :expires AND createdAt = :created", ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: { ":used": "used", ":person": personId, ":at": at, ":company": companyId, ":live": "live", ":now": this.seconds(), ":expires": code.data.expiresAt, ":created": code.data.createdAt } } },
         ...this.ownership(personId, companyId, name, at),
-        this.audit("company-invite-use", { codeId, createdBy: personId, companyId, personId, ...(cohort ? { mode: "invite", policy: 1 } : {}) }),
-        ...(!cohort ? [{ ConditionCheck: { TableName: this.input.tableName, Key: PUBLIC_SIGNUP_KEY, ConditionExpression: "attribute_not_exists(pk)" } }] : []),
+        this.audit("company-invite-use", { codeId, createdBy: personId, companyId, personId }),
       ];
       try { await this.commit(writes); }
       catch (error) {

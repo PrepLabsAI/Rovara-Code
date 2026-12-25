@@ -3,11 +3,12 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
-import { CompanyInviteStore, PUBLIC_SIGNUP_KEY, signupClaimKey } from "../../packages/broker/src/developer/company-invites.js";
+import { CompanyInviteStore, PUBLIC_SIGNUP_KEY, companyInviteKey, signupClaimKey } from "../../packages/broker/src/developer/company-invites.js";
+import { generateCompanyId } from "../../packages/broker/src/developer/company-membership.js";
 import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { sessionRowKey } from "../../packages/broker/src/developer/identity-link-offer.js";
 import { sessionBindingOf } from "../../packages/broker/src/developer/session-binding.js";
-import { companyScoped, newCompanyInviteCode } from "@agentx/contracts";
+import { companyInviteCodeId, companyScoped, newCompanyInviteCode } from "@agentx/contracts";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { developerIdentityConfigFromEnvironment, parseGithubClientSecret } from "../../packages/broker/src/aws/developer-identity.js";
 import { githubSignInFromEnvironment } from "../../packages/broker/src/aws/developer-routes.js";
@@ -365,6 +366,7 @@ describe("GitHub sign-in settings (DEC 254h)", () => {
 describe("GitHub public workspace creation", () => {
   const request = { mode: "github", requestId: "11111111-1111-4111-8111-111111111111", name: "  Octo team  " };
   const createPath = "/v1/dev/company";
+  const ORDINARY_COMPANY = /^org_(?!plg1|inv1)[a-z0-9]{20}$/u;
   async function signup(login = "octo-verified", open = true) {
     const w = world();
     const invites = new CompanyInviteStore({ documentClient: w.db, tableName: "signin", now: w.now, company: w.company, selfServeAllowed: true, publicSignup: true });
@@ -425,7 +427,7 @@ describe("GitHub public workspace creation", () => {
     expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(0);
   });
 
-  it("public signup is off until both switches are open, and the invitation path retains a separate cohort under pause", async () => {
+  it("public signup is off until both switches are open, and an operator code still makes an ordinary company under pause", async () => {
     const { w, invites, create } = await signup("octo-verified", false);
     expect((await create()).status).toBe(403);
     await invites.setPublicSignup(true);
@@ -437,8 +439,82 @@ describe("GitHub public workspace creation", () => {
     expect((await create()).status).toBe(403);
     const code = newCompanyInviteCode();
     await invites.create(code.codeHash, 1);
-    expect(await create({ name: "Invited team", inviteCode: code.code })).toMatchObject({ status: 200, body: { companyId: expect.stringMatching(/^org_inv1[a-z0-9]{16}$/) as unknown } });
+    expect(await create({ name: "Invited team", inviteCode: code.code })).toMatchObject({ status: 200, body: { companyId: expect.stringMatching(ORDINARY_COMPANY) as unknown } });
     expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+  });
+
+  // Owner decision: an operator's code always makes a full-access company, never one of the capped public ones, whatever the public switch or its row.
+  it.each([
+    ["public signup on and open", { publicSignup: true, row: "open" }],
+    ["public signup paused (row kept)", { publicSignup: true, row: "paused" }],
+    ["the stack switch rolled back but the row is kept", { publicSignup: false, row: "paused" }],
+    ["the stack switch rolled back, row open", { publicSignup: false, row: "open" }],
+    ["public signup never introduced", { publicSignup: false, row: "absent" }],
+  ] as const)("an operator code makes an ordinary company with %s", async (_label, state) => {
+    const { w, invites } = await signup("octo-verified", false);
+    if (state.row !== "absent") {
+      await invites.setPublicSignup(true);
+      if (state.row === "paused") await invites.setPublicSignup(false);
+    }
+    const store = new CompanyInviteStore({ documentClient: w.db, tableName: "signin", now: w.now, company: w.company, selfServeAllowed: true, ...(state.publicSignup ? { publicSignup: true } : {}) });
+    w.deps.companyInvites = store;
+    const signed = await githubSignIn(w, "octo-verified");
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    const created = await w.call("POST", createPath, signed.access, { name: "Invited team", inviteCode: code.code });
+    expect(created).toMatchObject({ status: 200, body: { companyName: "Invited team", companyRole: "owner", companyId: expect.stringMatching(ORDINARY_COMPANY) as unknown } });
+    const companyId = created.body.companyId as string;
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toMatchObject([{ companyId, createdBy: "self-serve" }]);
+    expect(w.db.find((row) => row.entityType === "COMPANY_INVITE_CODE")).toMatchObject([{ status: "used", companyId }]);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+    expect(w.db.find((row) => row.event === "company-invite-use")).toMatchObject([{ companyId }]);
+    expect(w.db.find((row) => row.event === "company-invite-use")[0]).not.toHaveProperty("mode");
+    expect(w.db.find((row) => row.event === "company-invite-use")[0]).not.toHaveProperty("policy");
+  });
+
+  it("an ordinary generated company id never carries a public prefix, and an id source that does is refused", async () => {
+    for (let i = 0; i < 2000; i++) expect(generateCompanyId()).toMatch(ORDINARY_COMPANY);
+    const { w } = await signup("octo-verified", false);
+    for (const id of ["org_plg1" + "a".repeat(16), "org_inv1" + "a".repeat(16)]) {
+      const store = new CompanyInviteStore({ documentClient: w.db, tableName: "signin", now: w.now, company: w.company, selfServeAllowed: true, newCompanyId: () => id });
+      const code = newCompanyInviteCode();
+      await store.create(code.codeHash, 1);
+      expect(await store.selfCreate({ personId: gid(3001), name: "Team", codeHash: code.codeHash })).toEqual({ ok: false, error: "unavailable" });
+    }
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(0);
+  });
+
+  it("nothing a public sign-up caller sends makes an ordinary company without a live operator code", async () => {
+    const { w, invites, create } = await signup();
+    const used = newCompanyInviteCode(), expired = newCompanyInviteCode(), revoked = newCompanyInviteCode(), unknown = newCompanyInviteCode();
+    for (const code of [used, expired, revoked]) await invites.create(code.codeHash, 1);
+    // Another person spends one code first; the others lapse or are revoked.
+    expect(await invites.selfCreate({ personId: gid(3001), name: "Other team", codeHash: used.codeHash })).toMatchObject({ ok: true });
+    const lapsing = companyInviteKey(expired.codeHash);
+    w.db.set({ ...w.db.get(lapsing.pk, lapsing.sk)!, expiresAt: Math.floor(w.now() / 1000) - 1 });
+    expect(await invites.revoke(companyInviteCodeId(revoked.codeHash))).toBe(true);
+    const companies = () => w.db.find((row) => row.entityType === "COMPANY").length;
+    expect(companies()).toBe(1);
+    const answers = [];
+    for (const body of [{ name: "Team", inviteCode: "" }, { name: "Team", inviteCode: used.code }, { name: "Team", inviteCode: expired.code }, { name: "Team", inviteCode: revoked.code }, { name: "Team", inviteCode: unknown.code }]) {
+      answers.push(await create(body));
+    }
+    expect(answers.map((answer) => answer.status)).toEqual([403, 403, 403, 403, 403]);
+    expect(new Set(answers.map((answer) => JSON.stringify(answer.body))).size).toBe(1);
+    expect(companies()).toBe(1);
+    // A missing code, a non-text code and a code too long to be one are code attempts too, never public signup and never an ordinary company.
+    const { w: other, create: createOther } = await signup();
+    for (const body of [{ name: "Team" }, { name: "Team", inviteCode: 7 }, { name: "Team", inviteCode: "x".repeat(5000) }]) expect([403]).toContain((await createOther(body)).status);
+    expect(other.db.find((row) => row.entityType === "COMPANY")).toHaveLength(0);
+    expect(w.db.get(membershipKey(gid(1001)).pk, membershipKey(gid(1001)).sk)).toBeUndefined();
+  });
+
+  it("a GitHub request without a code makes only a public company, never an ordinary one", async () => {
+    const { w, create } = await signup();
+    const made = await create();
+    expect(made.body.companyId).toMatch(/^org_plg1[a-z0-9]{16}$/u);
+    expect(made.body.companyId).not.toMatch(ORDINARY_COMPANY);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
   });
 
   it("counts invalid code and public attempts against the same five per hour", async () => {
@@ -449,12 +525,10 @@ describe("GitHub public workspace creation", () => {
     expect((await create()).status).toBe(429);
   });
 
-  it.each(["public", "invited"])("requires the original signed-in GitHub account for %s direct claims, ticket selection and reconnects", async (mode) => {
-    const { w, signed, create, invites } = await signup();
-    const code = newCompanyInviteCode();
-    if (mode === "invited") await invites.create(code.codeHash, 1);
-    const company = await create(mode === "invited" ? { name: "Invite team", inviteCode: code.code } : request);
-    expect(company.body.companyId).toMatch(mode === "invited" ? /^org_inv1/u : /^org_plg1/u);
+  it.each(["public"])("requires the original signed-in GitHub account for %s direct claims, ticket selection and reconnects", async () => {
+    const { w, signed, create } = await signup();
+    const company = await create(request);
+    expect(company.body.companyId).toMatch(/^org_plg1/u);
     const renewal = await w.refresh(signed.refresh!);
     const bindings = new GithubInstallationBindings(w.db, "State", w.now);
     let suspendedAt: string | null = null;
@@ -586,7 +660,7 @@ describe("GitHub public workspace creation", () => {
     expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
   });
 
-  it("keeps an explicit operator code available for OIDC and restricts installation to the creating owner", async () => {
+  it("keeps an explicit operator code available for OIDC; its ordinary company connects GitHub like any other", async () => {
     const { w, invites } = await signup();
     const owner = await w.signIn("owner");
     expect((await w.call("POST", createPath, owner.access, request)).status).toBe(403);
@@ -594,7 +668,7 @@ describe("GitHub public workspace creation", () => {
     await invites.create(code.codeHash, 1);
     const created = await w.call("POST", createPath, owner.access, { name: "Owner's workspace", inviteCode: code.code });
     const companyId = created.body.companyId as string;
-    expect(companyId).toMatch(/^org_inv1[a-z0-9]{16}$/u);
+    expect(companyId).toMatch(ORDINARY_COMPANY);
     const access = (await w.refresh(owner.refresh!)).body.access_token as string;
     const bindings = new GithubInstallationBindings(w.db, "State", w.now);
     w.routes.developer.githubConnect = { bindings, log: () => undefined, github: {
@@ -606,9 +680,8 @@ describe("GitHub public workspace creation", () => {
     const start = await w.call("POST", createPath + "/github/connect", access, {});
     expect(start.status).toBe(200);
     expect((await w.call("POST", createPath + "/github/claim", access, { state: start.body.state, code: "authorized", installationId: 222 })).status).toBe(200);
-    const row = w.db.find((item) => item.entityType === "COMPANY" && item.companyId === companyId)[0]!;
-    w.db.set({ ...row, selfServedBy: gid(2002) });
-    expect((await w.call("POST", createPath + "/github/connect", access, {})).status).toBe(403);
+    // An ordinary company has no creator-only restriction: the capped owner rules apply to public GitHub workspaces alone.
+    expect((await w.call("POST", createPath + "/github/connect", access, {})).status).toBe(200);
   });
 
   it("simultaneous identical submissions settle on the same company", async () => {
