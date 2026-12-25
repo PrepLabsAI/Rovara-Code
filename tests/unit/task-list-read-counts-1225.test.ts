@@ -5,7 +5,9 @@
 //   2. the page's read count, against what mainline read for the same page before the request memo reached lists and objects (BASELINE);
 //   3. the answer, byte for byte: the same page, with ids and times named in order, is the one mainline answered (tests/fixtures/task-list-mixed-1225.json);
 //   4. a memo is one request's: the next request reads again as much, and a list writes nothing.
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildMixedRows, recordingReads, type MixedRows, type Read, type RowKind } from "../support/task-list-mixed-rows-1225.js";
 
@@ -20,8 +22,17 @@ const NOW = { frontDoor: 138, withMoney: 421 };
 
 let built: MixedRows;
 // The clock stands still (the Date only: timers run), so every time the page holds is one this test chose and a run is the same as the last.
-beforeAll(async () => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-20T10:00:00.000Z") }); built = await buildMixedRows(); }, 300_000);
-afterAll(async () => { await built?.world.close(); vi.useRealTimers(); });
+// The model runtime the journey world makes keeps its sign-in file under the agent folder (PI_CODING_AGENT_DIR, the person's own ~/.pi/agent by default) behind a lock, and when another test process holds that lock
+// the library waits for it by spinning on `Date.now()` until 20 ms have passed. With the Date stood still that wait never ends: the file hung at full CPU whenever it ran beside a file that held the lock. So this file
+// has an agent folder of its own (no other process holds its lock), and it is the clock's stillness that must never meet a library that waits on it.
+let agentDir: string;
+beforeAll(async () => {
+  agentDir = mkdtempSync(join(tmpdir(), "task-list-agent-"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-20T10:00:00.000Z") });
+  built = await buildMixedRows();
+}, 300_000);
+afterAll(async () => { await built?.world.close(); vi.useRealTimers(); vi.unstubAllEnvs(); if (agentDir !== undefined) rmSync(agentDir, { recursive: true, force: true }); });
 
 const FRONT_DOOR = "detail=1&limit=20&money=0";
 const WITH_MONEY = "detail=1&limit=20";

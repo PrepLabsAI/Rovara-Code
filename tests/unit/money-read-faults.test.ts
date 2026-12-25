@@ -4,7 +4,7 @@
 //     a request with a side effect that rides the same client (a company write, a reachable-models refresh) is never asked again;
 //   - one fixed-words line says why (`money_read.failed`: the read, the kind, the reason, the status), and a read saved by its retry says so (`money_read.recovered`).
 // A read added to `MONEY_READS` without a harness here fails the first test: the list and the harnesses must match.
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MONEY_READS, MONEY_READ_POLICY, type MoneyReadName } from "../../packages/broker/src/core-host/gateway-read-retry.js";
 import { COMPANY_TASK_CAP_READ_FAILED, companyTaskFiguresStrictReader } from "../../packages/broker/src/core-host/company-task-cap-read.js";
 import { runPriceRead } from "../../packages/broker/src/core-host/run-price-http.js";
@@ -26,6 +26,12 @@ const TRY_MS = 60;
 const w = signingWorld();
 const v = claimVector();
 const NOW = Date.parse("2026-11-18T12:01:00.000Z");
+
+// The client gives a second try only while more than half a try is left of the two tries' time (`readMoney`: `left`, counted from `Date.now()`), and TRY_MS is short so the suite is quick. On a loaded machine the first
+// try's timer fires late, the time left drops under that half, and the retry this file asserts is not made (it failed once on CI with calls 1 for 2). So the Date stands still here (the Date only: the tries' timers run
+// as ever): the time the client counts is then the tries' own, never the machine's lateness, and what is bounded by the real clock (`elapsed`, below) is measured with performance.now().
+beforeAll(() => { vi.useFakeTimers({ toFake: ["Date"], now: NOW }); });
+afterAll(() => { vi.useRealTimers(); });
 
 type Fault = "timeout" | "5xx" | "4xx" | "bad_body" | "slow";
 const hangsUntilAborted = (signal: AbortSignal | null | undefined): Promise<Response> => new Promise((_resolve, reject) => { signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
@@ -118,9 +124,9 @@ async function run(read: MoneyReadName, fault: Fault) {
   const harness = HARNESSES[read];
   const logs: Array<Record<string, unknown>> = [];
   const { fetchImpl, calls } = faulty(fault, harness);
-  const started = Date.now();
+  const started = performance.now();
   const result = await harness.ask(fetchImpl, (entry) => logs.push(entry));
-  return { outcome: harness.outcome(result), calls: calls(), logs, elapsed: Date.now() - started, failed: logs.find((entry) => entry["event"] === "money_read.failed") };
+  return { outcome: harness.outcome(result), calls: calls(), logs, elapsed: performance.now() - started, failed: logs.find((entry) => entry["event"] === "money_read.failed") };
 }
 
 describe("every money read goes through the one client and fails closed under every fault", () => {
