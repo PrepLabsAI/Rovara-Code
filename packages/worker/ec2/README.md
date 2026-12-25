@@ -82,7 +82,7 @@ boot.sh is EC2 user data and sits at its size budget (tests/contract/ec2-boot-co
 - EC2 worker user data: mount the workspace EBS volume and start the worker (#81).
 - Setup runs (rvbs<slot>: helper .2, sandbox .3) get only their helper's port 53, above every rvb+ rule; failing that, exactly these 5 go and setup is refused.
 - DEC 254zm: the test-services stage is in the worker image pulled by digest; it never stops the boot.
-- drop_old_images (DISKFULL-1225) removes the worker and executor images of earlier releases (this boot's repositories, another digest) before the pull, so a volume kept across releases does not fill: no force, no prune, no other repository, an image a container uses stays, and a failure never stops the boot.
+- drop_old_images (DISKFULL-1225) removes the worker and executor images of earlier releases (this boot's repositories, another digest) before the pull, so a volume kept across releases does not fill: no force, no prune, no other repository, an image a container uses stays, and a failure never stops the boot. `image ls` needs `-a`: these images have no tag, and Docker 29's command line hides untagged images without it. The boot log names each image removed or kept, with Docker's reason.
 
 ## Cold start (CS-1219)
 

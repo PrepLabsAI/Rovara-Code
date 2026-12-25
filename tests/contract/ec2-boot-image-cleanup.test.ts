@@ -21,13 +21,14 @@ const worker = (letter: string) => `${WORKER_REPO}@${digest(letter)}`;
 const executor = (letter: string) => `${WORKER_REPO}@${digest(letter)}`;
 
 // A fake docker. State: images (one `repo@digest` per line), containers (`name image`), and a capacity in images that `pull` honours with docker's own words for a full disk. `image rm`
-// refuses an image a container uses, like the real one without --force, and needs no free space.
+// refuses an image a container uses, like the real one without --force, and needs no free space. `image ls` without --all lists nothing: every image here was pulled by digest and has no
+// tag, and the Docker 29 command line hides those unless asked (25 lists them; boot.sh installs whatever version the machine's package list has).
 const FAKE_DOCKER = `#!/bin/bash
 set -u
 images=$FAKE/images; containers=$FAKE/containers; calls=$FAKE/calls
 echo "$*" >>"$calls"
 case "$1 $2" in
-  "image ls") cat "$images" ;;
+  "image ls") [[ " $* " == *" -a "* || " $* " == *" --all "* ]] && cat "$images" ;;
   "image rm") [[ \${3:-} == -* ]] && { echo "unexpected flag $3" >&2; exit 64; }
     grep -qxF "$3" "$images" || { echo "Error: No such image: $3" >&2; exit 1; }
     awk -v i="$3" '$2 == i { found = 1 } END { exit !found }' "$containers" && { echo "Error: image is being used by running container" >&2; exit 1; }
@@ -108,6 +109,15 @@ describe("boot.sh removes Rovara's superseded worker and executor images before 
     expect(ran.stderr).toContain(`kept ${worker("1")}`);
     expect(v.containers()).toEqual([`agentx-sandbox-egress-gateway ${worker("1")}`]);
     expect(v.calls().filter((call) => /(--force|-f\b|prune)/.test(call))).toEqual([]);
+  });
+
+  it("says in the boot log which images it removed, and why Docker kept one", () => {
+    const v = volume([worker("1"), worker("3"), worker("7")], { containers: [["agentx-sandbox-egress-gateway", worker("1")]] });
+    const ran = v.run({ worker: worker("7") });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain(`agentx-boot: removed ${worker("3")}`);
+    expect(ran.stderr).not.toContain(`removed ${worker("1")}`);
+    expect(ran.stderr).toContain("image is being used by running container");
   });
 
   it("after a rollback the NEWER images are the ones removed", () => {

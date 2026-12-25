@@ -282,8 +282,8 @@ registry_login() {
 drop_old_images() {
   local r e=${EXECUTOR_IMAGE:-} keep
   keep=" ${AGENTX_WORKER_IMAGE%@*} ${e%@*} "
-  { timeout "$(try_seconds 30)" docker image ls --digests --format '{{.Repository}}@{{.Digest}}' || :; } | while read -r r; do
-    [[ $keep == *" ${r%@*} "* && $r != "$AGENTX_WORKER_IMAGE" && $r != "$e" ]] && { timeout "$(try_seconds 60)" docker image rm "$r" >/dev/null 2>&1 || log "kept $r"; }
+  { timeout "$(try_seconds 30)" docker image ls -a --digests --format '{{.Repository}}@{{.Digest}}' || :; } | while read -r r; do
+    [[ $keep == *" ${r%@*} "* && $r != "$AGENTX_WORKER_IMAGE" && $r != "$e" ]] && { timeout "$(try_seconds 60)" docker image rm "$r" >/dev/null && log "removed $r" || log "kept $r"; }
   done || :
 }
 
