@@ -152,10 +152,17 @@ export interface PageCheckReviewInput {
   timeoutMs?: number | undefined;
 }
 
+/** Whether the text is the format and nothing else: the JSON, or one fenced block of it, with no word outside. */
+const isBareJson = (text: string): boolean => {
+  const bare = text.trim();
+  return /^```(?:json)?[ \t]*\n[\s\S]*\n?```$/u.test(bare) || bare.startsWith("{");
+};
+
 /**
  * What a reply is for the requirements of its call (OP-CUT 1225, F4): a reply that arrived with text and does not read is final for every requirement it was meant for (`gave_up`: "Couldn't check", never a second draw at a "no" it
- * may have shown), and so is an id it answered twice. A CUT answer (`TierReviewAnswerCut`) is asked again only for a requirement `cutAskOf` allows: a complete entry that says it agrees, or none begun yet. Outages, the meter's
- * refusals and an empty reply are "not asked", as they were: asked again by a later pass, within the attempts.
+ * may have shown), and so is an id it answered twice. A reply that reads but shows it is not the format (an answer under an id nobody asked, or words outside the JSON) makes every requirement it did not answer final too: what
+ * it left out cannot be told from what it hid. A CUT answer (`TierReviewAnswerCut`) whose text is whole is read as whole; otherwise it is asked again only for a requirement `cutAskOf` allows: a complete entry that says it agrees, or
+ * none begun yet. Outages, the meter's refusals and an empty reply are "not asked", as they were: asked again by a later pass, within the attempts.
  */
 async function reviewChunk(input: PageCheckReviewInput & { call: TierReviewCall }, chunk: readonly PageMeasureReviewInput[]): Promise<PageMeasureReviewVerdict[]> {
   const ids = chunk.map((reviewInput) => reviewInput.claimId);
@@ -165,8 +172,11 @@ async function reviewChunk(input: PageCheckReviewInput & { call: TierReviewCall 
     text = await callWithDeadline(input.call, { model: input.model.model, prompt: pageCheckReviewPrompt(chunk), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
     if (!(error instanceof TierReviewAnswerCut)) return each("not_asked");
-    const ask = cutAskOf(error.text, ids, (_id, entry) => { const read = EntrySchema.safeParse(entry); return read.success && read.data.agrees; });
-    return ids.map((claimId) => ({ status: ask[claimId] === "ask_again" ? "not_asked" : "gave_up", claimId }));
+    if (!ReplySchema.safeParse(jsonIn(error.text)).success) {
+      const ask = cutAskOf(error.text, ids, (_id, entry) => { const read = EntrySchema.safeParse(entry); return read.success && read.data.agrees; });
+      return ids.map((claimId) => ({ status: ask[claimId] === "ask_again" ? "not_asked" : "gave_up", claimId }));
+    }
+    text = error.text;
   }
   if (text.trim() === "") return each("not_asked");
   const reply = jsonIn(text);
@@ -174,11 +184,14 @@ async function reviewChunk(input: PageCheckReviewInput & { call: TierReviewCall 
   const answers = pageReviewReadsOf(reply, ids);
   const reviewerId = pageReviewerIdOf(input.model);
   const times = new Map<string, number>();
-  for (const answer of (reply as { answers: Array<{ id: string }> }).answers) times.set(answer.id, (times.get(answer.id) ?? 0) + 1);
+  const given = (reply as { answers: Array<{ id: string }> }).answers;
+  for (const answer of given) times.set(answer.id, (times.get(answer.id) ?? 0) + 1);
+  const asked = new Set(ids);
+  const leftOut = given.some((answer) => !asked.has(answer.id)) || !isBareJson(text) ? "gave_up" : "not_asked";
   return chunk.map((reviewInput): PageMeasureReviewVerdict => {
     const read = answers.get(reviewInput.claimId);
     if ((times.get(reviewInput.claimId) ?? 0) > 1) return { status: "gave_up", claimId: reviewInput.claimId };
-    if (read === undefined) return { status: "not_asked", claimId: reviewInput.claimId };
+    if (read === undefined) return { status: leftOut, claimId: reviewInput.claimId };
     const { agrees } = read;
     // The verdict names exactly the checks the requirement links (the rule counts a review only for that set), never the checks of another requirement in the same call.
     return { status: "reviewed", claimId: reviewInput.claimId, reviewerId, policyId: reviewInput.policyId, verdict: agrees ? "agrees" : "disagrees", ...(read.rule === undefined ? {} : { rule: read.rule }), checkIds: reviewInput.checks.map((check) => check.id) };

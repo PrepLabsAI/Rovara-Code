@@ -43,7 +43,7 @@ describe("the page check: an answer under an id that was not asked", () => {
   it("a requirement the reply simply leaves out is asked again", async () => {
     expect(await statuses([{ id: "2", agrees: true, reason: "ok" }])).toEqual(["not_asked", "reviewed"]);
   });
-  it.fails.each(["requirement 1", "1 ", "#1"])("a no under %j: requirement 1 is not asked again", async (id) => {
+  it.each(["requirement 1", "1 ", "#1"])("a no under %j: requirement 1 is not asked again", async (id) => {
     expect((await statuses([{ id, agrees: false, reason: "requirement 1 is wrong" }, { id: "2", agrees: true, reason: "ok" }]))[0]).not.toBe("not_asked");
   });
 });
