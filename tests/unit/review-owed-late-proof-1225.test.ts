@@ -1,8 +1,8 @@
 // OP-REPOS 1225 (review): "a requirement that already reads Proven keeps it" when checks are recorded late is never a false Proven. The page check proved 1.1 with no test on it; the rerun, long after the reviews' earlier clock ended,
 // then brings a test for 1.1 that nobody reviewed, or a page check that no longer passes. A Proven that rests on an unreviewed test, or that the new results contradict, is not kept.
 import { describe, expect, it } from "vitest";
-import { TEST_REVIEW_HOLD_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
-import { kindsOf, P, world, type Reply } from "../support/review-owed-world-1225.js";
+import { lateChecksAfterEnd, reviewClockOf, TEST_REVIEW_HOLD_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { CODE, kindsOf, P, world, type Reply } from "../support/review-owed-world-1225.js";
 
 const MINUTE = 60_000;
 const answers = (good: boolean): Reply => (ids, _n, kind) => (kind ? kindsOf(ids, "detail") : JSON.stringify({ answers: ids.map((id) => ({ id, ...P("behaviour", good) })) }));
@@ -61,5 +61,22 @@ describe("checks recorded late never leave a false Proven", () => {
     expect(await w.surfaces()).toMatchObject({ ready: true, row11: "proven" });
     await w.pass();
     expect(await w.surfaces()).toMatchObject({ ready: true, row11: "proven" });
+  });
+});
+
+describe("the clock the reviews of a code are counted from", () => {
+  const verifiedAt = Date.parse("2026-12-20T10:00:00.000Z");
+  const checksAt = (afterMs: number, digest: string = CODE.digest) => ({ verification: { candidateDigest: digest, recordedAt: new Date(verifiedAt + afterMs).toISOString() } }) as never;
+  it("the later of the verify and the checks of THIS code; checks of another code, or none, count for nothing", () => {
+    expect(reviewClockOf(checksAt(30 * MINUTE), CODE.digest, verifiedAt)).toBe(verifiedAt + 30 * MINUTE);
+    expect(reviewClockOf(checksAt(-30 * MINUTE), CODE.digest, verifiedAt)).toBe(verifiedAt);
+    expect(reviewClockOf(checksAt(30 * MINUTE, "d".repeat(64)), CODE.digest, verifiedAt)).toBe(verifiedAt);
+    expect(reviewClockOf({}, CODE.digest, verifiedAt)).toBe(verifiedAt);
+  });
+  it("late only once the hold itself had ended: until then no Ready could have been shown, so every review is still asked and held for", () => {
+    expect(lateChecksAfterEnd(checksAt(30 * MINUTE), CODE.digest, verifiedAt)).toBe(false);
+    expect(lateChecksAfterEnd(checksAt(TEST_REVIEW_HOLD_MS - 1), CODE.digest, verifiedAt)).toBe(false);
+    expect(lateChecksAfterEnd(checksAt(TEST_REVIEW_HOLD_MS), CODE.digest, verifiedAt)).toBe(true);
+    expect(lateChecksAfterEnd(checksAt(TEST_REVIEW_HOLD_MS, "d".repeat(64)), CODE.digest, verifiedAt)).toBe(false);
   });
 });
