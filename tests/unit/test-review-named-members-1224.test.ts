@@ -94,7 +94,7 @@ describe("the real case: the only bad-max case is one that min > max already thr
     const row = rowOf(MASKED_MAX_PATCH, answers["1"]!);
     expect(row.result).not.toBe("proven");
     const verdict = (answers["1"] as { verdict: Parameters<typeof testReviewFailureWords>[0] }).verdict;
-    expect(testReviewFailureWords(verdict)).toBe("Not proven: Rovara's test didn't pass review (the test shows a case the requirement names only where another rule already gives the result)");
+    expect(testReviewFailureWords(verdict)).toBe("Not proven: Rovara's test didn't pass review (the test never shows a case the requirement names on its own, because another rule already gives the result)");
   });
 
   // Kills: the fix over-blocking, so the same requirement can never be Proven; the same test with a NaN max (no other rule throws there) passes and reads Proven.
@@ -260,7 +260,7 @@ describe("an open-ended set and a requirement with one member list nothing", () 
     expect(rules).toMatch(/An open-ended set has no members to list: "any string", "any valid order" or "any positive number" name a whole kind of value, so list nothing for it and do not ask for every value/u);
     expect(rules).toMatch(/A requirement with one member lists nothing either, and when unsure whether a set is countable, list nothing/u);
     expect(rules).toMatch(/One line may serve several members only when it really holds all of them \(a loop over a table of cases, a parametrized test\)/u);
-    expect(rules).toMatch(/Masked: set masked true when another rule in the change or in the requirement would already give the same result on that line/u);
+    expect(rules).toMatch(/Masked: set masked true when a DIFFERENT rule in the change or in the requirement would already give the same result on that line/u);
     expect(rules).toMatch(/"members": \[\{"member": string, "line": string or null, "masked": boolean\}\]/u);
   });
 });
@@ -323,7 +323,7 @@ describe("how the finding is kept and shown", () => {
     expect(CHECK_GAPS).toEqual(expect.arrayContaining(["member_not_exercised", "member_masked"]));
     const base = { checks: { pass: false, reason: "secret member name max" }, failsForRightReason: { pass: true, reason: "" }, real: { pass: true, reason: "" } };
     expect(testReviewFailureWords({ ...base, checks: { ...base.checks, gap: "member_not_exercised" } })).toBe("Not proven: Rovara's test didn't pass review (the test never exercises every case the requirement names)");
-    expect(testReviewFailureWords({ ...base, checks: { ...base.checks, gap: "member_masked" } })).toBe("Not proven: Rovara's test didn't pass review (the test shows a case the requirement names only where another rule already gives the result)");
+    expect(testReviewFailureWords({ ...base, checks: { ...base.checks, gap: "member_masked" } })).toBe("Not proven: Rovara's test didn't pass review (the test never shows a case the requirement names on its own, because another rule already gives the result)");
   });
 
   // Kills: a reviewer that already failed question 1 losing its own reason when Rovara finds a member gap too (as for a condition), or the gap not set.
@@ -378,10 +378,10 @@ describe("rows kept before this change", () => {
 
 describe("the size of the prompt and of the reply", () => {
   // Kills: the rules growing unnoticed. Measured: the fixed part of the prompt was about 11.3 KB before this change and is about 13.6 KB with it (the rules 2 KB, the reply shape 0.35 KB); a call is estimated at 0.6 s a KB.
-  it("the member rules are under 2.1 KB and the whole fixed prompt under 13.9 KB", () => {
+  it("the member rules are under 2.5 KB and the whole fixed prompt under 14.3 KB", () => {
     const prompt = testReviewPrompt(review(FINITE_MAX_PATCH, ANSWERS), "B");
-    expect(Buffer.byteLength(NAMED_MEMBER_RULES.join("\n"))).toBeLessThan(2_100);
-    expect(Buffer.byteLength(prompt.split("--- BEGIN UNTRUSTED DATA")[0]!)).toBeLessThan(13_900);
+    expect(Buffer.byteLength(NAMED_MEMBER_RULES.join("\n"))).toBeLessThan(2_500);
+    expect(Buffer.byteLength(prompt.split("--- BEGIN UNTRUSTED DATA")[0]!)).toBeLessThan(14_300);
   });
   // Kills: the lists making a usual call's reply longer than the 4,096 tokens a review may answer (`hosted-tier-review.ts` MAX_OUTPUT_TOKENS): a cut reply does not read and is kept as "not checked" for the same code.
   // A usual call: ten requirements at about 170 tokens each (three one-line reasons, the kind, empty lists) and three of them with a list of the 8 members the prompt allows, about 50 tokens an entry (name, a line cut at 80 characters, the flag).

@@ -285,7 +285,7 @@ function conditionEntryOf(entry: unknown): { condition: string; quoted: string }
  */
 export const NAMED_MEMBER_RULES = [
   "   - Named members: a requirement may say its result holds for several named or countable members: any, each, every or all of a set of arguments, fields, roles, routes, endpoints, file types or languages, or an explicit list (\"A, B or C\"). The test must then show the result for EACH member separately: list every member in members, with the line of the test diff that exercises it copied exactly (the case or call that gives that member the bad, restricted or special value; never an import or a test's name), or null when no line does. A table of cases may span lines: quote the row that holds the member. One line may serve several members only when it really holds all of them (a loop over a table of cases, a parametrized test): quote it once per member.",
-  "   - Masked: set masked true when another rule in the change or in the requirement would already give the same result on that line, so the line would still pass if the rule for THIS member were removed (a bad value for one argument that also puts another argument out of its allowed range is masked for the first). Judge it on the new code only: when the test failed on the old code because the function, route or module did not exist there, every case failed there, and that says nothing about masking. Give each member ONE entry: a line that is not masked when it has one, else a masked one, else null. Without a line that is not masked the test does not show that member and question 1 fails.",
+  "   - Masked: set masked true when a DIFFERENT rule in the change or in the requirement would already give the same result on that line, so the line would still pass if the rule for THIS member were removed, and another value for this member would give the result by itself (a bad value for one argument that also puts another argument out of its allowed range is masked for the first). Masked means a DIFFERENT rule gives the result: when one rule covers several members (one check that all of them go through), a line for any of them is not masked; when no possible line could show this member alone, a line for it is not masked either. Judge it on the new code only: when the test failed on the old code because the function, route or module did not exist there, every case failed there, and that says nothing about masking. Give each member ONE entry: a line that is not masked when it has one, else a masked one, else null. Without a line that is not masked the test does not show that member and question 1 fails.",
   "   - An open-ended set has no members to list: \"any string\", \"any valid order\" or \"any positive number\" name a whole kind of value, so list nothing for it and do not ask for every value. A requirement with one member lists nothing either, and when unsure whether a set is countable, list nothing. List at most 8 members; when the requirement names more, judge them all and list first those with no line or only masked lines. Cut a long line to one unbroken piece that holds the case (80 characters), never with \"...\"; quote a row of under 6 characters together with the row next to it, one per line.",
 ] as const;
 
@@ -305,12 +305,78 @@ function memberEntryOf(entry: unknown): MemberEntry | undefined {
   return { member: name, key: name.toLowerCase(), quoted: typeof line === "string" ? quotedLinesOf(line) : "", masked };
 }
 
-/** A quoted line as code lines joined by a newline: the diff's mark taken off each, comments and trailing comments left out. A table of cases quoted over several lines keeps its line breaks, so it matches only lines that follow each other. */
-function quotedLinesOf(line: string): string {
-  return line.split("\n").map((part) => codeLineOf(part.replace(/^\s*[+ ]/u, "").replace(/\s+/gu, " ").trim(), false).code).filter((code): code is string => code !== undefined).join("\n");
+/**
+ * D3 (review 1224): how the member check reads a test as code. The shared reader (`codeLinesOf`, which conditions use and which is unchanged) drops every line that starts like a comment and every line inside triple quotes,
+ * so it drops a Rust or PHP attribute that carries a case (`#[case("editor", 403)]`, `#[TestWith([...])]`) and the rows of a table written as a triple-quoted string. For members only:
+ * - in a Rust or PHP file (`#[` starts an attribute there; in most other languages it starts a comment) a line that starts `#[` is code;
+ * - triple quotes that open after something on the line (`rows = """`, `String t = """`) hold a VALUE: its lines are code. Triple quotes that start a line are a docstring: its text is never code, as before.
+ * A comment or a docstring never counts.
+ */
+type MemberReadState = "code" | "docstring" | "value";
+const ATTRIBUTE_LINE = /^#!?\[/u;
+const ATTRIBUTE_PATH = /\.(?:rs|php)(?:\s|$)/iu;
+const COMMENT_START = /^(?:#|\/\/|\/\*|\*|--|;)/u;
+const DOCSTRING_START = /^[rbuRBU]{0,2}(?:"""|''')/u;
+
+/** One line (marks taken off, spaces collapsed) read as the member check reads code: its code if it has any, and the state after it. */
+function memberLineOf(line: string, state: MemberReadState, attributes: boolean): { code?: string; state: MemberReadState } {
+  const odd = (line.match(TRIPLE_QUOTES) ?? []).length % 2 === 1;
+  if (state === "docstring") return { state: odd ? "code" : "docstring" };
+  const code = asCode(line);
+  if (state === "value") return { ...(code === "" ? {} : { code }), state: odd ? "code" : "value" };
+  if (DOCSTRING_START.test(line)) return { state: odd ? "docstring" : "code" };
+  if (isCommentLine(code, attributes)) return { state: "code" };
+  return { code, state: odd ? "value" : "code" };
 }
 
-/** Whether the quoted lines are in the test: long enough to be a line and not a few characters that match anything, and found as it is in the code lines of the test diff (consecutive lines for a quote of several). */
+/** A line with no code: blank, or one that starts like a comment (but for a Rust or PHP file's attribute, which carries a case). */
+const isCommentLine = (code: string, attributes: boolean): boolean => code === "" || (COMMENT_START.test(code) && !(attributes && ATTRIBUTE_LINE.test(code)));
+
+/** The code lines of a test diff for the member check (the diff's marks, removed lines and headers left out), each file read by its own kind. */
+function memberLinesOfDiff(testDiff: string): string[] {
+  const lines: string[] = [];
+  let state: MemberReadState = "code";
+  let attributes = false;
+  for (const raw of testDiff.split("\n")) {
+    if (/^(?:diff --git |--- |\+\+\+ )/u.test(raw)) {
+      if (!raw.startsWith("+++ ")) state = "code";
+      attributes = ATTRIBUTE_PATH.test(raw);
+      continue;
+    }
+    if (/^(?:index |@@ |-)/u.test(raw)) continue;
+    const read = memberLineOf(raw.replace(/^[+ ]/u, "").replace(/\s+/gu, " ").trim(), state, attributes);
+    state = read.state;
+    if (read.code !== undefined) lines.push(read.code);
+  }
+  return lines;
+}
+
+/** The code lines of a whole file the reviewer was shown (a kept test file), as the member check reads them: the text the reviewer saw (redacted as it is shown). */
+function memberLinesOfFile(file: ReviewContextFile): string[] {
+  const lines: string[] = [];
+  let state: MemberReadState = "code";
+  const attributes = ATTRIBUTE_PATH.test(file.path);
+  for (const raw of redactText(file.text).split("\n")) {
+    const read = memberLineOf(raw.replace(/\s+/gu, " ").trim(), state, attributes);
+    state = read.state;
+    if (read.code !== undefined) lines.push(read.code);
+  }
+  return lines;
+}
+
+/** A quoted line as code lines joined by a newline: the diff's mark taken off each, comments left out (the reader of the text it is matched against decides what is code). A table of cases quoted over several lines keeps its line breaks, so it matches only lines that follow each other. */
+function quotedLinesOf(line: string): string {
+  const lines: string[] = [];
+  let state: MemberReadState = "code";
+  for (const part of line.replaceAll("\u0000", "").split("\n")) {
+    const read = memberLineOf(part.replace(/^\s*[+ ]/u, "").replace(/\s+/gu, " ").trim(), state, true);
+    state = read.state;
+    if (read.code !== undefined) lines.push(read.code);
+  }
+  return lines.join("\n");
+}
+
+/** Whether the quoted lines are in the test: long enough to be a line and not a few characters that match anything, and found as it is in the code lines (consecutive lines for a quote of several, never across two sources). */
 const quoteIsInTest = (quoted: string, joinedLines: string): boolean => quoted.replace(/\s/gu, "").length >= CONDITION_LINE_MIN_CHARS && joinedLines.includes(quoted);
 
 type MemberGap = "member_masked" | "member_not_exercised";
@@ -344,11 +410,12 @@ function namesWithin(names: readonly string[], room: number): string {
  * aside); a member holds when at least one of its entries quotes a line that is in the test diff's code lines and is not masked. A member that does not fails question 1: "member_masked" when it has lines in the test but
  * every one is masked, "member_not_exercised" when it has none (null, too short, a line the test does not hold, a comment). The gap is the first such member's; the reason names them all (the builder has one round to add them).
  */
-export function membersAnswerOf(members: unknown, testDiff: string): MembersAnswer | undefined {
+export function membersAnswerOf(members: unknown, testDiff: string, keptTestFiles: readonly ReviewContextFile[] = []): MembersAnswer | undefined {
   if (!Array.isArray(members) || members.length > MEMBER_ENTRIES_MAX) return undefined;
   const entries = (members as unknown[]).map(memberEntryOf);
   if (entries.some((entry) => entry === undefined)) return undefined;
-  const joined = codeLinesOf(testDiff).join("\n");
+  // B1: the sources are the diff and, for a requirement to keep in a review shown kept tests, those files (what was shown); one source's lines never run on into the next.
+  const joined = [memberLinesOfDiff(testDiff), ...keptTestFiles.map(memberLinesOfFile)].map((lines) => lines.join("\n")).join("\u0000");
   const byMember = new Map<string, MemberEntry[]>();
   for (const entry of entries as MemberEntry[]) byMember.set(entry.key, [...(byMember.get(entry.key) ?? []), entry]);
   const unshown = [...byMember.values()].flatMap((group): Array<{ name: string; gap: MemberGap }> => {
@@ -418,7 +485,7 @@ export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "
  * Batch P (P2, C3a): how the reviewer reads `results.keptTests` (shown only when it is present). W1/R4: a requirement to keep linked to the project's EXISTING tests was failed "the test diff only exercises slugify" because the reviewer saw
  * only the lines the change added, never the tests that passed before and after. The measurement is Rovara's; the reviewer still decides whether those tests exercise the behaviour.
  */
-export const KEPT_TESTS_RULE = "results.keptTests, when present: tests that existed before this change, in test files the change did not touch, that Rovara ran on the old code with the old tests and on the new code, and that PASSED both times (the same test ids). keptTestFiles, when present, holds the whole text of the files they are in. For a requirement with keepsBehaviour true, answer all three questions about THESE tests (not the test diff): read their old-code reason as passed_on_old whatever results.original says; pass question 1 only if one of them really exercises the behaviour the requirement names (find it in keptTestFiles by its name; a test whose text is not shown is judged by its name and the files you are shown, and fails question 1 when they do not show that it exercises the behaviour) and would fail if that behaviour changed. They never count for a requirement without keepsBehaviour. The test diff still counts against the requirement: if it edits or removes an existing test of this behaviour (so it expects a different result, or no longer checks it), fail question 1 whatever the kept tests show.";
+export const KEPT_TESTS_RULE = "results.keptTests, when present: tests that existed before this change, in test files the change did not touch, that Rovara ran on the old code with the old tests and on the new code, and that PASSED both times (the same test ids). keptTestFiles, when present, holds the whole text of the files they are in. For a requirement with keepsBehaviour true, answer all three questions about THESE tests (not the test diff): read their old-code reason as passed_on_old whatever results.original says; pass question 1 only if one of them really exercises the behaviour the requirement names (find it in keptTestFiles by its name; a test whose text is not shown is judged by its name and the files you are shown, and fails question 1 when they do not show that it exercises the behaviour) and would fail if that behaviour changed. They never count for a requirement without keepsBehaviour. For a requirement with keepsBehaviour true that names members, a member's line may also be copied from keptTestFiles (what you are shown of them, not what is cut off), not only from the test diff; a condition's line is still copied from the test diff only. The test diff still counts against the requirement: if it edits or removes an existing test of this behaviour (so it expects a different result, or no longer checks it), fail question 1 whatever the kept tests show.";
 
 /** The same outcome for every requirement of a call that did not answer (or could not be asked). */
 const allOf = (requirements: readonly ReviewedRequirement[], outcome: TestReviewOutcome): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, outcome]));
@@ -461,7 +528,8 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
   }
   // A quoted condition line, and the startup coverage, are read from the test DIFF only (as before fix 4): never a line of the whole test file outside the hunks, which may be another, older test's setup (review of #2184: a
   // `delenv` in an existing test would read as the setup of a new test that never unsets anything), and never a line of a file the test only reads.
-  return outcomesOfReply(jsonIn(text), requirements, input.testDiff, input.codeHasStartup === true, input.providedServices);
+  // B1: a member line of a requirement to keep may come from the kept test files the reviewer was shown, and only in a review that was shown kept tests.
+  return outcomesOfReply(jsonIn(text), requirements, input.testDiff, input.codeHasStartup === true, input.providedServices, (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles);
 }
 
 /**
@@ -469,7 +537,7 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
  * shown); an id given and not answered, or answered twice, is `not_answered` ("couldn't check"), never a pass; each answer is read on its own (`outcomeOfReply`), against its own requirement's words. A reply that is not
  * `{ answers: [...] }` is malformed for every id.
  */
-export function outcomesOfReply(reply: unknown, requirements: readonly ReviewedRequirement[], testDiff: string, codeHasStartup = false, providedServices?: readonly string[]): TestReviewAnswers {
+export function outcomesOfReply(reply: unknown, requirements: readonly ReviewedRequirement[], testDiff: string, codeHasStartup = false, providedServices?: readonly string[], keptTestFiles?: readonly ReviewContextFile[]): TestReviewAnswers {
   const answers = reply !== null && typeof reply === "object" && !Array.isArray(reply) && Object.keys(reply).length === 1 ? (reply as { answers?: unknown }).answers : undefined;
   if (!Array.isArray(answers)) return allOf(requirements, { ran: false, failure: "malformed" });
   const asked = new Set(requirements.map((requirement) => requirement.id));
@@ -484,7 +552,7 @@ export function outcomesOfReply(reply: unknown, requirements: readonly ReviewedR
     if (given === undefined || given.length !== 1) return [requirement.id, { ran: false, failure: NOT_ANSWERED }];
     const { id: _id, doubt, ...answer } = given[0] as Record<string, unknown>; void _id;
     // An answer to a doubt the requirement was not shown is not kept (only the doubt Rovara showed can be answered).
-    return [requirement.id, outcomeOfReply(requirement.doubt === undefined || doubt === undefined ? answer : { ...answer, doubt }, testDiff, requirement.text, codeHasStartup, providedServices)];
+    return [requirement.id, outcomeOfReply(requirement.doubt === undefined || doubt === undefined ? answer : { ...answer, doubt }, testDiff, requirement.text, codeHasStartup, providedServices, requirement.keepsBehaviour === true ? keptTestFiles : undefined)];
   }));
 }
 
@@ -492,11 +560,11 @@ export function outcomesOfReply(reply: unknown, requirements: readonly ReviewedR
  * ONE requirement's answer as the record keeps it. The conditions are Rovara's to check, not the record's to keep: read and folded into question 1 here (a condition with no line the test holds fails it), and the verdict kept is
  * exactly the three answers. A reply that is not an object, whose conditions do not read, or whose answers do not read, is malformed: "not checked", never a pass.
  */
-export function outcomeOfReply(reply: unknown, testDiff: string, requirement = "", codeHasStartup = false, providedServices?: readonly string[]): TestReviewOutcome {
+export function outcomeOfReply(reply: unknown, testDiff: string, requirement = "", codeHasStartup = false, providedServices?: readonly string[], keptTestFiles?: readonly ReviewContextFile[]): TestReviewOutcome {
   if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return { ran: false, failure: "malformed" };
   const { conditions, members, ...answers } = reply as Record<string, unknown>;
   const stated = conditionsAnswerOf(conditions, testDiff, requirement, codeHasStartup, providedServices);
-  const covered = membersAnswerOf(members, testDiff);
+  const covered = membersAnswerOf(members, testDiff, keptTestFiles);
   const verdict = stated === undefined || covered === undefined ? undefined : readTestReviewVerdict(withoutGap(answers));
   if (verdict === undefined || stated === undefined || covered === undefined) return { ran: false, failure: "malformed" };
   // A condition the test does not create is the first finding, then a named member it does not show; a startup the test does not show at all ("unclear") is "not checked", unless a member is plainly missing.

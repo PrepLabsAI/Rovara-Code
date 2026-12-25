@@ -36,7 +36,7 @@ const GAP_WORDS: Readonly<Record<CheckGap, string>> = {
   dependency_not_changed: "the test never makes the dependency unreachable or unconfigured",
   startup_not_run: "the test never starts the app, so startup behaviour isn't exercised",
   member_not_exercised: "the test never exercises every case the requirement names",
-  member_masked: "the test shows a case the requirement names only where another rule already gives the result",
+  member_masked: "the test never shows a case the requirement names on its own, because another rule already gives the result",
 };
 
 const AnswerSchema = z.object({ pass: z.boolean(), reason: z.string().max(TEST_REVIEW_REASON_MAX).transform((value) => oneLineReason(value)) }).strict();
