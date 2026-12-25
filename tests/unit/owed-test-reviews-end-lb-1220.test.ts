@@ -219,16 +219,25 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
     await seed(w, "unasked");
     w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
     // The asker's end (its first write of `gave_up` answers) is lost to the table: its answer ops are dropped, the rest of the write lands.
-    const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
+    const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown>; transact: (items: Array<{ kind: string; key: { sk: string }; ops?: Array<{ path?: unknown; value?: unknown }> }>) => Promise<unknown> };
     const real = store.update.bind(store);
+    const realTransact = store.transact.bind(store);
     let blind = true;
+    const isEnd = (key: { sk: string }, ops: Array<{ path?: unknown; value?: unknown }>) => {
+      const answers = ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
+      return blind && key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP);
+    };
+    const blinded = (ops: Array<{ path?: unknown; value?: unknown }>) => ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string)));
     store.update = async (input) => {
-      const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
-      if (blind && input.key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) {
-        blind = false;
-        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
-      }
+      if (isEnd(input.key, input.ops)) { blind = false; return real({ ...input, ops: blinded(input.ops) }); }
       return real(input);
+    };
+    // OP-REASK (M1): the asker's final write is one transaction (the answers, and a check that the claim is still its own): the same loss is applied to its answers there.
+    store.transact = async (items) => {
+      const at = items.findIndex((item) => item.kind === "update" && isEnd(item.key, item.ops ?? []));
+      if (at < 0) return realTransact(items);
+      blind = false;
+      return realTransact(items.map((item, index) => (index === at ? { ...item, ops: blinded(item.ops ?? []) } : item)));
     };
     expect(await w.mergeJob()).toBe(1);
     expect(await w.pass()).toBe("ended");

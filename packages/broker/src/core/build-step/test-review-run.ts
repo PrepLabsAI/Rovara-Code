@@ -743,7 +743,8 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
       const outcomeKey = testReviewKeyForRequirement(checkId, requirement.id);
       return { key: outcomeKey, outcome: outcomeAfterCut(fresh?.rules.reviews[outcomeKey], answers[requirement.id] ?? { ran: false, failure: NOT_ANSWERED }), attempts: (fresh?.attempts[outcomeKey] ?? 0) + 1, asked: requirementTextDigest(requirement.text) };
     });
-    await keepReview(deps, workspace, digest, { answers: kept, testSources: input.testSources, ...(fresh?.stale === true ? { stale: true } : {}) });
+    // M1: written only while this asker still holds the claim: one that outlasted it (a call that ran past the claim's life) must not write over the answers of the asker that took it over.
+    if (!(await keepReview(deps, workspace, digest, { answers: kept, testSources: input.testSources, ...(fresh?.stale === true ? { stale: true } : {}) }, { key: claim, token }))) return "lost";
     return "asked";
   } finally {
     await releaseClaim(deps, claim, token);
@@ -811,17 +812,17 @@ export async function ensureRow(deps: TaskFlowDeps, workspace: DocumentKey, dige
  * Writes the answers of one review into the row for this code, each by its own requirement's key (and its attempts), leaving every other kept answer as it is. A `stale` row (kept under older proof or review rules) is cleared
  * first, only while it is still older than these rules, so no review of the older kind is read under the new stamp; another asker's newer answer is never cleared.
  */
-export async function keepReview(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { answers: ReadonlyArray<{ key: string; outcome: TestReviewOutcome; attempts: number; asked: string }>; testSources: ChangedTestSource[]; stale?: true }): Promise<void> {
+export async function keepReview(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { answers: ReadonlyArray<{ key: string; outcome: TestReviewOutcome; attempts: number; asked: string }>; testSources: ChangedTestSource[]; stale?: true }, claim?: { key: DocumentKey; token: string }): Promise<boolean> {
   await ensureRow(deps, workspace, digest, input.testSources);
   if (input.stale === true) await clearStaleRow(deps, workspace, digest);
-  await deps.store.update({
-    key: testReviewsKey(workspace, digest),
-    ops: [
-      ...input.answers.flatMap((answer) => [change.set(["reviews", answer.key], json(answer.outcome)), change.set(["attempts", answer.key], answer.attempts), change.set(["askedTexts", answer.key], answer.asked)]),
-      change.set("testSources", json(input.testSources)), change.set("proofRules", PROOF_RULES_VERSION), change.set("reviewRules", TEST_REVIEW_RULES_VERSION), change.set("reviewedAt", (deps.now?.() ?? new Date()).toISOString()),
-    ],
-    condition: when.present(),
-  });
+  const key = testReviewsKey(workspace, digest);
+  const ops = [
+    ...input.answers.flatMap((answer) => [change.set(["reviews", answer.key], json(answer.outcome)), change.set(["attempts", answer.key], answer.attempts), change.set(["askedTexts", answer.key], answer.asked)]),
+    change.set("testSources", json(input.testSources)), change.set("proofRules", PROOF_RULES_VERSION), change.set("reviewRules", TEST_REVIEW_RULES_VERSION), change.set("reviewedAt", (deps.now?.() ?? new Date()).toISOString()),
+  ];
+  // With a claim, the same write also requires that the claim is still this asker's (one transaction, no read): false when it is not, and nothing was written.
+  if (claim === undefined) { await deps.store.update({ key, ops, condition: when.present() }); return true; }
+  return (await deps.store.transact([{ kind: "update", key, ops, condition: when.present() }, { kind: "check", key: claim.key, condition: when.eq("token", claim.token) }])).applied;
 }
 
 /**
