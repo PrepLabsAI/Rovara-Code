@@ -20,37 +20,67 @@ function entriesStart(text: string, list: string): number | "partial" | undefine
 }
 
 interface Entry { value: Record<string, unknown> | undefined; id: unknown }
-/** The entries of the answers list, each as far as it is visible, with the id of one cut in the middle (a string value of the key `id` at its own level). Undefined when the text is not the format. */
+/** The string that starts at `at`, and where it ends; undefined when the text ends inside it. */
+function stringAt(text: string, at: number): { value: string; end: number } | undefined {
+  let stop = at + 1;
+  while (stop < text.length && text[stop] !== "\"") stop += text[stop] === "\\" ? 2 : 1;
+  return stop >= text.length ? undefined : { value: JSON.parse(text.slice(at, stop + 1)) as string, end: stop };
+}
+
+interface Seen { depth: number; last: string; key: string; id: string | undefined }
+/** A string met at its place in the entry: the key of the entry's own level, or the value of its key `id`. */
+function noteString(seen: Seen, value: string): void {
+  if (seen.depth === 1 && (seen.last === "{" || seen.last === ",")) seen.key = value; else if (seen.depth === 1 && seen.last === ":" && seen.key === "id") seen.id = value;
+  seen.last = "s";
+}
+
+/** The entry that starts at `at`: where its closing brace is (the text's length when it is cut) and its id, the string value of the key `id` at its own level. */
+function scanEntry(text: string, at: number): { end: number; id: string | undefined } {
+  const seen: Seen = { depth: 0, last: "", key: "", id: undefined };
+  for (let end = at; end < text.length; end += 1) {
+    const c = text[end]!;
+    if (/\s/u.test(c)) continue;
+    if (c === "\"") {
+      const quoted = stringAt(text, end);
+      if (quoted === undefined) break;
+      noteString(seen, quoted.value);
+      end = quoted.end;
+      continue;
+    }
+    seen.depth += "{[".includes(c) ? 1 : "}]".includes(c) ? -1 : 0;
+    seen.last = c;
+    if (seen.depth === 0) return { end, id: seen.id };
+  }
+  return { end: text.length, id: seen.id };
+}
+
+/** The entry at `at` as far as it is visible, and where the scan goes on (the end of the text when it is cut). */
+function entryAt(text: string, at: number): { entry: Entry; next: number } {
+  const { end, id } = scanEntry(text, at);
+  if (end >= text.length) return { entry: { value: undefined, id }, next: text.length };
+  const value = JSON.parse(text.slice(at, end + 1)) as Record<string, unknown>;
+  return { entry: { value, id: value["id"] }, next: end + 1 };
+}
+
+const LIST_END = /^\]\s*(?:\}\s*(?:`{0,3}\s*)?)?$/u;
+/** The entries of the answers list, each as far as it is visible. Undefined when the text is not the format. */
 function entriesOf(text: string, from: number): Entry[] | undefined {
   const entries: Entry[] = [];
   let at = from, comma = false;
   while (at < text.length) {
     const c = text[at]!;
-    if (/\s/u.test(c)) { at += 1; continue; }
-    if (c === "]") return comma || !/^\]\s*(?:\}\s*(?:`{0,3}\s*)?)?$/u.test(text.slice(at)) ? undefined : entries;
-    if (c === ",") { if (comma || entries.length === 0) return undefined; comma = true; at += 1; continue; }
-    if (c !== "{" || (entries.length > 0 && !comma)) return undefined;
-    comma = false;
-    let depth = 0, last = "", key = "", id: string | undefined, end = at;
-    for (; end < text.length; end += 1) {
-      const d = text[end]!;
-      if (d === "\"") {
-        let stop = end + 1;
-        while (stop < text.length && text[stop] !== "\"") stop += text[stop] === "\\" ? 2 : 1;
-        if (stop >= text.length) { end = text.length; break; }
-        const value = JSON.parse(text.slice(end, stop + 1)) as string;
-        if (depth === 1 && (last === "{" || last === ",")) key = value; else if (depth === 1 && last === ":" && key === "id") id = value;
-        end = stop; last = "s"; continue;
-      }
-      if (/\s/u.test(d)) continue;
-      if (d === "{" || d === "[") depth += 1; else if (d === "}" || d === "]") depth -= 1;
-      last = d;
-      if (depth === 0) break;
+    const expectEntry = entries.length === 0 || comma;
+    if (c === "{" && expectEntry) {
+      const found = entryAt(text, at);
+      entries.push(found.entry);
+      comma = false;
+      at = found.next;
+      continue;
     }
-    const done = depth === 0 && end < text.length;
-    const value = done ? JSON.parse(text.slice(at, end + 1)) as Record<string, unknown> : undefined;
-    entries.push({ value, id: value === undefined ? id : value["id"] });
-    at = done ? end + 1 : text.length;
+    if (c === "," && !expectEntry) comma = true;
+    else if (c === "]") return comma || !LIST_END.test(text.slice(at)) ? undefined : entries;
+    else if (!/\s/u.test(c)) return undefined;
+    at += 1;
   }
   return entries;
 }
