@@ -164,7 +164,7 @@ describe("a record an older Code stored reads as it always did", () => {
     expect(proofShownCounts(read)).toEqual({ total: 1, proven: 0, notProven: 0, couldNotCheck: 1, failed: 0 });
     expect(proofSummaryLineOf(read)).toEqual(older.summary);
     expect(proofRequirementsSentence(read)).toBe("Couldn't check: no check could run for 1 requirement.");
-    expect(mergeProofStandingOf(read)).toEqual({ couldNotCheck: 1, failed: 0 });
+    expect(mergeProofStandingOf(read)).toEqual({ couldNotCheck: 1, failed: 0, uncheckedIds: ["1"] });
     // The record Code writes now keeps its fifth state through the same read.
     const current = recordOf(workflowOf({}));
     expect(ProofSummarySchema.parse(current).requirements.map((requirement) => requirement.state)).toEqual(["checking", "checking"]);
