@@ -62,41 +62,7 @@ export async function companyOperator(deps: { store: CompanySignInStore; invites
   if (!parsed.success) return { ok: false, error: "invalid_request" };
   try {
     const input = parsed.data;
-    if (isInviteRequest(input)) {
-      const invites = deps.invites;
-      if (invites === undefined) return { ok: false, error: "unavailable" };
-      switch (input.kind) {
-        case "company-invite-create": {
-          const codeId = await invites.create(input.codeHash, input.expiresInHours, input.createdBy);
-          deps.log({ event: input.kind, codeId });
-          return { ok: true, codeId };
-        }
-        case "company-invite-list": return { ok: true, ...await invites.list() };
-        case "company-invite-revoke": {
-          if (!await invites.revoke(input.codeId, input.createdBy)) return { ok: false, error: "not_found" };
-          deps.log({ event: input.kind, codeId: input.codeId });
-          return { ok: true };
-        }
-        case "company-self-serve-set": await invites.setSelfServe(input.open, input.createdBy); deps.log({ event: input.kind, open: input.open }); return { ok: true };
-        case "company-public-signup-set":
-          await invites.setPublicSignup(input.open);
-          deps.log({ event: input.kind, open: input.open });
-          return { ok: true };
-        case "company-github-check": case "company-github-create": {
-          if (deps.signup === undefined) return { ok: false, error: "unavailable" };
-          const result = await invites.github(input, deps.signup);
-          if (input.kind === "company-github-create") deps.log({ event: input.kind, personId: input.personId,
-            ...(result.ok ? ("companyId" in result ? { companyId: result.companyId } : {}) : { refused: result.error }) });
-          return result;
-        }
-        case "company-self-create": {
-          const result = await invites.selfCreate({ personId: input.personId, name: input.name, codeHash: input.codeHash });
-          // Only fixed outcomes and opaque ids: never the name or the code's hash.
-          deps.log(result.ok ? { event: input.kind, companyId: result.companyId, personId: input.personId } : { event: input.kind, refused: result.error, personId: input.personId });
-          return result;
-        }
-      }
-    }
+    if (isInviteRequest(input)) return await invitationOperator(deps, input);
     if (isDelegated(input)) return await delegatedOperator(deps, input);
     if (input.kind === "company-signin-client-set") {
       const companyId = await signInClientCompany(deps, input.client);
@@ -151,6 +117,47 @@ export async function companyOperator(deps: { store: CompanySignInStore; invites
     deps.log({ event: input.kind, companyId });
     return input.kind === "company-create" ? { ok: true, companyId } : { ok: true };
   } catch (error) { return error instanceof CompanyMemberRefusal ? error.response : { ok: false, error: "unavailable" }; }
+}
+
+type InvitationOperations = Pick<Parameters<typeof companyOperator>[0], "invites" | "signup" | "log">;
+
+// Only fixed outcomes and opaque ids, never the name or the code hash.
+function logCreation(deps: InvitationOperations, input: Extract<InviteRequest, { kind: "company-github-create" | "company-self-create" }>, result: SelfCreateResult) {
+  deps.log({ event: input.kind, personId: input.personId, ...(result.ok ? { companyId: result.companyId } : { refused: result.error }) });
+}
+
+async function invitationOperator(deps: InvitationOperations, input: InviteRequest): Promise<CompanyOperatorResponse> {
+  const invites = deps.invites;
+  if (invites === undefined) return { ok: false, error: "unavailable" };
+  switch (input.kind) {
+    case "company-invite-create": {
+      const codeId = await invites.create(input.codeHash, input.expiresInHours, input.createdBy);
+      deps.log({ event: input.kind, codeId });
+      return { ok: true, codeId };
+    }
+    case "company-invite-list": return { ok: true, ...await invites.list() };
+    case "company-invite-revoke": {
+      if (!await invites.revoke(input.codeId, input.createdBy)) return { ok: false, error: "not_found" };
+      deps.log({ event: input.kind, codeId: input.codeId });
+      return { ok: true };
+    }
+    case "company-self-serve-set": await invites.setSelfServe(input.open, input.createdBy); deps.log({ event: input.kind, open: input.open }); return { ok: true };
+    case "company-public-signup-set":
+      await invites.setPublicSignup(input.open);
+      deps.log({ event: input.kind, open: input.open });
+      return { ok: true };
+    case "company-github-check": case "company-github-create": {
+      if (deps.signup === undefined) return { ok: false, error: "unavailable" };
+      const result = await invites.github(input, deps.signup);
+      if (input.kind === "company-github-create" && !("eligible" in result)) logCreation(deps, input, result);
+      return result;
+    }
+    case "company-self-create": {
+      const result = await invites.selfCreate({ personId: input.personId, name: input.name, codeHash: input.codeHash });
+      logCreation(deps, input, result);
+      return result;
+    }
+  }
 }
 
 /** #1650: an install-level client has no company scope, so its company-log row is the install's own company's; any other client names its company (none: undefined, refused). */

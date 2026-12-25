@@ -694,15 +694,7 @@ export class ControlPlaneStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     }).addAlarmAction(notifyOperator);
-    for (const metric of ["PublicMachineWarning", "PublicMachineMeterError"]) {
-      new cloudwatch.Alarm(this, `${metric}Alarm`, {
-        alarmName: naming.alarmName(metric),
-        alarmDescription: metric === "PublicMachineWarning" ? "A workspace or the public pool used at least 80% of its UTC machine budget." : "Check public machine holds immediately. Pause public runs until reconciliation succeeds.",
-        metric: agentxSum(metric, Duration.minutes(1)), threshold: 1, evaluationPeriods: 1,
-        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      }).addAlarmAction(notifyOperator);
-    }
+    publicMachineAlarms(this, naming, notifyOperator);
     new cloudwatch.Alarm(this, "MachineStartShortageAlarm", {
       alarmName: naming.alarmName("MachineStartShortage"),
       alarmDescription: "A machine start failed because EC2 had no machine to give (the vCPU or instance quota, or no capacity of that size). Raise the quota or lower the install vCPU cap; runs wait in line meanwhile.",
@@ -1404,8 +1396,7 @@ export class ControlPlaneStack extends Stack {
     // M6a: the verification results switch, from the release's context (verification-results.ts); no variable at all when off.
     addVerificationResults(props?.verificationResults, broker, dispatcher);
     addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
-    const publicRuns = new CfnParameter(this, "PublicRuns", { type: "String", allowedValues: ["off", "on"], default: "off" });
-    for (const fn of [broker, dispatcher, sessions.steps, sessions.reaper]) fn.addEnvironment("ROVARA_PUBLIC_RUNS", publicRuns.valueAsString);
+    publicRunSwitch(this, [broker, dispatcher, sessions.steps, sessions.reaper]);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
     // BV9 calibration: the beta broker's one empty secret and its PutSecretValue on it (vision-cal-secret.ts); production and a self-hosted deploy get none of it.
     addVisionCalSecret(this, { releaseEnvironment: props?.releaseEnvironment, broker, naming });
@@ -1632,4 +1623,22 @@ export function packagedFunction(
       }),
     },
   });
+}
+
+
+function publicRunSwitch(scope: Construct, functions: lambda.Function[]): void {
+  const publicRuns = new CfnParameter(scope, "PublicRuns", { type: "String", allowedValues: ["off", "on"], default: "off" });
+  for (const fn of functions) fn.addEnvironment("ROVARA_PUBLIC_RUNS", publicRuns.valueAsString);
+}
+
+function publicMachineAlarms(scope: Construct, naming: AgentXNaming, notifyOperator: cloudwatchActions.SnsAction): void {
+  for (const metric of ["PublicMachineWarning", "PublicMachineMeterError"]) {
+    new cloudwatch.Alarm(scope, `${metric}Alarm`, {
+      alarmName: naming.alarmName(metric),
+      alarmDescription: metric === "PublicMachineWarning" ? "A workspace or the public pool used at least 80% of its UTC machine budget." : "Check public machine holds immediately. Pause public runs until reconciliation succeeds.",
+      metric: new cloudwatch.Metric({ namespace: naming.metricsNamespace, metricName: metric, statistic: "Sum", period: Duration.minutes(1) }), threshold: 1, evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(notifyOperator);
+  }
 }

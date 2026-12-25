@@ -187,15 +187,41 @@ async function snapshotPermissions(ctx: GithubConnectContext, installationId: nu
   }
 }
 
-type ClaimChecks = NonNullable<TransactWriteCommandInput["TransactItems"]>;
+type ClaimCheck = NonNullable<NonNullable<TransactWriteCommandInput["TransactItems"]>[number]["ConditionCheck"]>;
+function requireMatchingGithubAccount(caller: DeveloperCaller, personId: string, githubUserId: number | undefined): void {
+  if (caller.amr !== "github" || (githubUserId !== undefined && githubPersonId(githubUserId) !== personId)) throw startAgain();
+}
 /** A capped workspace's original creator must still own it. An organization installation can have a different account id.
  * Compare the human from App authorization, including on a re-claim or ticket choice. Never trust a browser-supplied login. */
-async function creatorChecks(ctx: GithubConnectContext, caller: DeveloperCaller, member: z.infer<typeof Membership>, githubUserId?: number): Promise<ClaimChecks> {
+async function creatorChecks(ctx: GithubConnectContext, caller: DeveloperCaller, member: z.infer<typeof Membership>, control?: { userId: number; installation?: InstallationChoice }): Promise<{ checks: ClaimCheck[]; current: GitHubInstallation | undefined }> {
   const { companyId, personId } = member;
-  if (!/^org_(?:plg1|inv1)/u.test(companyId)) return [];
+  if (!/^org_(?:plg1|inv1)/u.test(companyId)) return { checks: [], current: undefined };
   if (member.role !== "owner" || caller.webApp !== true || caller.clientId === undefined) throw startAgain();
   const requireGithubProof = companyId.startsWith("org_plg1") || caller.amr === "github";
-  if (requireGithubProof && (caller.amr !== "github" || (githubUserId !== undefined && githubPersonId(githubUserId) !== personId))) throw startAgain();
+  if (requireGithubProof) requireMatchingGithubAccount(caller, personId, control?.userId);
+  // The session can expire while GitHub answers. Read and time the identity checks after that external call.
+  const current = control?.installation === undefined ? undefined : await activeInstallation(ctx, control.installation, control.userId);
+  const { sessionKey, developerKey, proof, sessionsEndedAt, TableName } = await liveCreator(ctx, caller, member, requireGithubProof);
+  const checks: ClaimCheck[] = [
+    { TableName, Key: membershipKey(personId), ConditionExpression: "companyId = :company AND personId = :person AND #role = :owner AND attribute_not_exists(revokedAt)",
+      ExpressionAttributeNames: { "#role": "role" }, ExpressionAttributeValues: { ":company": companyId, ":person": personId, ":owner": "owner" } },
+    { TableName, Key: companyKey(companyId), ConditionExpression: "companyId = :company AND selfServedBy = :person AND #status = :active",
+      ExpressionAttributeNames: { "#status": "status" }, ExpressionAttributeValues: { ":company": companyId, ":person": personId, ":active": "active" } },
+    { TableName, Key: sessionKey, ConditionExpression: "developerId = :person AND companyId = :company AND clientId = :client AND amr = :method AND endsAt > :now AND attribute_not_exists(revokedAt)"
+        + (requireGithubProof ? " AND githubPrimaryHash = :hash AND attribute_not_exists(signedInId) AND attribute_not_exists(joinedByInvite) AND attribute_not_exists(reviewExpiresAt)" : ""),
+      ExpressionAttributeValues: { ":person": personId, ":company": companyId, ":client": caller.clientId, ":method": caller.amr, ":now": Math.floor(ctx.now() / 1000),
+        ...(requireGithubProof ? { ":hash": proof!.session.githubPrimaryHash } : {}) } },
+    { TableName, Key: developerKey, ConditionExpression: "revoked = :no AND attribute_not_exists(mergedInto)" + (requireGithubProof ? " AND #provider = :method AND issuer = :issuer AND subject = :subject AND email = :email AND attribute_not_exists(unlinkedAt) AND attribute_not_exists(unlinkedCompany) AND attribute_not_exists(unlinkedFrom)" : "")
+        + (sessionsEndedAt === undefined ? " AND attribute_not_exists(sessionsEndedAt)" : " AND sessionsEndedAt = :ended"),
+      ...(requireGithubProof ? { ExpressionAttributeNames: { "#provider": "provider" } } : {}),
+      ExpressionAttributeValues: { ":no": false, ...(requireGithubProof ? { ":method": "github", ":issuer": proof!.person.issuer, ":subject": proof!.person.subject, ":email": proof!.person.email } : {}),
+        ...(sessionsEndedAt === undefined ? {} : { ":ended": sessionsEndedAt }) } },
+  ];
+  return { checks, current };
+}
+
+async function liveCreator(ctx: GithubConnectContext, caller: DeveloperCaller, member: z.infer<typeof Membership>, requireGithubProof: boolean) {
+  const { companyId, personId } = member;
   const TableName = ctx.signInTableName;
   const sessionKey = { pk: `SESSION#${caller.sessionId}`, sk: "META" };
   const developerKey = { pk: `DEVELOPER#${personId}`, sk: "META" };
@@ -211,35 +237,25 @@ async function creatorChecks(ctx: GithubConnectContext, caller: DeveloperCaller,
   const { sessionsEndedAt } = live.data;
   const proof = directGithubSession({ session, developer, personId, sessionId: caller.sessionId, now: ctx.now() });
   if (requireGithubProof && (proof?.session.companyId !== companyId || proof.session.clientId !== caller.clientId)) throw startAgain();
-  return [
-    { ConditionCheck: { TableName, Key: membershipKey(personId), ConditionExpression: "companyId = :company AND personId = :person AND #role = :owner AND attribute_not_exists(revokedAt)",
-      ExpressionAttributeNames: { "#role": "role" }, ExpressionAttributeValues: { ":company": companyId, ":person": personId, ":owner": "owner" } } },
-    { ConditionCheck: { TableName, Key: companyKey(companyId), ConditionExpression: "companyId = :company AND selfServedBy = :person AND #status = :active",
-      ExpressionAttributeNames: { "#status": "status" }, ExpressionAttributeValues: { ":company": companyId, ":person": personId, ":active": "active" } } },
-    { ConditionCheck: { TableName, Key: sessionKey, ConditionExpression: "developerId = :person AND companyId = :company AND clientId = :client AND amr = :method AND endsAt > :now AND attribute_not_exists(revokedAt)"
-        + (requireGithubProof ? " AND githubPrimaryHash = :hash AND attribute_not_exists(signedInId)" : ""),
-      ExpressionAttributeValues: { ":person": personId, ":company": companyId, ":client": caller.clientId, ":method": caller.amr, ":now": Math.floor(ctx.now() / 1000),
-        ...(requireGithubProof ? { ":hash": proof!.session.githubPrimaryHash } : {}) } } },
-    { ConditionCheck: { TableName, Key: developerKey, ConditionExpression: "revoked = :no AND attribute_not_exists(mergedInto)" + (requireGithubProof ? " AND subject = :subject AND email = :email" : "")
-        + (sessionsEndedAt === undefined ? " AND attribute_not_exists(sessionsEndedAt)" : " AND sessionsEndedAt = :ended"),
-      ExpressionAttributeValues: { ":no": false, ...(requireGithubProof ? { ":subject": proof!.person.subject, ":email": proof!.person.email } : {}),
-        ...(sessionsEndedAt === undefined ? {} : { ":ended": sessionsEndedAt }) } } },
-  ];
+  return { sessionKey, developerKey, proof, sessionsEndedAt, TableName };
+}
+
+type InstallationChoice = { installationId: number; accountLogin: string; accountType: string; suspended?: boolean };
+async function activeInstallation(ctx: GithubConnectContext, installation: InstallationChoice, githubUserId: number): Promise<GitHubInstallation> {
+  let current: GitHubInstallation;
+  // A ticket can be up to ten minutes old. Check suspension and ownership against the App now, not just at authorization.
+  if (installation.suspended !== false || ctx.wiring.github.installation === undefined) throw startAgain();
+  try { current = await ctx.wiring.github.installation(installation.installationId); }
+  catch { throw agentXError("RUNTIME_UNAVAILABLE", CONNECT_UNAVAILABLE); }
+  if (current.id !== installation.installationId || current.suspendedAt !== null || current.account.type !== installation.accountType
+    || current.account.login !== installation.accountLogin || (current.account.type === "User" && current.account.id !== githubUserId)) throw startAgain();
+  return current;
 }
 
 /** Binds one checked installation, as the person. The answers after the GitHub check: connected (new or already this company's) or 409 taken. */
-async function bind(ctx: GithubConnectContext, caller: DeveloperCaller, member: z.infer<typeof Membership>, installation: { installationId: number; accountLogin: string; accountType: string; suspended?: boolean }, githubUser: { id: number; login: string }) {
+async function bind(ctx: GithubConnectContext, caller: DeveloperCaller, member: z.infer<typeof Membership>, installation: InstallationChoice, githubUser: { id: number; login: string }) {
   const { companyId, personId } = member;
-  const checks = (await creatorChecks(ctx, caller, member, githubUser.id)).map((step) => step.ConditionCheck!);
-  let current: GitHubInstallation | undefined;
-  if (checks.length > 0) {
-    // A ticket can be up to ten minutes old. Check suspension and ownership against the App now, not just at authorization.
-    if (installation.suspended !== false || ctx.wiring.github.installation === undefined) throw startAgain();
-    try { current = await ctx.wiring.github.installation(installation.installationId); }
-    catch { throw agentXError("RUNTIME_UNAVAILABLE", CONNECT_UNAVAILABLE); }
-    if (current.id !== installation.installationId || current.suspendedAt !== null || current.account.type !== installation.accountType
-      || current.account.login !== installation.accountLogin || (current.account.type === "User" && current.account.id !== githubUser.id)) throw startAgain();
-  }
+  const { checks, current } = await creatorChecks(ctx, caller, member, { userId: githubUser.id, installation });
   let outcome: PersonClaimOutcome;
   try {
     outcome = await ctx.wiring.bindings.claimPerson(companyId, { installationId: installation.installationId, accountLogin: installation.accountLogin }, personId,
@@ -321,7 +337,7 @@ export async function routeGithubConnect(ctx: GithubConnectContext, caller: Deve
       if (installation === undefined) throw startAgain();
       return bind(ctx, caller, member, installation, checked.user);
     }
-    await creatorChecks(ctx, caller, member, checked.user.id);
+    await creatorChecks(ctx, caller, member, { userId: checked.user.id });
     // No id (already installed, installed from GitHub directly, or approved after a request): the person's installations, bound to nothing new.
     let owners: Array<string | undefined>;
     try { owners = checked.installations.length === 0 ? [] : await ctx.wiring.bindings.ownersOf(checked.installations.map((row) => row.installationId)); }

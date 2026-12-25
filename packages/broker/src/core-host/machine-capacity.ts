@@ -45,8 +45,7 @@ export function hostedMachineCapacity(store: Pick<DocumentStore, "get">, company
       const [row, company] = await Promise.all([store.get(MACHINE_CAPACITY_KEY), companyMachinesOf(store, companyId)]);
       const released = releaseInstallVcpu(env);
       const publicWork = isPublicCompany(companyId);
-      if (row === undefined && !publicWork) return { company, ...(released === undefined ? {} : { installVcpu: released }) };
-      const vcpu = row?.["installVcpu"] ?? released;
+      const vcpu = row?.["installVcpu"] === undefined ? released : row["installVcpu"];
       const drain = row?.["drain"];
       if (vcpu !== undefined && (typeof vcpu !== "number" || !Number.isInteger(vcpu) || vcpu < 1 || vcpu > INSTALL_VCPU_MAX)) throw agentXError("CONFIG_INVALID", "the install's machine capacity is not readable");
       if (drain !== undefined && typeof drain !== "boolean") throw agentXError("CONFIG_INVALID", "the install's machine capacity is not readable");

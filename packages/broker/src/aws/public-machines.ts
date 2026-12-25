@@ -4,7 +4,7 @@ import { agentXError, type WorkspaceSession } from "@agentx/contracts";
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { isPublicCompany, PUBLIC_PAUSED, PUBLIC_POOL } from "../core/public-compute.js";
 import { publicDeadline, publicWarning, readPublicPool, reconcilePublicPool, reservePublicMachine, STOP_MARGIN, type PublicLease, type PublicPool } from "../core/public-pool.js";
-import { slotMarkerKey } from "../core/machine-queue/ledger.js";
+import { MACHINE_VCPUS, slotMarkerKey } from "../core/machine-queue/ledger.js";
 import { workspaceKey } from "../core/task-flow/keys.js";
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
 
@@ -34,12 +34,13 @@ export async function publicGenerationItems(db: Table, machine: PublicMachine, n
   return [
     replace(db, row, next),
     { ConditionCheck: { TableName: db.tableName, Key: slotMarkerKey(machine.companyId, machine.workspaceId),
-      ConditionExpression: "entityType = :slot AND #state = :running AND companyId = :company",
+      ConditionExpression: "entityType = :slot AND #state = :running AND companyId = :company AND workspaceId = :workspace AND vcpu = :vcpu",
       ExpressionAttributeNames: { "#state": "state" },
-      ExpressionAttributeValues: { ":slot": "MACHINE_SLOT", ":running": "running", ":company": machine.companyId } } },
+      ExpressionAttributeValues: { ":slot": "MACHINE_SLOT", ":running": "running", ":company": machine.companyId, ":workspace": machine.workspaceId, ":vcpu": MACHINE_VCPUS } } },
     { ConditionCheck: { TableName: db.tableName, Key: workspaceKey(machine.companyId, machine.workspaceId),
-      ConditionExpression: "companyId = :company AND orgId = :company AND (publicStart = :task OR publicStart = :setup) AND attribute_type(activeOperationId, :string)",
-      ExpressionAttributeValues: { ":company": machine.companyId, ":task": "task", ":setup": "setup", ":string": "S" } } },
+      ConditionExpression: "companyId = :company AND orgId = :company AND #id = :workspace AND (publicStart = :task OR publicStart = :setup) AND attribute_type(activeOperationId, :string)",
+      ExpressionAttributeNames: { "#id": "id" },
+      ExpressionAttributeValues: { ":company": machine.companyId, ":workspace": machine.workspaceId, ":task": "task", ":setup": "setup", ":string": "S" } } },
   ];
 }
 
@@ -55,7 +56,7 @@ export async function guardedBoot(db: Table, workspaceId: string, generation: nu
   const companyId = meta?.item["companyId"];
   if (typeof companyId !== "string" || (meta?.item["orgId"] !== undefined && meta.item["orgId"] !== companyId)) throw paused();
   if (!isPublicCompany(companyId)) return script;
-  if (session?.state !== "PROVISIONING" || session.generation !== generation || session.workspaceId !== workspaceId ||
+  if (session?.state !== "PROVISIONING" || session.executionArn === undefined || session.generation !== generation || session.workspaceId !== workspaceId ||
       (meta?.item["publicStart"] !== "task" && meta?.item["publicStart"] !== "setup") || typeof meta.item["activeOperationId"] !== "string") throw paused();
   const until = await checkPublicMachine(db, { companyId, workspaceId, generation }, Date.now());
   return [
@@ -71,6 +72,7 @@ export async function guardedBoot(db: Table, workspaceId: string, generation: nu
 
 export interface SweepInput {
   now: number;
+  confirmedAt?: () => number;
   session: (id: string) => Promise<WorkspaceSession | undefined>;
   // Confirm that no EC2 instance remains for the generation. A FAILED
   // provisioning or a lost READY session is not sufficient proof by itself.
@@ -80,30 +82,53 @@ export interface SweepInput {
   abandoned: (lease: PublicLease) => Promise<void>;
 }
 
+// A lost StartExecution reply can leave the generation without an ARN. Boot
+// requires that ARN. Abandonment's conditional update must also see it absent.
+async function checkProvisioning(input: SweepInput, session: WorkspaceSession, lease: PublicLease, stop: boolean): Promise<void> {
+  if (session.instanceId !== undefined) {
+    if (stop) await input.stop(session);
+    return;
+  }
+  if (session.executionArn === undefined && input.now >= lease.from + 5 * 60_000) await input.abandoned(lease);
+}
+
+async function finishedLease(input: SweepInput, lease: PublicLease, enabled: boolean): Promise<boolean> {
+  const session = await input.session(lease.workspaceId);
+  if (session?.workspaceId !== lease.workspaceId || session.generation !== lease.generation) throw paused();
+  switch (session.state) {
+    case "FAILED":
+    case "STOPPED":
+    case "DELETED":
+      return input.gone(lease);
+    case "PROVISIONING":
+      await checkProvisioning(input, session, lease, !enabled || input.now >= lease.until - STOP_MARGIN);
+      break;
+    case "READY":
+      if (!enabled || input.now >= lease.until - STOP_MARGIN) await input.stop(session);
+      break;
+    case "STOPPING":
+    case "DELETING":
+      break; // The existing lifecycle owns termination. Keep the reservation.
+    default:
+      throw paused();
+  }
+  return false;
+}
+
 export async function sweepPublicMachines(db: Table, input: SweepInput): Promise<void> {
   const raw = await read(db);
   if (raw === undefined && process.env["ROVARA_PUBLIC_RUNS"] !== "on") return;
   const row = readPublicPool(raw);
   const finished = new Set<string>();
   if (publicWarning(row, input.now)) input.warn();
+  const enabled = row.enabled && process.env["ROVARA_PUBLIC_RUNS"] === "on";
   let failed = false;
   for (const lease of row.leases) {
     try {
-      const session = await input.session(lease.workspaceId);
-      if (session === undefined || session.generation !== lease.generation) throw paused();
-      if (session.state === "FAILED" || session.state === "STOPPED" || session.state === "DELETED") {
-        if (await input.gone(lease)) finished.add(lease.workspaceId);
-        continue;
-      }
-      const stop = !row.enabled || process.env["ROVARA_PUBLIC_RUNS"] !== "on" || input.now >= lease.until - STOP_MARGIN;
-      if (stop && session.state === "READY") await input.stop(session);
-      if (session.state === "PROVISIONING") {
-        if (stop && session.instanceId !== undefined) await input.stop(session);
-        if (session.executionArn === undefined && input.now >= lease.from + 5 * 60_000) await input.abandoned(lease);
-      }
+      if (await finishedLease(input, lease, enabled)) finished.add(lease.workspaceId);
     } catch { failed = true; }
   }
-  let next = reconcilePublicPool(row, finished, input.now);
+  let next = reconcilePublicPool(row, finished, input.confirmedAt?.() ?? input.now);
   if (next.leases.some((entry) => input.now >= entry.until)) failed = true;
   if (failed && row.enabled) next = { ...next, enabled: false, revision: row.revision + 1 };
   if (next !== row) await db.documentClient.send(new TransactWriteCommand({ TransactItems: [replace(db, row, next)] }));

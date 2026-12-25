@@ -757,6 +757,12 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     }
   }
 
+  function githubGrantProof(method: string, installProvider: boolean, merged: boolean, email: string | undefined) {
+    if (method !== "github" || !installProvider || merged) return {};
+    const githubPrimaryHash = verifiedEmailHash(email);
+    return githubPrimaryHash === undefined ? {} : { githubPrimaryHash };
+  }
+
   async function runSignIn(method: DeveloperSignInMethod, request: AuthRequestRecord, code: string | null, outcome: SignInOutcome, providerError: string | null = null): Promise<HttpResult> {
     const client = (params: Record<string, string>) => toClient(request.clientRedirectUri, { ...params, state: request.clientState });
     if (request.browserReturnTo !== undefined && !REVIEW_RETURN_TO.test(request.browserReturnTo)) return page(400, "Invalid review link", ["Open the review from Slack and sign in again."]);
@@ -934,7 +940,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       return response;
     }
     // Bind the verified primary email to THIS grant. Never inherit one from a previous sign-in or linked identity.
-    const githubPrimaryHash = method === "github" && installProvider && !merged ? verifiedEmailHash(identity.email) : undefined;
+    const githubProof = githubGrantProof(method, installProvider, merged, identity.email);
     const grant: CodeGrant & { codeChallenge: string; redirectUri: string } = {
       developerId, amr: method, ...(merged && signedInId !== developerId ? { signedInId } : {}), ...(slackUserId === undefined ? {} : { slackUserId }), codeChallenge: request.codeChallenge, redirectUri: request.clientRedirectUri,
       ...(request.clientId === undefined ? {} : { clientId: request.clientId }),
@@ -942,7 +948,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       ...deviceField(request),
       ...(companyId === undefined ? {} : { companyId }),
       ...(installMethod ? { installMethod: true as const } : {}),
-      ...(githubPrimaryHash === undefined ? {} : { githubPrimaryHash }),
+      ...githubProof,
       ...(joinedByInvite ? { joinedByInvite: true as const } : {}),
       // FR-005: only a company sign-in can make an administrator; only the install issuer can make an install-wide administrator (T3).
       // DEC 254b (a), #1650: and only into the install's own company (#1612); a member of another company signed in through the shared method never is one.

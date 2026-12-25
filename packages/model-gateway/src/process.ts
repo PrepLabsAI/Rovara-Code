@@ -650,7 +650,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   });
   await runSeedIfEmpty();
   const standalone = config.tables.companies === undefined;
-  const funding = standalone ? undefined : publicFunding(db, config.tables.companies!, config.tables.meter);
+  const funding = publicFunding(db, config.tables.companies, config.tables.meter);
   const caps = deps.caps ?? (standalone ? new StaticBudgetCaps(config.defaultCaps!) : new CompanyBudgetCaps(db, config.tables.companies!));
   // The deployed product and learning routes, from the configured tables (deps.product / deps.learning still win: tests).
   const built = deployedRoutes(config, deps, { db, credentials, now, prices, caps, openRouter: openRouterCatalog });

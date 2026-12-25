@@ -1109,12 +1109,14 @@ export async function checkSignInAccess(deps: DeveloperRouteDependencies, reques
   // What leaves is exactly the answer's shape, whatever a rule did.
   const checked = AccessCheckResponseSchema.safeParse(ruled);
   if (!checked.success) throw refused();
-  // The only extension is a read-only action for an eligible session. Never let a failed hint block an invite.
-  if (subject.companyless && method === "github" && subject.sessionFacts !== undefined && subject.signedInId === undefined && deps.developer.companySelfCreate !== undefined) {
-    const hint = await deps.developer.companySelfCreate({ kind: "company-github-check", personId: subject.developerId, sessionId: subject.sessionFacts.sessionId }).catch(() => undefined);
-    if (hint?.ok && "eligible" in hint && hint.eligible) return { ...checked.data, githubSignup: true };
-  }
-  return checked.data;
+  return await withGithubSignup(deps, subject, method, checked.data);
+}
+
+// Keep the read-only signup hint independent of access. An unavailable identity service cannot block invitations.
+async function withGithubSignup(deps: DeveloperRouteDependencies, subject: AccessCheckSubject, method: string | undefined, checked: AccessCheckResponse): Promise<AccessCheckResponse & { githubSignup?: true }> {
+  if (!subject.companyless || method !== "github" || !subject.sessionFacts || subject.signedInId !== undefined) return checked;
+  const hint = await deps.developer.companySelfCreate?.({ kind: "company-github-check", personId: subject.developerId, sessionId: subject.sessionFacts.sessionId }).catch(() => undefined);
+  return hint?.ok && "eligible" in hint && hint.eligible ? { ...checked, githubSignup: true } : checked;
 }
 
 /**
@@ -2669,11 +2671,15 @@ async function companySelfCreateRoute(deps: DeveloperRouteDependencies, request:
     const code = typeof body.data.inviteCode === "string" && body.data.inviteCode.length <= COMPANY_INVITE_CODE_MAX ? body.data.inviteCode : "";
     answer = await create({ kind: "company-self-create", personId: caller.developerId, name: body.data.name, codeHash: companyInviteCodeHash(code) });
   }
+  return companyCreationResponse(answer, "mode" in body.data);
+}
+
+function companyCreationResponse(answer: CompanySelfCreateAnswer, github: boolean): CompanySelfCreateResponse {
   if (answer.ok) {
-    if (!("companyId" in answer) || ("mode" in body.data && !answer.companyId.startsWith("org_plg1"))) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not confirm workspace creation.");
+    if (!("companyId" in answer) || (github && !answer.companyId.startsWith("org_plg1"))) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not confirm workspace creation.");
     return { companyId: answer.companyId, companyName: answer.companyName, companyRole: "owner" };
   }
-  if (answer.error === "refused") throw agentXError("FORBIDDEN", "mode" in body.data ? "GitHub workspace creation is unavailable for this sign-in. Check your verified primary email and any pending team requests." : COMPANY_SELF_CREATE_TEXT.refused);
+  if (answer.error === "refused") throw agentXError("FORBIDDEN", github ? "GitHub workspace creation is unavailable for this sign-in. Check your verified primary email and any pending team requests." : COMPANY_SELF_CREATE_TEXT.refused);
   if (answer.error === "conflict") throw agentXError("IDEMPOTENCY_CONFLICT", "This request already created a workspace with another name.");
   if (answer.error === "already_member") throw agentXError("ALREADY_IN_ORG", COMPANY_SELF_CREATE_TEXT.alreadyMember);
   if (answer.error === "rate_limited") throw agentXError("TOO_MANY_REQUESTS", COMPANY_SELF_CREATE_TEXT.rateLimited);

@@ -270,6 +270,25 @@ async function deliverQueuedCancel(deps: TaskFlowDeps, queue: Queue, message: Re
   return "delivered";
 }
 
+function awaitingOperation(workspace: WorkspaceRecord | undefined, operation: OperationRecord): workspace is WorkspaceRecord {
+  return workspace !== undefined && workspace.fence === operation.fence && workspace.activeOperationId === operation.id &&
+    workspace.status !== "CLOSED" && workspace.status !== "CLOSING";
+}
+
+async function publicDispatchRefusal(deps: TaskFlowDeps, workspace: WorkspaceRecord): Promise<string | undefined> {
+  if (!isPublicCompany(deps.companyId)) return undefined;
+  if (workspace.publicStart !== "task" && workspace.publicStart !== "setup") return PUBLIC_BACKGROUND;
+  if (deps.capacity === undefined || deps.admission.enforcesCost !== true) return PUBLIC_PAUSED;
+  try {
+    const pinned = await deps.projects.revision(workspace.projectName, workspace.projectRevision);
+    if (pinned === undefined) return PUBLIC_PAUSED;
+    await checkPublicProject(deps.store, deps.companyId, pinned.definition);
+    return undefined;
+  } catch {
+    return PUBLIC_PAUSED;
+  }
+}
+
 async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, delivery: DeliveryLog): Promise<Outcome> {
   // A queued cancel (money-stop.ts: a Stop, a close or a spend stop on a deployed install, whose broker never reaches a worker itself): handed to the worker that runs the operation, while it
   // is still being stopped. A machine not ready is tried again a few times; anything else drops the message (the broker's wait then ends the run, keeping its hold).
@@ -301,7 +320,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     return "failed";
   };
   const workspace = await readWorkspace(deps, operation.workspaceId);
-  if (workspace === undefined || workspace.fence !== operation.fence || workspace.activeOperationId !== operation.id || workspace.status === "CLOSED" || workspace.status === "CLOSING") {
+  if (!awaitingOperation(workspace, operation)) {
     // The workspace has moved on (closed, or taken by a newer hold): this job is no longer wanted.
     return endAndAck("INTERRUPTED", "the workspace no longer waits for this job");
   }
@@ -309,15 +328,8 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     await queue.ack(message.receiptHandle);
     return "dropped";
   }
-  const publicWork = isPublicCompany(deps.companyId);
-  if (publicWork) {
-    if (workspace.publicStart !== "task" && workspace.publicStart !== "setup") return endAndAck("FAILED", PUBLIC_BACKGROUND);
-    if (deps.capacity === undefined || deps.admission.enforcesCost !== true) return endAndAck("FAILED", PUBLIC_PAUSED);
-    const pinned = await deps.projects.revision(workspace.projectName, workspace.projectRevision);
-    if (pinned === undefined) return endAndAck("FAILED", PUBLIC_PAUSED);
-    try { await checkPublicProject(deps.store, deps.companyId, pinned.definition); }
-    catch { return endAndAck("FAILED", PUBLIC_PAUSED); }
-  }
+  const publicRefusal = await publicDispatchRefusal(deps, workspace);
+  if (publicRefusal !== undefined) return endAndAck("FAILED", publicRefusal);
   const approvalRefusal = await feedbackApprovalRefusal(deps, operation);
   if (approvalRefusal !== undefined) return endAndAck("FAILED", approvalRefusal);
   // Standing instructions (the company's rules and the project's How we work): read now, before admission and before any machine is started, since a refusal needs no machine and a code host that is down must
@@ -345,9 +357,12 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
   if (queuedForSlot !== undefined) return queuedForSlot;
 
   let reservationId: string | undefined;
+  // Public starts always require fresh proof, even for a warm machine.
+  const priorMachine = isPublicCompany(deps.companyId) ? undefined : workspace.machine;
+  const admitMachine = () => admit(deps, { idempotencyKey: `machine.start:${workspace.id}:${(workspace.machineGeneration ?? 0) + 1}`, action: "machine.start", projectName: workspace.projectName, subject: { type: "workspace", id: workspace.id } });
   // A machine that does not exist yet is new spend: ask admission once for it (each machine of the workspace has its own key), before it starts.
-  if (publicWork || workspace.machine === undefined) {
-    const admitted = await admit(deps, { idempotencyKey: `machine.start:${workspace.id}:${(workspace.machineGeneration ?? 0) + 1}`, action: "machine.start", projectName: workspace.projectName, subject: { type: "workspace", id: workspace.id } });
+  if (priorMachine === undefined) {
+    const admitted = await admitMachine();
     if ("refusal" in admitted) return endAndAck("FAILED", admitted.refusal.message.replace(`${admitted.refusal.code}: `, ""), admissionStopOf(admitted.refusal));
     reservationId = admitted.reservationId;
   }
@@ -358,8 +373,8 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     startedMachineId = handle.machineId;
     // The adapter gave a different machine than the one the workspace knew (the old one was reaped and the key started a new one): that is a new machine,
     // admitted on its own like any other. Refused, it is stopped again at once.
-    if (!publicWork && workspace.machine !== undefined && handle.machineId !== workspace.machine.machineId) {
-      const replacement = await admit(deps, { idempotencyKey: `machine.start:${workspace.id}:${(workspace.machineGeneration ?? 0) + 1}`, action: "machine.start", projectName: workspace.projectName, subject: { type: "workspace", id: workspace.id } });
+    if (priorMachine !== undefined && handle.machineId !== priorMachine.machineId) {
+      const replacement = await admitMachine();
       if ("refusal" in replacement) {
         await deps.machines.terminate(handle.machineId);
         return endAndAck("FAILED", replacement.refusal.message.replace(`${replacement.refusal.code}: `, ""), admissionStopOf(replacement.refusal));

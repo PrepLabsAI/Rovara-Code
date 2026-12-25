@@ -1,4 +1,4 @@
-import { checkPublicProject, checkStartRoom, isPublicCompany, PUBLIC_BACKGROUND, publicStartItems } from "../public-compute.js";
+import { checkPublicProject, checkStartRoom, isPublicCompany, PUBLIC_BACKGROUND, PUBLIC_PAUSED, publicStartItems } from "../public-compute.js";
 import { projectIncarnationUpdate } from "../project-incarnation.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // A project's setup check: the owner asks for the project's setup commands and then its test commands to run on a fresh workspace at a revision of the project. No model runs and no budget is asked.
@@ -157,6 +157,17 @@ export async function relayCheck(deps: TaskFlowDeps, started: Pick<StartedCheck,
   await deps.outbox.relay({ companyId: deps.companyId, ids: [started.operationId] }).catch((error: unknown) => log(deps, { event: "setup_check.relay_failed", error: error instanceof Error ? error.name : "unknown" }));
 }
 
+async function admitPublicSetup(deps: TaskFlowDeps, input: { project: string; requestId: string; system?: true }, definition: ProjectDefinition): Promise<void> {
+  if (isPublicCompany(deps.companyId)) {
+    if (input.system === true) throw agentXError("FORBIDDEN", PUBLIC_BACKGROUND);
+    if (deps.admission.enforcesCost !== true) throw agentXError("RUNTIME_UNAVAILABLE", PUBLIC_PAUSED);
+    await checkPublicProject(deps.store, deps.companyId, definition);
+    await checkStartRoom(deps.store, deps.companyId, "setup", iso(deps));
+    const decision = await deps.admission.admit({ companyId: deps.companyId, action: "queue.start", projectName: input.project, idempotencyKey: `setup:${input.requestId}` });
+    if (!decision.allowed) throw admissionRefusal(decision);
+  }
+}
+
 /**
  * Starts the project's own check at its latest revision. A repeat of the request answers the first check. A check already running for this revision is not started again (`WORKSPACE_BUSY`).
  * The project's `setupCheck` mark is written in the start's transaction and holds only while the mark is the one the start read.
@@ -179,13 +190,7 @@ export async function startProjectSetupCheck(deps: TaskFlowDeps, input: { projec
     const state = await setupStateOfCheck(deps, seen, latest.definition);
     if (state.status === "checking") throw agentXError("WORKSPACE_BUSY", "A setup check of this project is already running.");
   }
-  if (isPublicCompany(deps.companyId)) {
-    if (input.system === true) throw agentXError("FORBIDDEN", PUBLIC_BACKGROUND);
-    await checkPublicProject(deps.store, deps.companyId, latest.definition);
-    await checkStartRoom(deps.store, deps.companyId, "setup", iso(deps));
-    const decision = await deps.admission.admit({ companyId: deps.companyId, action: "queue.start", projectName: input.project, idempotencyKey: `setup:${input.requestId}` });
-    if (!decision.allowed) throw admissionRefusal(decision);
-  }
+  await admitPublicSetup(deps, input, latest.definition);
   const started = buildSetupCheck(deps, { project: input.project, revision: latest.definition.revision, startedBy: input.startedBy, requestId: input.requestId, candidate: false });
   const result = await deps.store.transact([
     ...started.items,

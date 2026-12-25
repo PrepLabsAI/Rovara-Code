@@ -210,7 +210,7 @@ const reapIdle = createReaperHandler({
 // queue slot before EC2 confirms termination. Keep billing until that proof.
 export async function handler(): Promise<ReaperReport> {
   const publicPass = sweepPublicMachines({ documentClient, tableName }, {
-    now: Date.now(), session: (id) => sessions.get(id),
+    now: Date.now(), confirmedAt: Date.now, session: (id) => sessions.get(id),
     warn: () => emitCapacityMetric("PublicMachineWarning", 1, "Count"),
     async stop(session) {
       if (session.state === "READY" && !await sessions.claimPublicCutoff(session)) return;
@@ -229,9 +229,7 @@ export async function handler(): Promise<ReaperReport> {
       }
       return instances.length === 0;
     },
-    async abandoned(lease) {
-      await sessions.markFailed(lease.workspaceId, lease.generation, "Public worker provisioning did not start.");
-    },
+    abandoned: (lease) => sessions.abandonPublicStart(lease),
   }).catch(() => emitCapacityMetric("PublicMachineMeterError", 1, "Count"));
   const [report] = await Promise.all([reapIdle(), publicPass]);
   return report;

@@ -458,9 +458,13 @@ describe("GitHub public workspace creation", () => {
     const renewal = await w.refresh(signed.refresh!);
     const bindings = new GithubInstallationBindings(w.db, "State", w.now);
     let suspendedAt: string | null = null;
+    let lookupDelay = 0;
     w.routes.developer.githubConnect = { bindings, log: () => undefined, github: {
       appSlug: async () => "test-app", oauthClient: async () => ({ clientId: "Iv1.client", clientSecret: SECRET }),
-      installation: async (id) => ({ id, suspendedAt, repositorySelection: "selected", account: { id: 987, login: "octo-organization", type: "Organization" } }),
+      installation: async (id) => {
+        w.tick(lookupDelay);
+        return { id, suspendedAt, repositorySelection: "selected", account: { id: 987, login: "octo-organization", type: "Organization" } };
+      },
       userControlledInstallations: async (code) => ({ user: { id: code === "different" ? 2002 : 1001, login: "same-login" },
         installations: [{ installationId: 123, accountType: "Organization", accountLogin: "octo-organization", suspended: code === "suspended" }] }),
     } };
@@ -474,6 +478,28 @@ describe("GitHub public workspace creation", () => {
     expect((await call("claim", { state: await state(), code: "different" })).status).toBe(403);
     expect((await call("claim", { state: await state(), code: "suspended", installationId: 123 })).status).toBe(403);
     expect((await bindings.ownersOf([123]))[0]).toBeUndefined();
+    // The authorization was valid at the start of the App lookup, then expired before the binding could commit.
+    w.db.set({ ...session, endsAt: Math.floor(w.now() / 1000) + 1 });
+    lookupDelay = 2000;
+    expect((await call("claim", { state: await state(), code: "same", installationId: 123 })).status).toBe(403);
+    expect((await bindings.ownersOf([123]))[0]).toBeUndefined();
+    lookupDelay = 0;
+    w.db.set(session);
+    // Even after GitHub confirmed control, a concurrent identity removal must invalidate the binding transaction.
+    const developer = w.db.get(`DEVELOPER#${gid(1001)}`, "META")!;
+    const send = w.db.send.bind(w.db);
+    let changed = false;
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      if (!changed && command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Put?.Item?.entityType === "GITHUB_INSTALLATION_BINDING")) {
+        changed = true;
+        w.db.set({ ...developer, unlinkedFrom: gid(2002), unlinkedCompany: X, unlinkedAt: new Date(w.now()).toISOString() });
+      }
+      return send(command);
+    });
+    expect((await call("claim", { state: await state(), code: "same", installationId: 123 })).status).not.toBe(200);
+    expect(changed).toBe(true);
+    expect((await bindings.ownersOf([123]))[0]).toBeUndefined();
+    w.db.set(developer);
     const stale = await call("claim", { state: await state(), code: "same" });
     suspendedAt = new Date(w.now()).toISOString();
     expect((await call("choose", { ticket: stale.body.ticket, installationId: 123 })).status).toBe(403);
@@ -524,6 +550,23 @@ describe("GitHub public workspace creation", () => {
     expect((await w.decline(access!)).status).toBe(200);
     expect((await w.access(access)).body.githubSignup).toBe(true);
     expect((await w.call("POST", createPath, access, request)).status).toBe(200);
+  });
+
+  it.each(["mixed", "unknown"])("keeps a %s transaction failure retryable without committing a claim", async (reason) => {
+    const { w, create } = await signup();
+    const send = w.db.send.bind(w.db);
+    let fail = true;
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      if (fail && command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Put?.Item?.entityType === "PUBLIC_SIGNUP_CLAIM")) {
+        fail = false;
+        throw Object.assign(new Error("cancelled"), { name: "TransactionCanceledException",
+          CancellationReasons: reason === "mixed" ? [{ Code: "ConditionalCheckFailed" }, { Code: "TransactionConflict" }] : undefined });
+      }
+      return send(command);
+    });
+    expect((await create()).status).toBe(503);
+    expect(w.db.find((row) => row.entityType === "COMPANY" || row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+    expect((await create()).status).toBe(200);
   });
 
   it("recovers a successful but unacknowledged transaction and never replays to a removed member", async () => {

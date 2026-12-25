@@ -278,12 +278,6 @@ export class SessionWorkerMachines implements WorkerMachines {
     if (invocation.workspaceId !== workspaceId) throw new MachineError("rejected", "the job is for another workspace than this machine's");
     // Project setup runs on its own sessions, under its own stored authority (ec2-delivery.ts): never through a workspace's machine.
     if (invocation.kind === "project-setup-smoke") throw new MachineError("rejected", "project setup is not run through a workspace's machine");
-    if (isPublicCompany(this.companyId) && invocation.kind !== "cancel") {
-      const sessions = this.#deps.sessions;
-      if (sessions.assertPublicLease === undefined) throw new MachineError("rejected", "Public compute is unavailable.");
-      try { await sessions.assertPublicLease({ companyId: this.companyId, workspaceId, generation: session.generation }); }
-      catch { throw new MachineError("rejected", "Public compute is unavailable."); }
-    }
     const body = JSON.stringify(invocation);
     if (Buffer.byteLength(body, "utf8") > SESSION_MAX_INVOCATION_BYTES) throw new MachineError("rejected", "the job is too large for a worker");
 
@@ -302,6 +296,7 @@ export class SessionWorkerMachines implements WorkerMachines {
     const signature = await this.#deps.sign(Buffer.from(payload, "ascii"));
     // The last thing before the bytes leave: a machine that is not the session's gets nothing. The core forgets a machine that is gone and starts another for its retry.
     if (!(await this.#machineIsTheSessions(workspaceId, session))) throw new MachineError("not_found", "the worker's machine is gone");
+    await this.#checkPublicDelivery(invocation, workspaceId, session);
     let response: { status: number; body: string };
     try {
       response = await this.#deps.post(`http://${session.privateIp}:${SESSION_WORKER_PORT}/invocations`, {
@@ -315,6 +310,15 @@ export class SessionWorkerMachines implements WorkerMachines {
     const answer = readAnswer(response.body);
     const answered = (ANSWERED_INVOCATION_KINDS as readonly string[]).includes(invocation.kind);
     return { duplicate: answer.duplicate === true, ...(answered ? { answer } : {}) };
+  }
+
+  async #checkPublicDelivery(invocation: WorkerInvocation, workspaceId: string, session: WorkspaceSession): Promise<void> {
+    if (isPublicCompany(this.companyId) && invocation.kind !== "cancel") {
+      const sessions = this.#deps.sessions;
+      if (sessions.assertPublicLease === undefined) throw new MachineError("rejected", "Public compute is unavailable.");
+      try { await sessions.assertPublicLease({ companyId: this.companyId, workspaceId, generation: session.generation }); }
+      catch { throw new MachineError("rejected", "Public compute is unavailable."); }
+    }
   }
 
   // ---- internals ----

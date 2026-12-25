@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publicFunding, publicCompany, PUBLIC_ALLOWANCE } from "../../packages/model-gateway/src/public-funding.js";
+import { fundingAllows, publicFunding, publicCompany, PUBLIC_ALLOWANCE } from "../../packages/model-gateway/src/public-funding.js";
 import type { Item } from "../../packages/model-gateway/src/dynamo.js";
 
 const cid = "org_plg1aaaaaaaaaaaaaaaa";
@@ -21,6 +21,20 @@ function fixture() {
 }
 
 describe("funding before dispatch and at model admission", () => {
+  it("rejects unbilled, exempt and fallback calls before reservation", async () => {
+    const { funding, rows } = fixture();
+    const line = { source: "rovara_ai", charge: "customer", model: "test" } as const;
+    const check = (source: string, bill?: typeof line | Omit<typeof line, "charge"> & { charge: "exempt" }) =>
+      fundingAllows(funding, cid, source, bill, new AbortController().signal, p => p);
+    expect(await check("rovara", line)).toBe(true);
+    expect(await check("rovara")).toBe(false);
+    expect(await check("rovara", { ...line, charge: "exempt" })).toBe(false);
+    expect(await check("anthropic_key")).toBe(false);
+    rows.set("AGENT_AI", { companyId: cid, source: "anthropic_key", version: 1, updatedBy: "a".repeat(64), updatedAt: at });
+    expect(await check("anthropic_key")).toBe(true);
+    expect(await check("anthropic_key", line)).toBe(false);
+    expect(await check("rovara", line)).toBe(false);
+  });
   it("classifies both new paths and leaves existing companies alone", () => {
     expect(publicCompany(cid)).toBe(true);
     expect(publicCompany(cid.replace("plg1", "inv1"))).toBe(true);
@@ -44,7 +58,7 @@ describe("funding before dispatch and at model admission", () => {
   it("includes existing holds and refuses malformed or exhausted meters", async () => {
     const { rows, ready } = fixture();
     const key = 'ROW#["allowance","rovara_ai"]';
-    for (const item of [meter, { ...meter, committed: 0 }, { ...meter, spentMicros: PUBLIC_ALLOWANCE, reservedMicros: 0 }, {}]) {
+    for (const item of [meter, { ...meter, committed: 0 }, { ...meter, committed: 2, reservedMicros: 1 }, { ...meter, spentMicros: PUBLIC_ALLOWANCE, reservedMicros: 0 }, {}]) {
       rows.set(key, item);
       expect(await ready()).toBe(false);
     }
@@ -58,8 +72,15 @@ describe("funding before dispatch and at model admission", () => {
     expect(await ready()).toBe(false);
     rows.set("AGENT_AI", { companyId: cid, source: "rovara" });
     expect(await ready()).toBe(false);
-    rows.set("AGENT_AI", { companyId: cid, source: "anthropic_key", fallback: ["rovara"] });
+    rows.set("AGENT_AI", { companyId: cid, source: "anthropic_key" });
+    expect(await ready()).toBe(false);
+    const choice = { companyId: cid, source: "anthropic_key", fallback: ["rovara"], version: 1, updatedBy: "a".repeat(64), updatedAt: at };
+    rows.set("AGENT_AI", choice);
     expect(await funding.source(cid)).toBe("anthropic_key");
+    rows.set("PUBLIC_ACCESS", { ...decision, state: "used", at: "invalid" });
+    expect(await ready()).toBe(false);
+    rows.set("PUBLIC_ACCESS", decision);
+    expect(await ready()).toBe(false);
     rows.set("AGENT_AI", { companyId: "foreign", source: "rovara" });
     await expect(ready()).rejects.toThrow();
   });

@@ -49,6 +49,15 @@ const SelfServeRecord = z.object({ entityType: z.literal("COMPANY_SELF_SERVE_SET
 export type SelfCreateResult = { ok: true; companyId: string; companyName: string } | { ok: false; error: "refused" | "already_member" | "conflict" | "rate_limited" | "unavailable" };
 const unavailable = () => new Error("company invites unavailable");
 const conditional = (error: unknown) => error instanceof Error && (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException");
+// A conflict or service failure is retryable, even if another item in the same transaction failed a condition.
+function conditionLost(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "ConditionalCheckFailedException") return true;
+  const reasons = (error as { CancellationReasons?: { Code?: string }[] }).CancellationReasons;
+  return error.name === "TransactionCanceledException" && Array.isArray(reasons)
+    && reasons.some((item) => item.Code === "ConditionalCheckFailed")
+    && reasons.every((item) => item.Code === "None" || item.Code === "ConditionalCheckFailed");
+}
 const strip = (item: unknown, key: { pk: string; sk: string }): unknown => {
   if (item === null || typeof item !== "object") return item;
   const { pk, sk, ...rest } = item as Record<string, unknown>;
@@ -179,7 +188,8 @@ export class CompanyInviteStore {
   }
 
   /** A retry may recover an existing result even during a pause. A claim alone never confers current ownership. */
-  private async recover(input: GithubCreation, raw: unknown, sessionCompany: string | undefined): Promise<SelfCreateResult> {
+  private async recover(input: GithubCreation | GithubCheck, raw: unknown, sessionCompany: string | undefined): Promise<SelfCreateResult> {
+    if (input.kind === "company-github-check") return { ok: false, error: "refused" };
     const claim = SignupClaim.safeParse(strip(raw, signupClaimKey(input.personId)));
     if (!claim.success || claim.data.personId !== input.personId || claim.data.requestId !== input.requestId) return { ok: false, error: "already_member" };
     const { companyId } = claim.data;
@@ -201,47 +211,62 @@ export class CompanyInviteStore {
       if (proof === undefined) return denied;
       const claimKey = signupClaimKey(personId);
       const previous = await this.get(claimKey);
-      if (previous !== undefined) return input.kind === "company-github-check" ? denied : this.recover(input, previous, proof.session.companyId);
+      if (previous !== undefined) return await this.recover(input, previous, proof.session.companyId);
       if (proof.session.companyId !== undefined || proof.person.companyless !== true || !this.input.publicSignup) return denied;
       if (input.kind === "company-github-create" && !await this.countTry(personId)) return { ok: false, error: "rate_limited" };
-      const join = new CompanyJoinStore(this.input);
-      const linkKey = sessionRowKey(sessionBindingOf(sessionId));
-      const [open, raw, member, requests, noOffer, link] = await Promise.all([this.selfServeOpen(), this.get(PUBLIC_SIGNUP_KEY), this.get(membershipKey(personId)),
-        join.ownRequests(personId), checks.noLinkOffer(personId, sessionId), this.get(linkKey)]);
-      if (member !== undefined) return input.kind === "company-github-check" ? denied : this.recover(input, await this.get(claimKey), proof.session.companyId);
-      const policy = PublicSetting.safeParse(strip(raw, PUBLIC_SIGNUP_KEY));
-      if (!open || !policy.success || !policy.data.open || !noOffer || requests.some((row) => effectiveJoinStatus(row, this.seconds()) === "pending")
-        || (link !== undefined && !DeclinedLink.extend({ developerId: z.literal(personId) }).safeParse(link).success)) return denied;
-      if (input.kind === "company-github-check") {
-        const rate = await this.get(selfCreateRateKey(personId, Math.floor(this.seconds() / 3600)));
-        const current = z.object({ entityType: z.literal("COMPANY_SELF_CREATE_RATE"), count: z.number().int().nonnegative().lt(SELF_CREATE_TRIES_PER_HOUR) });
-        return { ok: true, eligible: rate === undefined || current.safeParse(rate).success };
-      }
-      const companyId = generateCompanyId("plg1");
-      const at = this.iso();
-      const TableName = this.input.tableName;
-      const claim = SignupClaim.parse({ entityType: "PUBLIC_SIGNUP_CLAIM", companyId, personId, requestId: input.requestId, nameHash: nameHash(input.name),
-        policy: 1, mode: "github", initialFunding: "pending", createdAt: at });
-      try {
-        await this.commit([
-          ...proof.fences(this.seconds()),
-          { ConditionCheck: { TableName, Key: linkKey, ConditionExpression: "attribute_not_exists(pk) OR (entityType = :type AND developerId = :person AND attribute_exists(declinedAt) AND attribute_not_exists(activeLinkId) AND attribute_not_exists(finishedAt))",
-            ExpressionAttributeValues: { ":type": "IDENTITY_LINK_SESSION", ":person": personId } } },
-          { ConditionCheck: { TableName, Key: PUBLIC_SIGNUP_KEY, ConditionExpression: "entityType = :type AND #open = :yes AND #policy = :one AND updatedAt = :at",
-            ExpressionAttributeNames: { "#open": "open", "#policy": "policy" }, ExpressionAttributeValues: { ":type": "PUBLIC_SIGNUP_SETTING", ":yes": true, ":one": 1, ":at": policy.data.updatedAt } } },
-          { Put: { TableName, Item: { ...claimKey, ...claim }, ConditionExpression: "attribute_not_exists(pk)" } },
-          ...this.ownership(personId, companyId, input.name, at),
-          this.audit("company-github-create", { createdBy: personId, companyId, personId, mode: "github", policy: 1 }),
-        ]);
-      } catch (error) {
-        const winner = await this.get(claimKey);
-        if (winner !== undefined) return await this.recover(input, winner, proof.session.companyId);
-        const reasons = (error as { CancellationReasons?: { Code?: string }[] } | null)?.CancellationReasons;
-        if (!conditional(error) || !reasons?.some((reason) => reason.Code === "ConditionalCheckFailed")) throw error;
-        return await this.get(membershipKey(personId)) === undefined ? denied : { ok: false, error: "already_member" };
-      }
-      return { ok: true, companyId, companyName: input.name };
+      const policy = await this.signupPolicy(personId, sessionId, checks);
+      if (policy === "seated") return await this.recover(input, await this.get(claimKey), proof.session.companyId);
+      if (policy === undefined) return denied;
+      if (input.kind === "company-github-check") return { ok: true, eligible: await this.hasAttempts(personId) };
+      return await this.createGithubCompany(input, proof, policy);
     } catch { return { ok: false, error: "unavailable" }; }
+  }
+
+  private async hasAttempts(personId: string): Promise<boolean> {
+    const rate = await this.get(selfCreateRateKey(personId, Math.floor(this.seconds() / 3600)));
+    const current = z.object({ entityType: z.literal("COMPANY_SELF_CREATE_RATE"), count: z.number().int().nonnegative().lt(SELF_CREATE_TRIES_PER_HOUR) });
+    return rate === undefined || current.safeParse(rate).success;
+  }
+
+  private async signupPolicy(personId: string, sessionId: string, checks: SignupChecks) {
+    const join = new CompanyJoinStore(this.input);
+    const linkKey = sessionRowKey(sessionBindingOf(sessionId));
+    const [open, raw, member, requests, noOffer, link] = await Promise.all([this.selfServeOpen(), this.get(PUBLIC_SIGNUP_KEY), this.get(membershipKey(personId)),
+      join.ownRequests(personId), checks.noLinkOffer(personId, sessionId), this.get(linkKey)]);
+    if (member !== undefined) return "seated";
+    const policy = PublicSetting.safeParse(strip(raw, PUBLIC_SIGNUP_KEY));
+    if (!open || !policy.success || !policy.data.open || !noOffer || requests.some((row) => effectiveJoinStatus(row, this.seconds()) === "pending")
+      || (link !== undefined && !DeclinedLink.extend({ developerId: z.literal(personId) }).safeParse(link).success)) return undefined;
+    return policy.data;
+  }
+
+  private async createGithubCompany(input: GithubCreation, proof: NonNullable<Awaited<ReturnType<typeof signupSession>>>, policy: z.infer<typeof PublicSetting>): Promise<SelfCreateResult> {
+    const { personId, sessionId } = input;
+    const claimKey = signupClaimKey(personId);
+    const linkKey = sessionRowKey(sessionBindingOf(sessionId));
+    const companyId = generateCompanyId("plg1");
+    const at = this.iso();
+    const TableName = this.input.tableName;
+    const claim = SignupClaim.parse({ entityType: "PUBLIC_SIGNUP_CLAIM", companyId, personId, requestId: input.requestId, nameHash: nameHash(input.name),
+      policy: 1, mode: "github", initialFunding: "pending", createdAt: at });
+    try {
+      await this.commit([
+        ...proof.fences(this.seconds()),
+        { ConditionCheck: { TableName, Key: linkKey, ConditionExpression: "attribute_not_exists(pk) OR (entityType = :type AND developerId = :person AND attribute_exists(declinedAt) AND attribute_not_exists(activeLinkId) AND attribute_not_exists(finishedAt))",
+          ExpressionAttributeValues: { ":type": "IDENTITY_LINK_SESSION", ":person": personId } } },
+        { ConditionCheck: { TableName, Key: PUBLIC_SIGNUP_KEY, ConditionExpression: "entityType = :type AND #open = :yes AND #policy = :one AND updatedAt = :at",
+          ExpressionAttributeNames: { "#open": "open", "#policy": "policy" }, ExpressionAttributeValues: { ":type": "PUBLIC_SIGNUP_SETTING", ":yes": true, ":one": 1, ":at": policy.updatedAt } } },
+        { Put: { TableName, Item: { ...claimKey, ...claim }, ConditionExpression: "attribute_not_exists(pk)" } },
+        ...this.ownership(personId, companyId, input.name, at),
+        this.audit("company-github-create", { createdBy: personId, companyId, personId, mode: "github", policy: 1 }),
+      ]);
+    } catch (error) {
+      const winner = await this.get(claimKey);
+      if (winner !== undefined) return await this.recover(input, winner, proof.session.companyId);
+      if (!conditionLost(error)) throw error;
+      return await this.get(membershipKey(personId)) === undefined ? { ok: false, error: "refused" } : { ok: false, error: "already_member" };
+    }
+    return { ok: true, companyId, companyName: input.name };
   }
 
   /** Counted before any code is read, so guessing is throttled. A conditional increment: the sixth try in an hour fails. */
@@ -254,6 +279,13 @@ export class CompanyInviteStore {
         ExpressionAttributeValues: { ":zero": 0, ":one": 1, ":entity": "COMPANY_SELF_CREATE_RATE", ":ttl": (hour + 2) * 3600, ":limit": SELF_CREATE_TRIES_PER_HOUR } }));
       return true;
     } catch (error) { if (conditional(error)) return false; throw error; }
+  }
+
+  // The public switch persists through a pause. Once enabled, operator codes remain in the capped cohort.
+  private async invitationCompany() {
+    const cohort = this.input.publicSignup === true || await this.get(PUBLIC_SIGNUP_KEY) !== undefined;
+    const companyId = OrgIdSchema.parse(cohort ? generateCompanyId("inv1") : (this.input.newCompanyId?.() ?? generateCompanyId()));
+    return { cohort, companyId };
   }
 
   /**
@@ -271,9 +303,7 @@ export class CompanyInviteStore {
       if (member !== undefined) return { ok: false, error: "already_member" };
       const code = CompanyInviteRecord.safeParse(strip(raw, companyInviteKey(codeHash)));
       if (!open || !code.success || code.data.status !== "live" || code.data.expiresAt <= this.seconds()) return { ok: false, error: "refused" };
-      // Keep new operator-code companies on the capped path even when public creation is subsequently paused.
-      const cohort = this.input.publicSignup === true || await this.get(PUBLIC_SIGNUP_KEY) !== undefined;
-      const companyId = OrgIdSchema.parse(cohort ? generateCompanyId("inv1") : (this.input.newCompanyId?.() ?? generateCompanyId()));
+      const { cohort, companyId } = await this.invitationCompany();
       const at = this.iso();
       const codeId = companyInviteCodeId(codeHash);
       const writes: Write[] = [
@@ -287,8 +317,7 @@ export class CompanyInviteStore {
       try { await this.commit(writes); }
       catch (error) {
         // Only a failed condition is an answer about the code or the person; a conflict or anything else is "try again" (503), never the code refusal.
-        const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> } | null)?.CancellationReasons;
-        if (!conditional(error) || (Array.isArray(reasons) && reasons.some((reason) => reason?.Code !== undefined && reason.Code !== "None" && reason.Code !== "ConditionalCheckFailed"))) throw error;
+        if (!conditionLost(error)) throw error;
         // A lost race: whoever won, this person either has a company now or the code is spent.
         return await this.get(membershipKey(personId)) !== undefined ? { ok: false, error: "already_member" } : { ok: false, error: "refused" };
       }

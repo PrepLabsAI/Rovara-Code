@@ -107,6 +107,27 @@ export class SessionManager {
     return response.Item === undefined ? undefined : sessionFromItem(response.Item);
   }
 
+  private async publicOwner(workspaceId: string, admittedPublicCompany?: string, waitingOutboxId?: string): Promise<string | undefined> {
+    const meta = await readWorkspaceMeta(this.dependencies.documentClient, this.dependencies.tableName, workspaceId);
+    const owner = meta?.item["companyId"];
+    const publicCompany = typeof owner === "string" && isPublicCompany(owner) ? owner : undefined;
+    if (admittedPublicCompany !== publicCompany) throw agentXError("FORBIDDEN", PUBLIC_PAUSED);
+    if (publicCompany === undefined) return undefined;
+    if (waitingOutboxId !== undefined || meta?.item["id"] !== workspaceId || meta.item["orgId"] !== publicCompany ||
+        typeof meta.item["activeOperationId"] !== "string" || (meta.item["publicStart"] !== "task" && meta.item["publicStart"] !== "setup")) {
+      throw agentXError("FORBIDDEN", PUBLIC_PAUSED);
+    }
+    return publicCompany;
+  }
+
+  private async checkResumedMachine(companyId: string | undefined, workspaceId: string, session: WorkspaceSession | undefined): Promise<void> {
+    if (companyId === undefined || session === undefined) return;
+    if (session.workspaceId !== workspaceId) throw agentXError("FORBIDDEN", PUBLIC_PAUSED);
+    if (session.state === "READY" || session.state === "PROVISIONING") {
+      await this.assertPublicLease({ companyId, workspaceId: session.workspaceId, generation: session.generation });
+    }
+  }
+
   async assertPublicLease(machine: PublicMachine): Promise<void> {
     await checkPublicMachine(this.dependencies, machine, Date.parse(this.now()));
   }
@@ -118,15 +139,11 @@ export class SessionManager {
    */
   async ensureSession(input: { workspaceId: string; binding: Ec2RuntimeBinding; waitingOutboxId?: string; admittedPublicCompany?: string }): Promise<EnsureSessionResult> {
     const { workspaceId, binding, waitingOutboxId } = input;
-    const owner = (await readWorkspaceMeta(this.dependencies.documentClient, this.dependencies.tableName, workspaceId))?.item["companyId"];
-    const publicCompany = typeof owner === "string" && isPublicCompany(owner) ? owner : undefined;
-    if (input.admittedPublicCompany !== publicCompany || (publicCompany !== undefined && waitingOutboxId !== undefined)) throw agentXError("FORBIDDEN", PUBLIC_PAUSED);
+    const publicCompany = await this.publicOwner(workspaceId, input.admittedPublicCompany, waitingOutboxId);
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const session = await this.get(workspaceId);
       const state = session?.state ?? "NONE";
-      if (publicCompany !== undefined && session !== undefined && (state === "READY" || state === "PROVISIONING")) {
-        await this.assertPublicLease({ companyId: publicCompany, workspaceId, generation: session.generation });
-      }
+      await this.checkResumedMachine(publicCompany, workspaceId, session);
       refuseClosedSession(session);
       switch (state) {
         case "READY": {
@@ -696,6 +713,19 @@ export class SessionManager {
       UpdateExpression: "DELETE waitingOutboxIds :id",
       ExpressionAttributeValues: { ":id": new Set([outboxId]) },
     };
+  }
+
+  /** The dispatcher can still record its execution after a reaper read.
+   * Only a generation that still has no launch may be abandoned. */
+  async abandonPublicStart(machine: PublicMachine): Promise<void> {
+    const change = this.update(machine.workspaceId, {
+      set: { state: "FAILED", failedAt: this.now() },
+      when: { state: "PROVISIONING", generation: machine.generation },
+    });
+    await this.conditional({
+      ...change,
+      ConditionExpression: `${change.ConditionExpression} AND attribute_not_exists(executionArn) AND attribute_not_exists(instanceId)`,
+    });
   }
 
   /** A public lease outranks activity. Keep the volume for a later retry. */

@@ -53,6 +53,30 @@ export interface CompanyTaskCapDeps {
 
 const unknown = (reason: CompanyTaskCapUnknownReason): CompanyTaskCapAnswer => ({ state: "unknown", reason });
 
+// Public machine starts can name the workspace, including a setup with no task.
+// The marker and workspace are committed with the daily counter by the broker.
+async function fundingSubject(store: Pick<DocumentStore, "get">, asked: NonNullable<ReturnType<typeof companyTaskCapEventOf>>) {
+  if (!isPublicCompany(asked.companyId) || !asked.taskId.startsWith("workspace:")) {
+    return readTask({ store: store as DocumentStore }, asked.taskId);
+  }
+  const id = asked.taskId.slice("workspace:".length);
+  if (!id) return undefined;
+  const workspace = await store.get(workspaceKey(asked.companyId, id));
+  if (workspace?.["id"] !== id || workspace["orgId"] !== asked.companyId) return undefined;
+  if (workspace["publicStart"] !== "task" && workspace["publicStart"] !== "setup") return undefined;
+  if (typeof workspace["activeOperationId"] !== "string" || !workspace["activeOperationId"]) return undefined;
+  return { taskId: asked.taskId, companyId: workspace["companyId"], project: workspace["projectName"] };
+}
+
+async function fundingAnswer(deps: CompanyTaskCapDeps, companyId: string, project: string): Promise<CompanyTaskCapAnswer> {
+  const read = deps.figures();
+  if (read === undefined) return unknown("no_reader");
+  let figures: CompanyTaskFigures;
+  try { figures = await read(companyId, project); } catch (error) { return unknown(isUnusableAnswer(error) ? "unreadable" : "read_failed"); }
+  if (isPublicCompany(companyId) !== (figures.publicFunding === true)) return unknown("unreadable");
+  return { state: "known", ...(figures.publicFunding ? { publicFunding: true } : {}), capMicros: figures.capMicros ?? null, defaultMicros: figures.defaultMicros ?? null };
+}
+
 /**
  * The helper's side. The task must exist in the company's own store, belong to the company the event names, and (when the event names a project) run in that project; anything else is refused as unknown without reading
  * the gateway. The figures are then the gateway's for the TASK's own project. Never throws: a read that fails is unknown.
@@ -62,22 +86,11 @@ export async function answerCompanyTaskCap(event: unknown, deps: CompanyTaskCapD
   if (asked === undefined) return unknown("bad_event");
   try {
     const store = await deps.store(asked.companyId);
-    // Only public machine starts can ask for a task-less setup check. The
-    // marker and workspace are committed with the daily counter by the broker.
-    const workspaceId = isPublicCompany(asked.companyId) && asked.taskId.startsWith("workspace:") ? asked.taskId.slice("workspace:".length) : undefined;
-    const workspace = workspaceId === undefined ? undefined : await store.get(workspaceKey(asked.companyId, workspaceId));
-    const task = workspaceId === undefined ? await readTask({ store: store as DocumentStore }, asked.taskId)
-      : workspace?.["id"] === workspaceId && workspace["orgId"] === asked.companyId && (workspace["publicStart"] === "task" || workspace["publicStart"] === "setup") &&
-        typeof workspace["activeOperationId"] === "string" ? { taskId: asked.taskId, companyId: workspace["companyId"], project: workspace["projectName"] } : undefined;
+    const task = await fundingSubject(store, asked);
     if (task === undefined || task.taskId !== asked.taskId) return unknown("task_not_found");
     if (task.companyId !== asked.companyId) return unknown("company_mismatch");
     if (typeof task.project !== "string" || task.project === "" || (asked.project !== undefined && asked.project !== task.project)) return unknown("project_mismatch");
-    const read = deps.figures();
-    if (read === undefined) return unknown("no_reader");
-    let figures: CompanyTaskFigures;
-    try { figures = await read(asked.companyId, task.project); } catch (error) { return unknown(isUnusableAnswer(error) ? "unreadable" : "read_failed"); }
-    if (isPublicCompany(asked.companyId) !== (figures.publicFunding === true)) return unknown("unreadable");
-    return { state: "known", ...(figures.publicFunding ? { publicFunding: true } : {}), capMicros: figures.capMicros ?? null, defaultMicros: figures.defaultMicros ?? null };
+    return await fundingAnswer(deps, asked.companyId, task.project);
   } catch {
     return unknown("read_failed");
   }

@@ -71,8 +71,9 @@ export function reservePublicMachine(row: PublicPool, machine: Machine, now: num
 }
 
 export function publicDeadline(row: PublicPool, machine: Machine, now: number): number {
+  publicRoom(row, machine.companyId, now);
   const hold = row.leases.find((entry) => entry.companyId === machine.companyId && entry.workspaceId === machine.workspaceId && entry.generation === machine.generation);
-  if (!row.enabled || hold === undefined || now < hold.from || now >= hold.until - STOP_MARGIN) throw stop();
+  if (hold === undefined || now >= hold.until - STOP_MARGIN) throw stop();
   return hold.until - STOP_MARGIN;
 }
 

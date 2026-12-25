@@ -1,3 +1,4 @@
+import { registerProject } from "../../packages/broker/src/core-host/app/projects.js";
 import { startTask } from "../../packages/broker/src/core/task-flow/start.js";
 import { startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { randomUUID } from "node:crypto";
@@ -43,6 +44,43 @@ describe("public compute", () => {
     expect((await store.transact(publicProjectItems(companyId, winner))).applied).toBe(true);
     expect((await store.transact(publicProjectItems(companyId, { ...winner, repositories: [{ ...winner.repositories[0]!, url: "https://github.com/team/another" }] }))).applied).toBe(false);
     expect(() => publicProjectItems(companyId, { ...project, repositories: [...project.repositories, ...project.repositories] })).toThrow(/one project/);
+  });
+
+  it("accepts a first registration and its replay but reports a permanent limit on repository changes", async () => {
+    const store = new MemoryDocumentStore();
+    expect(await registerProject(store, companyId, project)).toMatchObject({ revision: 1, duplicate: false });
+    expect(await registerProject(store, companyId, project)).toMatchObject({ revision: 1, duplicate: true });
+    const other = { ...project, repositories: [{ ...project.repositories[0]!, url: "https://github.com/team/other.git" }] };
+    await expect(registerProject(store, companyId, other)).rejects.toMatchObject({ code: "WORKSPACE_LIMIT" });
+    await expect(registerProject(store, companyId, { ...project, name: "second" })).rejects.toMatchObject({ code: "WORKSPACE_LIMIT" });
+    expect(await registerProject(store, companyId, { ...project, orchestratorInstructions: "Revised" })).toMatchObject({ revision: 2 });
+  });
+
+  it("refuses the unmetered adapter before accepting or counting a task or setup", async () => {
+    const h = createHarness({ companyId });
+    await h.store.put({ item: initial() });
+    await h.registerProject(project);
+    await h.store.transact(publicProjectItems(companyId, project));
+    const request = { requestId: randomUUID(), project: project.name };
+    await expect(h.flow.start(h.owner, { ...request, instructions: "Exercise the checks" })).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    await expect(startProjectSetupCheck(h.deps, { ...request, startedBy: "developer" })).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(await h.store.get(publicStartKey(companyId, "task", at))).toBeUndefined();
+    expect(await h.store.get(publicStartKey(companyId, "setup", at))).toBeUndefined();
+  });
+
+  it("returns the same task to simultaneous queue retries taking the last daily start", async () => {
+    const h = createHarness({ companyId, limits: { member: 1, organization: 12 } });
+    h.deps.admission = funding(h.store, async () => undefined);
+    await h.store.put({ item: initial() });
+    await h.registerProject(project);
+    await h.store.transact(publicProjectItems(companyId, project));
+    const request = { requestId: randomUUID(), project: project.name, instructions: "Exercise the checks" };
+    await h.flow.start(h.owner, { ...request, requestId: randomUUID() });
+    await h.store.put({ item: { ...publicStartKey(companyId, "task", at), count: 4 } });
+    const both = await Promise.all([h.flow.start(h.owner, request), h.flow.start(h.owner, request)]);
+    expect(new Set(both.map((answer) => answer.task.taskId)).size).toBe(1);
+    expect(both.filter((answer) => answer.duplicate)).toHaveLength(1);
+    expect((await h.store.get(publicStartKey(companyId, "task", at)))?.count).toBe(5);
   });
 
   it("charges queue acceptance once including replays and closes the last setup place under contention", async () => {
@@ -228,7 +266,7 @@ describe("public machine holds", () => {
     await expect(sessions.ensureSession({ workspaceId, binding: BINDING })).rejects.toThrow();
     await expect(sessions.ensureSession(input)).rejects.toThrow();
     expect(start).not.toHaveBeenCalled();
-    client.set({ ...slotMarkerKey(companyId, workspaceId), companyId, entityType: "MACHINE_SLOT", state: "running" });
+    client.set({ ...slotMarkerKey(companyId, workspaceId), companyId, workspaceId, vcpu: 2, entityType: "MACHINE_SLOT", state: "running" });
     await sessions.ensureSession(input);
     await sessions.ensureSession(input);
     expect(start).toHaveBeenCalledTimes(1);

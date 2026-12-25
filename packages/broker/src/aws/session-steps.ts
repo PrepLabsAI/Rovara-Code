@@ -138,6 +138,11 @@ export async function pingWorker(url: string, timeoutMs = PING_TIMEOUT_MS): Prom
   };
 }
 
+async function bootScriptFor(deps: SessionStepsDependencies, workspaceId: string, generation: number, session: WorkspaceSession | undefined): Promise<string> {
+  const script = deps.bootScript();
+  return deps.guardBoot === undefined ? script : deps.guardBoot(workspaceId, generation, script, session);
+}
+
 export function createSessionStepsHandler(dependencies: SessionStepsDependencies) {
   return async (event: unknown): Promise<unknown> => {
     const step = SessionStepSchema.parse(event);
@@ -165,7 +170,7 @@ export function createSessionStepsHandler(dependencies: SessionStepsDependencies
           ...(dependencies.savedEnvBuilderImage ? { savedEnvBuilderImage: dependencies.savedEnvBuilderImage } : {}),
           ...(dependencies.sandboxEgressGateway === true ? { sandboxEgress: "gateway" as const } : {}),
           logGroupName: dependencies.logGroupName,
-        }, dependencies.guardBoot === undefined ? dependencies.bootScript() : await dependencies.guardBoot(step.workspaceId, step.generation, dependencies.bootScript(), session));
+        }, await bootScriptFor(dependencies, step.workspaceId, step.generation, session));
         // Already base64 gzip, the form RunInstances takes (#229).
         return { userData };
       }

@@ -1517,6 +1517,27 @@ async function handleRegistrationCommitConflict(
   return undefined;
 }
 
+async function checkRegistrationLimit(dependencies: AwsBrokerDependencies, companyId: string, definition: ProjectDefinition): Promise<void> {
+  if (isPublicCompany(companyId)) {
+    const claim = publicProjectClaim(companyId, definition);
+    const prior = await getItem<Record<string, unknown>>(dependencies, { pk: claim.pk, sk: claim.sk });
+    if (prior !== undefined && (prior.project !== claim.project || prior.repository !== claim.repository || prior.entityType !== claim.entityType)) throw agentXError("WORKSPACE_LIMIT", PUBLIC_PROJECT_LIMIT);
+  }
+}
+
+// The preflight gives the user a clear refusal. This condition decides
+// concurrent registrations in the same transaction as the catalog write.
+function publicRegistrationWrites(tableName: string, companyId: string, definition: ProjectDefinition): TransactItems {
+  if (!isPublicCompany(companyId)) return [];
+  const claim = publicProjectClaim(companyId, definition);
+  return [{ Put: {
+    TableName: tableName, Item: claim,
+    ConditionExpression: "attribute_not_exists(pk) OR (entityType = :type AND #project = :project AND #repository = :repository)",
+    ExpressionAttributeNames: { "#project": "project", "#repository": "repository" },
+    ExpressionAttributeValues: { ":type": claim.entityType, ":project": claim.project, ":repository": claim.repository },
+  } }];
+}
+
 async function commitProjectRegistration(
   dependencies: AwsBrokerDependencies,
   identity: AuthenticatedIdentity,
@@ -1555,7 +1576,6 @@ async function commitProjectRegistration(
     } catch {
       throw agentXError("PROJECT_REVISION_MISMATCH", "core project copy refused");
     }
-    const claim = isPublicCompany(context.companyId) ? publicProjectClaim(context.companyId, context.definition) : undefined;
     try {
       await dependencies.documentClient.send(new TransactWriteCommand({ TransactItems: [
         { Put: { TableName: dependencies.tableName, Item: context.record, ConditionExpression: "attribute_not_exists(pk)" } },
@@ -1564,12 +1584,7 @@ async function commitProjectRegistration(
         ...(updateCatalog ? [registrationCatalogUpdateItem(dependencies, context.ownCompany, context.definition.name, latestRevision, context.now, corePlan.incarnationRevision, snapshot)] : []),
         ...(context.setupAdmissionRows?.transactionItems ?? []),
         ...corePlan.writes, ...context.nameClaimWrites,
-        ...(claim === undefined ? [] : [{ Put: {
-          TableName: dependencies.tableName, Item: claim,
-          ConditionExpression: "attribute_not_exists(pk) OR (entityType = :type AND #project = :project AND repository = :repository)",
-          ExpressionAttributeNames: { "#project": "project" },
-          ExpressionAttributeValues: { ":type": claim.entityType, ":project": claim.project, ":repository": claim.repository },
-        } }]),
+        ...publicRegistrationWrites(dependencies.tableName, context.companyId, context.definition),
       ] }));
       const ownershipTakenOver = authority === "takeover";
       if (ownershipTakenOver) {
@@ -1628,11 +1643,7 @@ async function registerProject(
   // The revision, catalog pointer and checks live in the company's own partition (company-layout.ts). #1650: no company is refused (requireNamedCompany).
   const ownCompany = requireNamedCompany(checked?.githubCompany === undefined ? await githubCallerCompany(dependencies, identity.developer?.developerId ?? "", companyBudget) : checked.githubCompany.companyId);
   const companyId: string = ownCompany;
-  if (isPublicCompany(companyId)) {
-    const claim = publicProjectClaim(companyId, definition);
-    const prior = await getItem<Record<string, unknown>>(dependencies, { pk: claim.pk, sk: claim.sk });
-    if (prior !== undefined && (prior.project !== claim.project || prior.repository !== claim.repository || prior.entityType !== claim.entityType)) throw agentXError("WORKSPACE_LIMIT", PUBLIC_PROJECT_LIMIT);
-  }
+  await checkRegistrationLimit(dependencies, companyId, definition);
   // The admin setup-approval run (its execution, dispatch and terminal checks) reads only revisions found by name alone: a company's setup goes through the project setup flow instead.
   if (definition.e2e !== undefined || setupApproval !== undefined) throw agentXError("FORBIDDEN", NAMED_COMPANY_SETUP_APPROVAL_REFUSED);
   /** A stored revision is this registration's company's by its own partition (a row there may leave its company out). */

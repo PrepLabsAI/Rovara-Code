@@ -375,6 +375,19 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
   };
 
   const runStopWired = options.runStopWired === true;
+  async function publicPoolRefusal(company: string, action: AdmissionRequest["action"]): Promise<AdmissionDecision | undefined> {
+    try {
+      const pool = readPublicPool(await store.get(PUBLIC_POOL));
+      const room = publicRoom(pool, company, options.now().getTime());
+      if ((action === "task.start" || action === "queue.start" || action === "machine.start") && room <= STOP_MARGIN && !pool.leases.some((hold) => hold.companyId === company)) {
+        return refuse("machine_time_exceeded", "The daily public machine limit has been reached. Try again after midnight UTC.");
+      }
+    } catch {
+      return refuse("install_paused", PUBLIC_PAUSED);
+    }
+    return undefined;
+  }
+
   // Ask BEFORE replaying a live hold, including on a warm machine. A public cap
   // reader succeeds only on a fresh signed funding decision, even for BYOK.
   async function publicRefusal(request: AdmissionRequest): Promise<AdmissionDecision | undefined> {
@@ -383,15 +396,14 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
     if (request.action === "automation.run" || request.action === "autofix.base-merged") return refuse("forbidden", PUBLIC_BACKGROUND);
     const paused = refuse("install_paused", PUBLIC_PAUSED);
     if (!runStopWired || options.publicRuns !== true || options.projectTaskCap?.hardCap === undefined) return paused;
-    try {
-      const pool = readPublicPool(await store.get(PUBLIC_POOL));
-      const room = publicRoom(pool, company, options.now().getTime());
-      if ((request.action === "task.start" || request.action === "queue.start" || request.action === "machine.start") && room <= STOP_MARGIN && !pool.leases.some((hold) => hold.companyId === company)) {
-        return refuse("machine_time_exceeded", "The daily public machine limit has been reached. Try again after midnight UTC.");
-      }
-    } catch {
-      return paused;
-    }
+    const poolRefusal = await publicPoolRefusal(company, request.action);
+    if (poolRefusal !== undefined) return poolRefusal;
+    return publicFundingRefusal(request, options.projectTaskCap.hardCap);
+  }
+
+  async function publicFundingRefusal(request: AdmissionRequest, hardCap: NonNullable<ProjectTaskCap["hardCap"]>): Promise<AdmissionDecision | undefined> {
+    const company = request.companyId;
+    const paused = refuse("install_paused", PUBLIC_PAUSED);
     try {
       const taskId = request.subject?.type === "task" ? request.subject.id : undefined;
       let project = request.projectName;
@@ -402,13 +414,14 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
       }
       if (project === undefined || !/^[a-z][a-z0-9-]{0,62}$/u.test(project)) return paused;
       const proof = request.action === "machine.start" && request.subject?.type === "workspace" ? `workspace:${request.subject.id}` : taskId;
-      const cap = await options.projectTaskCap.hardCap(company, project, proof);
+      const cap = await hardCap(company, project, proof);
       if (cap !== undefined && (!Number.isSafeInteger(cap) || cap <= 0)) return paused;
       return undefined;
     } catch {
       return refuse("trial_locked", "Rovara could not confirm funding. Check the workspace AI balance or validate your own key.");
     }
   }
+
   return {
     // A held day cap with usage booking (see the file comment), and a run stopped at its cap: only when the per-run stop is wired.
     enforcesCost: runStopWired,
