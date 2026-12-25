@@ -9,7 +9,7 @@
 //               counts a review only for that set).
 // WHO IS ASKED  Only the requirements whose verdict waits on the review (`pageMeasureClaimsAwaitingReview`): every other rule already decided theirs (a failure on the change, a pass on the old code, a canary that missed), so
 //               no call is paid for a review that could not change the row.
-// WHAT IT COSTS No new spend path: `callWithDeadline` with the caller's meter (the task's own `code_review` meter), as the test review. A refusal, a limit, a timeout or an answer that does not read is "not asked", never an
+// WHAT IT COSTS No new spend path: `callWithDeadline` with the caller's meter (the task's own `code_review` meter), as the test review. A refusal, a limit or a timeout is "not asked" (asked again by a later pass); an answer that arrived and does not read is "gave up", final (OP-CUT 1225 F4). Neither is ever an
 //               agreement; no model configured is "not set up". Both read "Couldn't check" on the row, never Proven.
 import {
   PAGE_STYLE_PROPERTIES, pageMeasureProofOf, pageMeasureReviewInputOf, redactText, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureReviewInput, type PageMeasureReviewVerdict, type PageMeasureRun, type PageMeasureSide,
@@ -19,7 +19,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { pageReviewerIdOfModel } from "../proof/kept-page-measure-reviews.js";
-import { callWithDeadline, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { TierReviewAnswerCut, callWithDeadline, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { cutAskOf } from "./test-review-cut-start.js";
 
 /** Most requirements, and most characters of review input, one call is shown; a longer list goes over more calls, and a requirement is never cut. */
 export const PAGE_REVIEW_PER_CALL_MAX = 8;
@@ -120,7 +121,8 @@ export function pageCheckReviewPrompt(inputs: readonly PageMeasureReviewInput[],
 }
 
 /** `rule` is optional (an older reply has none) and never decides a reply: one that is not a whole number from 1 to 7 is read as no rule, the agreement is still taken. */
-const ReplySchema = z.object({ answers: z.array(z.object({ id: z.string(), agrees: z.boolean(), rule: z.unknown().optional(), reason: z.string().max(2_000) }).strict()).max(PAGE_REVIEW_PER_CALL_MAX) }).strict();
+const EntrySchema = z.object({ id: z.string(), agrees: z.boolean(), rule: z.unknown().optional(), reason: z.string().max(2_000) }).strict();
+const ReplySchema = z.object({ answers: z.array(EntrySchema).max(PAGE_REVIEW_PER_CALL_MAX) }).strict();
 
 /** What a reply says of one requirement: whether the reviewer agrees and, on a disagreement, the rule it named (1 to 7; none when it named none). */
 export interface PageReviewRead { agrees: boolean; rule?: number }
@@ -150,19 +152,32 @@ export interface PageCheckReviewInput {
   timeoutMs?: number | undefined;
 }
 
-const notAsked = (inputs: readonly PageMeasureReviewInput[]): PageMeasureReviewVerdict[] => inputs.map((reviewInput) => ({ status: "not_asked", claimId: reviewInput.claimId }));
-
+/**
+ * What a reply is for the requirements of its call (OP-CUT 1225, F4): a reply that arrived with text and does not read is final for every requirement it was meant for (`gave_up`: "Couldn't check", never a second draw at a "no" it
+ * may have shown), and so is an id it answered twice. A CUT answer (`TierReviewAnswerCut`) is asked again only for a requirement `cutAskOf` allows: a complete entry that says it agrees, or none begun yet. Outages, the meter's
+ * refusals and an empty reply are "not asked", as they were: asked again by a later pass, within the attempts.
+ */
 async function reviewChunk(input: PageCheckReviewInput & { call: TierReviewCall }, chunk: readonly PageMeasureReviewInput[]): Promise<PageMeasureReviewVerdict[]> {
+  const ids = chunk.map((reviewInput) => reviewInput.claimId);
+  const each = (status: "not_asked" | "gave_up"): PageMeasureReviewVerdict[] => ids.map((claimId) => ({ status, claimId }));
   let text: string;
   try {
-    text = await callWithDeadline(input.call, { model: input.model.model, prompt: pageCheckReviewPrompt(chunk), purpose: "code_review" }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
-  } catch {
-    return notAsked(chunk);
+    text = await callWithDeadline(input.call, { model: input.model.model, prompt: pageCheckReviewPrompt(chunk), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
+  } catch (error) {
+    if (!(error instanceof TierReviewAnswerCut)) return each("not_asked");
+    const ask = cutAskOf(error.text, ids, (_id, entry) => { const read = EntrySchema.safeParse(entry); return read.success && read.data.agrees; });
+    return ids.map((claimId) => ({ status: ask[claimId] === "ask_again" ? "not_asked" : "gave_up", claimId }));
   }
-  const answers = pageReviewReadsOf(jsonIn(text), chunk.map((reviewInput) => reviewInput.claimId));
+  if (text.trim() === "") return each("not_asked");
+  const reply = jsonIn(text);
+  if (!ReplySchema.safeParse(reply).success) return each("gave_up");
+  const answers = pageReviewReadsOf(reply, ids);
   const reviewerId = pageReviewerIdOf(input.model);
+  const times = new Map<string, number>();
+  for (const answer of (reply as { answers: Array<{ id: string }> }).answers) times.set(answer.id, (times.get(answer.id) ?? 0) + 1);
   return chunk.map((reviewInput): PageMeasureReviewVerdict => {
     const read = answers.get(reviewInput.claimId);
+    if ((times.get(reviewInput.claimId) ?? 0) > 1) return { status: "gave_up", claimId: reviewInput.claimId };
     if (read === undefined) return { status: "not_asked", claimId: reviewInput.claimId };
     const { agrees } = read;
     // The verdict names exactly the checks the requirement links (the rule counts a review only for that set), never the checks of another requirement in the same call.
@@ -172,7 +187,7 @@ async function reviewChunk(input: PageCheckReviewInput & { call: TierReviewCall 
 
 /**
  * Puts the measure checks of each requirement awaiting review to the independent reviewer and returns one verdict per requirement it was given. Never throws, and fails closed: no call or a refused model is `not_set_up`; a limit,
- * an outage, a timeout or a reply that does not read is `not_asked` for the requirements of that call. The calls run side by side.
+ * an outage, a limit or a timeout is `not_asked` for the requirements of that call (asked again), and a reply that arrived and does not read is `gave_up` (final). The calls run side by side.
  */
 export async function reviewPageChecks(input: PageCheckReviewInput): Promise<PageMeasureReviewVerdict[]> {
   if (input.inputs.length === 0) return [];

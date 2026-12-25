@@ -4,10 +4,10 @@
 // WHICH   Only the requirements whose verdict waits on the review alone (`pageMeasureReviewInputsOf`): the measured run is kept for this code and these checks, the change passed, a positive failed on the old code, the canary
 //         was caught. Every other requirement is decided without a review, so no call is paid for it. A plan with no measure check, or a code with no measure run, asks nothing.
 // WHO     The checking stage's model (`checkingModelOf`) through the install's `tierReviewCall`, metered as a test review (`meterOf`: the task's `code_review` meter, then the per-head and per-task reviewer call caps). A fresh
-//         call, as rule T6 asks of the test review (the build's own model may answer it); the build's or plan's own call never counts (`pageMeasureNotReviewersOf`, read by the proof). No reviewer, no meter or no model: "not set up". An outage, a cap, a timeout or a
-//         reply that does not read: "not asked". Both read "Couldn't check", never Proven.
+//         call, as rule T6 asks of the test review (the build's own model may answer it); the build's or plan's own call never counts (`pageMeasureNotReviewersOf`, read by the proof). No reviewer, no meter or no model: "not set up". An outage, a cap or a timeout: "not asked" (asked again,
+//         within the attempts); a reply that arrived and does not read: "gave up", final (OP-CUT 1225 F4). Both read "Couldn't check", never Proven.
 // ONCE    Under a claim keyed by the code (`claimReview`, the test reviews' own), the row read again after the claim is taken. A row whose every verdict is final (reviewed, not set up, or given up) is never asked again; one with
-//         a "not asked" is asked again on a later pass, at most `TEST_REVIEW_ATTEMPTS_MAX` times. A row asked for other measure checks or another policy is no row. Never throws.
+//         a "not asked" is asked again on a later pass, at most `TEST_REVIEW_ATTEMPTS_MAX` times (an outage, a cap, a timeout, or a cut answer `cutAskOf` allows). A row asked for other measure checks or another policy is no row. Never throws.
 // ENDS    BV9W (review BVW F1): an owed review always ends, so "being reviewed" (the merge gate's pending flag) always drops. It is noted as owed before any ask (`owedSince`), asked by the reviews pass (`owed-reviews.ts`, also
 //         after the test reviews settle or end) within the pass's time and Batch TR's estimate gate, and once its attempts are used or its own time is past (`giveUp`) every requirement still owed is kept as `gave_up`
 //         ("Couldn't check: the browser check could not be reviewed"), final, with no call.

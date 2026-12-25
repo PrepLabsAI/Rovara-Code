@@ -29,6 +29,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
+import { cutAskOf } from "./test-review-cut-start.js";
 import { callWithDeadline, tierReviewTask, visionModelOf, TierReviewAnswerCut, TierReviewCallLimit, TierReviewCapError, TierReviewNoRetry, TierReviewTimeout, TierReviewUnsupported, type CheckingModel, type TierMeterAnswer, type TierReviewCall, type TierReviewImage } from "./tier-review-calls.js";
 import { claimReview, releaseClaim, reviewCallEstimateMs, reviewCallFits, testReviewClaimKey, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS } from "./test-review-run.js";
 
@@ -176,17 +177,31 @@ export async function reviewRowPictures(input: {
       return "task_call_limit";
     });
   } catch (error) {
-    // A cut answer is a read only when what was written is already whole for the same strict reader; a partial one says nothing, whatever it had said so far.
-    if (error instanceof TierReviewAnswerCut) return outcomeOfAnswer(error.text, prepared.shown, "answer_cut");
+    if (error instanceof TierReviewAnswerCut) return cutOutcomeOf(error.text, prepared.shown);
     return { ran: false, failure: budgetUsed ? "budget" : failureOf(error, input.cutByPassEnd === true) };
   }
   return outcomeOfAnswer(text, prepared.shown);
 }
 
-/** The strict reading of an answer as the row's outcome; one that does not read is kept as `unread` (absent: what the reader says). */
-function outcomeOfAnswer(text: string, shown: readonly VisionShownPicture[], unread?: VisionFailure): VisionRowOutcome {
+/**
+ * A cut answer (OP-CUT 1225, F4). A read only when what was written is already whole for the same strict reader. Otherwise it is asked once more (`answer_cut`, `VISION_ANSWER_CUT_ATTEMPTS_MAX`) only when `cutAskOf` allows every
+ * picture of it: the text starts as the format and no complete entry says `looks_wrong` (a second draw must not erase a "no" that was written), none is cut in the middle, and the rest are not begun. Otherwise it is final,
+ * `malformed`, as an answer that does not read is. A partial answer is never a verdict either way.
+ */
+function cutOutcomeOf(text: string, shown: readonly VisionShownPicture[]): VisionRowOutcome {
+  const whole = outcomeOfAnswer(text, shown);
+  if (whole.ran) return whole;
+  const ask = cutAskOf(text, shown.map((picture) => picture.id), (id, entry) => {
+    const read = parseVisionAnswer(JSON.stringify({ pictures: [entry] }), shown.filter((picture) => picture.id === id));
+    return read.ok && read.reads.every((one) => one.verdict !== "looks_wrong");
+  }, "pictures");
+  return { ran: false, failure: Object.values(ask).every((one) => one === "ask_again") ? "answer_cut" : "malformed" };
+}
+
+/** The strict reading of an answer as the row's outcome; one that does not read is kept as what the reader says. */
+function outcomeOfAnswer(text: string, shown: readonly VisionShownPicture[]): VisionRowOutcome {
   const read = parseVisionAnswer(text, shown);
-  return read.ok ? { ran: true, reads: read.reads } : { ran: false, failure: unread ?? read.failure };
+  return read.ok ? { ran: true, reads: read.reads } : { ran: false, failure: read.failure };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

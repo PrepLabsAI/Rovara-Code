@@ -130,8 +130,9 @@ describe("couldn't check on a vision failure", () => {
     expect(await visionReviewsState(w.deps, w.workspace, DIGEST)).toBe("settled");
   });
 
-  // The 12-24 calibration: an answer that already said "wrong" and stopped at the length limit.
-  const CUT = '{"pictures":[{"id":"p1","verdict":"looks_wrong","reason":"wrong_colour","region":null},{"id":"p2","verdict":"looks_wrong","reason":"wrong_colour"';
+  // OP-CUT 1225 F4: a cut answer is asked once more only when what it shows is a good start: the first picture's entry whole and no "wrong" in it, the second not begun. (The 12-24 calibration's cut, an answer that already said "wrong"
+  // and stopped at the length limit, is final: see `review-reask-f4-1225.test.ts`.)
+  const CUT = '{"pictures":[{"id":"p1","verdict":"looks_right","reason":"matches_requirement","region":null},';
   const keptRead = async (w: Awaited<ReturnType<typeof world>>) => ((await w.store.get(visionReviewsKey(w.workspace, DIGEST)))?.["reads"] as Record<string, unknown>)["c1"];
 
   it("a cut answer is couldn't check, never a verdict either way: the row is held, asked once more (metered again), then settles as measured", async () => {
@@ -158,14 +159,14 @@ describe("couldn't check on a vision failure", () => {
     expect(w.calls).toHaveLength(2);
   });
 
-  it("what was written before the limit counts only when it is whole for the strict reader; a whole list followed by more text does not", async () => {
+  it("what was written before the limit counts only when it is whole for the strict reader; nothing visible is asked again, a list followed by more text or one that shows a wrong picture is final", async () => {
     const whole = await world({ call: async () => { throw new TierReviewAnswerCut(DISAGREES); } });
     await runVisionReviews(whole.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
     expect(await keptRead(whole)).toMatchObject({ ran: true });
-    for (const text of ["", `${AGREES}\n\nWait, correcting p2: {"pictures":[`, AGREES.slice(0, -1)]) {
+    for (const [text, failure] of [["", "answer_cut"], [`${AGREES}\n\nWait, correcting p2: {"pictures":[`, "malformed"], [AGREES.slice(0, -1), "malformed"]] as const) {
       const w = await world({ call: async () => { throw new TierReviewAnswerCut(text); } });
       await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
-      expect(await keptRead(w)).toEqual({ ran: false, failure: "answer_cut" });
+      expect(await keptRead(w)).toEqual({ ran: false, failure });
     }
   });
 

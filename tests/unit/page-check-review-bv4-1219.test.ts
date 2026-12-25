@@ -119,13 +119,15 @@ describe("asking the reviewer", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("an outage, a timeout, the spending limit or a reply that does not read is not asked, never an agreement", async () => {
+  it("an outage, a timeout or the spending limit is not asked (asked again), and a reply that arrived and does not read is gave_up (final): never an agreement", async () => {
     expect(await ask(async () => { throw new Error("down"); })).toEqual([{ status: "not_asked", claimId: "1" }]);
     expect(await ask(async ({ signal }) => new Promise<string>((_resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("aborted"))); }), { timeoutMs: 20 })).toEqual([{ status: "not_asked", claimId: "1" }]);
     const call = vi.fn<TierReviewCall>(async () => replyAgrees(["1"]));
     expect(await ask(call, { meter: async () => false })).toEqual([{ status: "not_asked", claimId: "1" }]);
     expect(call).not.toHaveBeenCalled();
-    expect(await ask(async () => "I agree with all of them")).toEqual([{ status: "not_asked", claimId: "1" }]);
+    // OP-CUT 1225 F4: a reply that arrived with text and does not read is final, not a second draw; an empty one is asked again.
+    expect(await ask(async () => "I agree with all of them")).toEqual([{ status: "gave_up", claimId: "1" }]);
+    expect(await ask(async () => "")).toEqual([{ status: "not_asked", claimId: "1" }]);
   });
 
   it("nothing waiting is no call", async () => {
