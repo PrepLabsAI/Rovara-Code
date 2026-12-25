@@ -1,5 +1,5 @@
-// OP-CUT 1225, review of 0eaee9861. `it.fails` marks what is still OPEN on that sha (take the `.fails` off once fixed): the page check reads only the FIRST fenced block of a reply, and `isBareJson` takes several blocks for one, so a
-// no written in a later block reads as "left out" and is asked again. The rest pin what the review found right and no other test held. No paid call: every reviewer is a script.
+// OP-CUT 1225, review of 0eaee9861. The page check reads only the FIRST fenced block of a reply, so a no written anywhere else must not read as "left out" and be asked again
+// (`isBareJson`: one block and nothing outside it). The rest pin what the review found right and no other test held. No paid call: every reviewer is a script.
 import { describe, expect, it } from "vitest";
 import { reviewPageChecks } from "../../packages/broker/src/core/build-step/page-check-review.js";
 import { cutAsk } from "../support/cut-ask-1225.js";
@@ -12,9 +12,10 @@ const inputs = ["1", "2"].map((claimId) => ({ claimId, requirement: "The badge s
 const statuses = async (text: string) => (await reviewPageChecks({ call: async () => text, model: { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false }, inputs, meter: async () => true })).map((verdict) => verdict.status);
 
 describe("the page check: a reply in more than one fenced block", () => {
-  it.fails.each([
+  it.each([
     ["the no for 1 in a second block", `${block(entry("2", true))}\n${block(entry("1", false))}`],
     ["words between the blocks, the no in the second", `${block(entry("2", true))}\n\nRequirement 1 is wrong.\n\n${block(entry("1", false))}`],
+    ["the no for 1 in plain JSON before the block", `${J({ answers: [entry("1", false)] })}\n${block(entry("2", true))}`],
   ])("%s: 1 is not asked again", async (_label, text) => {
     expect((await statuses(text))[0]).not.toBe("not_asked");
   });

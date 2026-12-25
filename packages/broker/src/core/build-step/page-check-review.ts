@@ -152,10 +152,11 @@ export interface PageCheckReviewInput {
   timeoutMs?: number | undefined;
 }
 
-/** Whether the text is the format and nothing else: the JSON, or one fenced block of it, with no word outside. */
+/** Whether the text is the format and nothing else: the JSON, or ONE fenced block of it, with no word and no second block outside (`jsonIn` reads only the first block, so a "no" in another one would read as left out). */
 const isBareJson = (text: string): boolean => {
   const bare = text.trim();
-  return /^```(?:json)?[ \t]*\n[\s\S]*\n?```$/u.test(bare) || bare.startsWith("{");
+  if (bare.startsWith("```")) return bare.split("```").length === 3 && /^```(?:json)?[ \t]*\n[\s\S]*\n?```$/u.test(bare);
+  try { JSON.parse(bare); return true; } catch { return false; }
 };
 
 /**
