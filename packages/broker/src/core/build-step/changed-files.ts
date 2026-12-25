@@ -29,7 +29,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -316,7 +316,9 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
 
 /** Runs the reviews of Rovara's own tests with what the pass gives them (the store it is built on, its end), and tells the pass when one waits for a later pass. */
 async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, pass: VerifyPassOptions): Promise<TestReviewRunOutcome> {
-  const tests = await runTestReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
+  // OP-FIVE: a re-ask after a cut test-review answer waits while the kind review or an owed review (a measure review, the picture check) is still owed (`TestReviewRunInput.othersOwed`).
+  const othersOwed = anyReviewOwed(input.proof) || await kindReviewsOwed(deps, task, input);
+  const tests = await runTestReviews(deps, task, { ...input, ...(othersOwed ? { othersOwed: true as const } : {}), paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // P3 (owner D3, D4): the kind review of the detail and file-text rows no test carries, kept in the same row (so the sweep's "settled" counts it); asked after the test reviews, which clear a row kept under older rules first.
   const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // BV (wiring item 5) and BV9P: the owed reviews beside the test reviews (`owed-reviews.ts`): the independent review of the plan's measure checks and the picture check, each with its own claim and kept row, the pass's time and

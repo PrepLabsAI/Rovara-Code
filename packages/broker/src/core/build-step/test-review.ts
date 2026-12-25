@@ -15,10 +15,18 @@ import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { startupCoverageOf } from "./startup-coverage.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
-import { TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
 /** The failure of a review call that was sent and not answered (a timeout, or a failure after the request went out): it may have been paid for, so the review is not asked again for the same code. */
 export const SENT_UNANSWERED = "sent_unanswered";
+
+/**
+ * OP-FIVE: the failure of a review whose answer stopped at its length limit (`TierReviewAnswerCut`): the call was paid for and booked, and half an answer is never read. NOT final at once: the requirement is asked once more, in a call
+ * of at most `REQUIREMENTS_PER_CALL_SMALL` (`TestReviewInput.afterCut`), and an earlier outage does not use up that one re-ask (`test-review-run.ts` `reviewIsSettled`). Cut again, it is `ANSWER_CUT_AGAIN`.
+ */
+export const ANSWER_CUT = "answer_cut";
+/** OP-FIVE: a requirement whose answer was cut a second time: final for this code, "couldn't check" in the page's own fixed words. */
+export const ANSWER_CUT_AGAIN = "answer_cut_again";
 
 /**
  * The failure of a review call the pass cut off because its own time was running out (`TestReviewInput.cutByPassEnd`: its `timeoutMs` is the pass's remaining time less a commit margin): the call was cancelled, so the function never ends it half-way and
@@ -81,6 +89,10 @@ export interface TestReviewInput {
   /** Batch P (P2, C3a): the whole text of the files `results.keptTests` are in, read at the head (`test-review-run.ts` `keptTestFilesOf`), bounded. */
   keptTestFiles?: readonly ReviewContextFile[] | undefined;
   results: TestReviewResults;
+  /** OP-FIVE: the ids whose earlier answer was cut: they are asked in calls of at most `REQUIREMENTS_PER_CALL_SMALL`; every first ask is `REQUIREMENTS_PER_CALL_MAX` a call, as before. */
+  afterCut?: ReadonlySet<string> | undefined;
+  /** OP-FIVE: the meter of the calls asked after a cut answer (spare calls only: `test-review-run.ts` `CUT_REASK_HEAD_CALLS_MAX`). Absent: `meter`. */
+  meterAfterCut?: ((prompt: string) => Promise<TierMeterAnswer>) | undefined;
   timeoutMs?: number | undefined;
   /** `timeoutMs` is the pass's remaining time less a commit margin (`test-review-run.ts`), not the reviewer's own: a call it cuts is `CUT_SHORT` (asked again), never `SENT_UNANSWERED` (final). */
   cutByPassEnd?: true | undefined;
@@ -101,6 +113,8 @@ export type TestReviewAnswers = Record<string, TestReviewOutcome>;
  */
 export const REQUIREMENTS_PER_CALL_MAX_CHARS = 4_000;
 export const REQUIREMENTS_PER_CALL_MAX = 10;
+/** OP-FIVE: the most a requirement whose answer was cut is asked with again (the first ask is always `REQUIREMENTS_PER_CALL_MAX`: a smaller first ask spends the per-head call count faster when the provider fails). The kind review never uses it. */
+export const REQUIREMENTS_PER_CALL_SMALL = 5;
 
 /** The requirements split into the calls that show them, in order, each requirement whole and in exactly one call. */
 export function requirementChunksOf<T extends { text: string }>(requirements: readonly T[], maxChars = REQUIREMENTS_PER_CALL_MAX_CHARS, maxCount = REQUIREMENTS_PER_CALL_MAX): T[][] {
@@ -114,6 +128,12 @@ export function requirementChunksOf<T extends { text: string }>(requirements: re
   }
   if (current.length > 0) chunks.push(current);
   return chunks;
+}
+
+/** The calls a review is made in: every requirement in calls of `REQUIREMENTS_PER_CALL_MAX`, except those asked after a cut answer, in calls of at most `REQUIREMENTS_PER_CALL_SMALL`. With none cut, exactly `requirementChunksOf`'s. */
+function callChunksOf(input: Pick<TestReviewInput, "afterCut">, requirements: readonly ReviewedRequirement[]): ReviewedRequirement[][] {
+  const cutBefore = (requirement: ReviewedRequirement): boolean => input.afterCut?.has(requirement.id) === true;
+  return [...requirementChunksOf(requirements.filter((requirement) => !cutBefore(requirement))), ...requirementChunksOf(requirements.filter(cutBefore), REQUIREMENTS_PER_CALL_MAX_CHARS, REQUIREMENTS_PER_CALL_SMALL)];
 }
 
 /**
@@ -518,7 +538,7 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
   if (input.model.refused !== undefined) return { ...empties, ...allOf(requirements, { ran: false, failure: "refused" }) };
   if (input.testDiff.trim() === "") return { ...empties, ...allOf(requirements, { ran: false, failure: "empty" }) };
   if (input.testDiff.length > REVIEW_PATCH_MAX_CHARS) return { ...empties, ...allOf(requirements, { ran: false, failure: "too_large" }) };
-  const answered = await Promise.all(requirementChunksOf(requirements).map((chunk) => reviewChunk(input, chunk)));
+  const answered = await Promise.all(callChunksOf(input, requirements).map((chunk) => reviewChunk(input.afterCut?.has(chunk[0]!.id) === true && input.meterAfterCut !== undefined ? { ...input, meter: input.meterAfterCut } : input, chunk)));
   return Object.assign(empties, ...answered) as TestReviewAnswers;
 }
 
@@ -529,18 +549,21 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
 export function reviewCallPromptBytes(input: Omit<TestReviewInput, "call" | "meter">): number | undefined {
   const requirements = input.requirements.filter((requirement) => requirement.text.trim() !== "");
   if (requirements.length === 0 || input.model.refused !== undefined || input.testDiff.trim() === "" || input.testDiff.length > REVIEW_PATCH_MAX_CHARS) return undefined;
-  return Math.max(...requirementChunksOf(requirements).map((chunk) => Buffer.byteLength(testReviewPrompt({ ...input, requirements: chunk }))));
+  return Math.max(...callChunksOf(input, requirements).map((chunk) => Buffer.byteLength(testReviewPrompt({ ...input, requirements: chunk }))));
 }
+
+/** Why a review call gave no answer: by the error's type, never by its words. A cut answer is its own failure (asked once more); a timeout the pass's end shortened is asked again; any other failure after the send is kept (it may be paid for). */
+const callFailureOf = (error: unknown, cutByPass: boolean): string =>
+  error instanceof TierReviewAnswerCut ? ANSWER_CUT : cutByPass ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error);
 
 /** One call of a review: the requirements it shows, answered by id. */
 async function reviewChunk(input: TestReviewInput, requirements: readonly ReviewedRequirement[]): Promise<TestReviewAnswers> {
   let text: string;
   try {
-    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review" }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
+    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again; but one the pass cut short for its own end (`cutByPassEnd`) is asked again by the next pass. Anything that failed before a request went out is an outage, asked again.
-    const cutByPass = error instanceof TierReviewTimeout && input.cutByPassEnd === true;
-    return allOf(requirements, { ran: false, failure: cutByPass ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) });
+    return allOf(requirements, { ran: false, failure: callFailureOf(error, error instanceof TierReviewTimeout && input.cutByPassEnd === true) });
   }
   // A quoted condition line, and the startup coverage, are read from the test DIFF only (as before fix 4): never a line of the whole test file outside the hunks, which may be another, older test's setup (review of #2184: a
   // `delenv` in an existing test would read as the setup of a new test that never unsets anything), and never a line of a file the test only reads.

@@ -267,15 +267,19 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     }
   };
 
-  /** A picture check's answer that stopped at its limit is thrown as one, with one log line: the limit and the counts (how much of it was thinking, where the provider says), never the answer. Any other review's is returned as it is. */
-  const refuseCutAnswer = (purpose: TierReviewPurpose, taskId: string, body: { stop_reason?: unknown; usage?: Record<string, unknown> } | undefined, text: string): void => {
-    if (purpose !== "vision_review" || body?.stop_reason !== "max_tokens") return;
+  /**
+   * A picture check's answer, or a test review's (`cutIsFailure`), that stopped at its limit is thrown as one, with one log line: the limit and the counts (how much of it was thinking, where the provider says), never the answer. Any
+   * other review's is returned as it is.
+   */
+  const refuseCutAnswer = (purpose: TierReviewPurpose, cutIsFailure: true | undefined, taskId: string, body: { stop_reason?: unknown; usage?: Record<string, unknown> } | undefined, text: string): void => {
+    const vision = purpose === "vision_review";
+    if (!(vision || (purpose === "code_review" && cutIsFailure === true)) || body?.stop_reason !== "max_tokens") return;
     const thinking = (body.usage?.["output_tokens_details"] as { thinking_tokens?: unknown } | null | undefined)?.thinking_tokens;
-    note({ event: "vision_review.answer_cut", taskId, maxTokens: VISION_MAX_OUTPUT_TOKENS, outputTokens: numberOf(body.usage?.["output_tokens"]), ...(typeof thinking === "number" ? { thinkingTokens: thinking } : {}) });
+    note({ event: vision ? "vision_review.answer_cut" : "test_review.answer_cut", taskId, maxTokens: maxOutputOf(purpose), outputTokens: numberOf(body.usage?.["output_tokens"]), ...(typeof thinking === "number" ? { thinkingTokens: thinking } : {}) });
     throw new TierReviewAnswerCut(text);
   };
 
-  const callOnce: TierReviewCall = async ({ model, prompt, purpose, signal, images }) => {
+  const callOnce: TierReviewCall = async ({ model, prompt, purpose, signal, images, cutIsFailure }) => {
     refuseMisplacedPictures(purpose, images);
     const taskId = tierReviewTask.getStore()?.taskId;
     if (taskId === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
@@ -350,7 +354,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     await bookUsage(body?.usage, response.headers.get("x-rovara-cost-usd"));
     const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
     if (isRovaraAiPaused(response.status, body) || blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw new TierReviewNoRetry(TIER_REVIEW_CALL_FAILED);
-    refuseCutAnswer(purpose, taskId, body, textOf(blocks));
+    refuseCutAnswer(purpose, cutIsFailure, taskId, body, textOf(blocks));
     return textOf(blocks);
   };
   /** A review call that failed for a reason other than the task's limit leaves one line (the error's name and the gateway's status when it refused): the reviews' failure words are the same for every outage. */
