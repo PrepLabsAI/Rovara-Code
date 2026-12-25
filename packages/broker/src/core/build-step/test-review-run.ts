@@ -37,6 +37,7 @@ import { REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT
 import { proofWithVisionAt } from "./vision-review.js";
 import { kindReviewRequirementsOf } from "./kind-review.js";
 import { kindReviewKeyFor } from "../proof/row-kind.js";
+import { taskHasEnded } from "../proof/review-owed.js";
 import { verifiedRowOf, type VerifiedRead } from "./verified-files.js";
 
 /** Where the reviews of a candidate are kept. */
@@ -295,15 +296,18 @@ export async function reviewsStillOwed(deps: Pick<TaskFlowDeps, "store" | "compa
   return [...new Set([...tests, ...kinds])];
 }
 
-/** `proof` with the set of owed reviews set (also to none: a proof object kept from an earlier read never keeps an earlier set). */
-/** The owed set on the context: always SET (an earlier context's value never survives the spread), and absent-valued (`undefined`) when nothing is owed, so a context nothing is owed for compares as it always did. */
-const withOwedReviews = (proof: ProofContext, owed: readonly string[]): ProofContext => ({ ...proof, testReviewOwed: owed.length === 0 ? undefined : owed });
+/**
+ * The owed set on the context: always SET (an earlier context's value never survives the spread), and absent-valued (`undefined`) when nothing is owed, so a context nothing is owed for compares as it always did. `ended`
+ * (hole 5): the task has ended, so a review never asked reads "Couldn't check" (`withEndedReviews`); set on every read too, and absent when the task is open.
+ */
+const withOwedReviews = (proof: ProofContext, owed: readonly string[], ended = false): ProofContext => ({ ...proof, testReviewOwed: owed.length === 0 ? undefined : owed, taskEnded: ended ? true : undefined });
 
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
 export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined; artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: AskedTask, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<WorkflowSnapshot>, given: ProofContext | undefined, known?: { verified?: VerifiedRead | undefined }): Promise<ProofContext | undefined> {
   const digest = workflow.candidate?.digest;
   if (given === undefined) return given;
-  if (digest === undefined) return withOwedReviews(given, []);
+  const ended = taskHasEnded(task, workflow);
+  if (digest === undefined) return withOwedReviews(given, [], ended);
   try {
     // FX4 item 4: the evidence pack kept for this code rides on the context, so the run-inclusion rule and the record's per-test comparison read the worker's per-test report on hosted tasks too (one loader, `runPackOfTask`).
     // Review FX4: a load that fails is no pack, and ONLY no pack: it must not drop the kept reviews, measures and picture reads below (the catch at the end returns the context without them, so a page check's Proven row
@@ -322,9 +326,9 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // BV9: the picture check of this code rides on the same context (its kept reads, and the rows whose read is still owed), so every read of the proof sees it; it can only flag, hold or lower a row.
     const seen = await proofWithVisionAt(deps.store, location.workspaceKey, digest, withMeasures);
     // OP-HOLD 1225: the reviews still owed, read from the context every surface reads (the asker reads the same one), on every read.
-    return seen === undefined ? seen : withOwedReviews(seen, await reviewsStillOwed(deps, task, workflow, { proof: seen, row, stamped: (proofRulesOf(measured?.testProof) ?? 0) >= REVIEW_RULES_SINCE, known: known?.verified }).catch(() => []));
+    return seen === undefined ? seen : withOwedReviews(seen, ended ? [] : await reviewsStillOwed(deps, task, workflow, { proof: seen, row, stamped: (proofRulesOf(measured?.testProof) ?? 0) >= REVIEW_RULES_SINCE, known: known?.verified }).catch(() => []), ended);
   } catch {
-    return withOwedReviews(given, []);
+    return withOwedReviews(given, [], ended);
   }
 }
 

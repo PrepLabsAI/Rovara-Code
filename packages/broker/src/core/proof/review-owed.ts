@@ -7,7 +7,7 @@
 //            the answer owed can still take its Proven away (a kind answer turns a detail into behaviour that decides its parent; a second check can fail). It never raises a row, never holds a failed one, never hides a review that ran and
 //            failed on the row itself, and a part finally not proven keeps today's parent rule (only a row that reads Proven is held).
 // THE END    It ends when the key settles (an answer, a final failure, the attempts used) or at the sweep's own end (`TEST_REVIEW_GIVE_UP_MS`): the set is then empty (`reviewsStillOwed`).
-import { TEST_REQUIREMENT_WORDS, type PlanClaim, type PlanDocument } from "@agentx/contracts";
+import { TEST_REQUIREMENT_WORDS, type PlanClaim, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import type { ProofRow, ProofTable } from "./proof-table.js";
 
 /** The row held as "being reviewed": checked, not proven yet, with the rule's own reason for it. `below`: held for a review of a part (not its own). */
@@ -48,4 +48,25 @@ export function withReviewsOwed(table: ProofTable, plan: Pick<PlanDocument, "cla
     return row;
   });
   return changed ? { ...table, rows } : table;
+}
+
+/**
+ * OP-HOLD 1225 (hole 5): whether the task has ended: merged, closed or released (its stage, its record, or every pull request it holds merged or closed). Nothing is asked for an ended task (`reviewsCanBeAsked`), so a test review it
+ * never had asked, or had still owed when it ended, will never land: pure, no read.
+ */
+export function taskHasEnded(task: { closedAt?: string | undefined; releasedAt?: string | undefined }, workflow: Partial<Pick<WorkflowSnapshot, "stage" | "pullRequests">>): boolean {
+  if (workflow.stage === "MERGED" || workflow.stage === "CLOSED" || task.closedAt !== undefined || task.releasedAt !== undefined) return true;
+  const pullRequests = workflow.pullRequests ?? [];
+  return pullRequests.length > 0 && pullRequests.every((entry) => entry.state === "MERGED" || entry.state === "CLOSED");
+}
+
+/**
+ * OP-HOLD 1225 (hole 5): on an ended task a test review that was never asked (or only some of a requirement's checks were) reads as the existing fixed "Couldn't check: Rovara's test could not be reviewed", never "being reviewed":
+ * it is no pending review (the merge gate's flag reads the reason), never Proven (the row's result is untouched) and no hold. A settled row keeps its own words (only the reason `review_not_asked` of the test rule is read).
+ * Returns the same table when no row reads it.
+ */
+export function withEndedReviews(table: ProofTable, ended: boolean): ProofTable {
+  if (!ended || !table.rows.some((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked")) return table;
+  return { ...table, rows: table.rows.map((row) => (row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked"
+    ? { ...row, ruleVerdict: { ...row.ruleVerdict, reason: "review_not_checked" as const, words: TEST_REQUIREMENT_WORDS.review_not_checked } } : row)) };
 }

@@ -90,14 +90,16 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
   const store = new MemoryDocumentStore();
   const taskId = randomUUID();
   const calls = { review: 0, kind: 0 };
+  /** What reached the code host (a pull request read or rewritten) and what was written to the store: an ended task must cause neither. */
+  const host = { calls: 0 };
   let clock = Date.parse(NOW);
   let page = options.page ?? (shape.page ? "pass" : "none");
   const registry = createAdapterRegistry();
   registry.register("code-host", "fake", {
     kind: "fake",
-    getChangeRequest: async () => ({ state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: "https://github.com/acme/fx-web/pull/1" } }),
-    changedFiles: async () => ({ files: PATCHED }),
-    updateChangeRequest: async () => undefined,
+    getChangeRequest: async () => (host.calls += 1, { state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: "https://github.com/acme/fx-web/pull/1" } }),
+    changedFiles: async () => (host.calls += 1, { files: PATCHED }),
+    updateChangeRequest: async () => { host.calls += 1; },
   } as never);
   const definition = { repositories: [{ name: "fx-web", url: "https://github.com/acme/fx-web", host: { kind: "fake" } }] };
   const plan = planOf(shape);
@@ -158,11 +160,25 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
   const pass = () => reviewOwedTestsOfTask(deps, task as never, {});
   /** One minute of the system: the merge job, a minute, the reviews pass. */
   const minute = async () => { await mergeJob(); clock += 60_000; return await pass(); };
+  /** The task ends (merged, its pull request merged, or closed), as it would while a review is owed. */
+  const ended = (how: "merged" | "closed" | "pull-request-closed") => {
+    const edit = workflow as unknown as { stage: string; pullRequests: Array<{ state: string }> };
+    if (how === "closed") (task as { closedAt?: string }).closedAt = new Date(clock).toISOString();
+    else { for (const entry of edit.pullRequests) entry.state = how === "merged" ? "MERGED" : "CLOSED"; if (how === "merged") edit.stage = "MERGED"; }
+  };
+  /** How many writes the store took while `run` ran. */
+  const writesDuring = async (run: () => Promise<unknown>): Promise<number> => {
+    const target = store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    let writes = 0; const saved: Array<[string, (...args: unknown[]) => Promise<unknown>]> = [];
+    for (const name of ["put", "update", "delete", "transact"]) { const original = target[name]!; saved.push([name, original]); target[name] = function (this: unknown, ...args: unknown[]) { writes += 1; return original.apply(store, args); }; }
+    try { await run(); } finally { for (const [name, original] of saved) target[name] = original; }
+    return writes;
+  };
   /** A kept answer put into the row as an earlier pass would have left it. */
   const keep = async (key: string, id: string, outcome: Parameters<typeof keepReview>[3]["answers"][number]["outcome"], attempts = 1) => keepReview(deps, workspace, CODE.digest, { answers: [{ key, outcome, attempts, asked: requirementTextDigest(textsOf(shape)[id]!) }], testSources: testSourcesOf(PATCHED) });
   /** A kept answer taken out of the row, as if it was never asked. */
   const forget = async (key: string) => { await store.update({ key: testReviewsKey(workspace, CODE.digest), ops: [change.remove(["reviews", key]), change.remove(["attempts", key]), change.remove(["askedTexts", key]), change.remove(["owed", key])], condition: when.present() }); };
-  return { deps, task, store, workspace, calls, surfaces, mergeJob, pass, minute, keep, forget, plan, callOf, shape, advance: (ms: number) => { clock += ms; }, now: () => clock, setPage: (value: "none" | "pass" | "fail") => { page = value; } };
+  return { deps, task, store, workspace, calls, surfaces, mergeJob, pass, minute, keep, forget, plan, callOf, host, ended, writesDuring, shape, advance: (ms: number) => { clock += ms; }, now: () => clock, setPage: (value: "none" | "pass" | "fail") => { page = value; } };
 }
 export type World = Awaited<ReturnType<typeof world>>;
 export type Surfaces = Awaited<ReturnType<World["surfaces"]>>;
