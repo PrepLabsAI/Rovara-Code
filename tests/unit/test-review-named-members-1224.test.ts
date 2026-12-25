@@ -10,6 +10,7 @@ import { CHECK_GAPS, TestReviewVerdictSchema, readTestReviewVerdict, testReviewF
 import { testReviewKeyForRequirement } from "../../packages/contracts/src/test-requirement-proof.js";
 import { replyForEach } from "../support/test-review-replies.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
+import { looserRuleWithReview, reviewedKindsOf } from "../../packages/broker/src/core/proof/row-kind.js";
 import { testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { strengthenNeedsOf } from "../../packages/broker/src/core/build-step/test-strengthening.js";
 import { NAMED_MEMBER_RULES, membersAnswerOf, outcomeOfReply, reviewRovaraTest, testReviewPrompt, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
@@ -376,11 +377,11 @@ describe("rows kept before this change", () => {
 });
 
 describe("the size of the prompt and of the reply", () => {
-  // Kills: the rules growing unnoticed. Measured: the fixed part of the prompt was about 11.3 KB before this change and is about 13.2 KB with it (the rules 1.6 KB, the reply shape 0.35 KB); a call is estimated at 0.6 s a KB.
-  it("the member rules are under 1.8 KB and the whole fixed prompt under 13.6 KB", () => {
+  // Kills: the rules growing unnoticed. Measured: the fixed part of the prompt was about 11.3 KB before this change and is about 13.6 KB with it (the rules 2 KB, the reply shape 0.35 KB); a call is estimated at 0.6 s a KB.
+  it("the member rules are under 2.1 KB and the whole fixed prompt under 13.9 KB", () => {
     const prompt = testReviewPrompt(review(FINITE_MAX_PATCH, ANSWERS), "B");
-    expect(Buffer.byteLength(NAMED_MEMBER_RULES.join("\n"))).toBeLessThan(1_800);
-    expect(Buffer.byteLength(prompt.split("--- BEGIN UNTRUSTED DATA")[0]!)).toBeLessThan(13_600);
+    expect(Buffer.byteLength(NAMED_MEMBER_RULES.join("\n"))).toBeLessThan(2_100);
+    expect(Buffer.byteLength(prompt.split("--- BEGIN UNTRUSTED DATA")[0]!)).toBeLessThan(13_900);
   });
   // Kills: the lists making a usual call's reply longer than the 4,096 tokens a review may answer (`hosted-tier-review.ts` MAX_OUTPUT_TOKENS): a cut reply does not read and is kept as "not checked" for the same code.
   // A usual call: ten requirements at about 170 tokens each (three one-line reasons, the kind, empty lists) and three of them with a list of the 8 members the prompt allows, about 50 tokens an entry (name, a line cut at 80 characters, the flag).
@@ -392,5 +393,60 @@ describe("the size of the prompt and of the reply", () => {
     // The reply that is cut is not JSON: every requirement of the call is malformed.
     const cut = '{"answers": [{"id": "1", "checks": {"pass": true, "reason": "ok"}, "members": [{"member": "max", "line": "assert.throws(';
     expect(await reviewRovaraTest(review(FINITE_MAX_PATCH, () => cut))).toEqual({ "1": { ran: false, failure: "malformed" } });
+  });
+});
+
+describe("review of the member check: nothing reads better than before, and one round is told everything", () => {
+  const DEPENDENCY = "The answer does not depend on the database being reachable or configured.";
+  const unclearDiff = diffOf(["@@ -0,0 +1,3 @@", "+monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "+response = client.get(\"/health\")"].join("\n"));
+  const conditions = [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }];
+  // Kills: an answer that was "not checked" (unclear startup, so no kind was kept) now confirming the planner's kind tag because a member is missing: a confirmed detail leaves its parent's decision, so the parent could turn Proven.
+  it("a member finding over an unclear startup keeps no kind, so it confirms no looser rule", () => {
+    const outcome = outcomeOfReply({ ...ANSWERS, kind: "detail", conditions, members: [member("max", null)] }, unclearDiff, DEPENDENCY, true);
+    expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "member_not_exercised" } } });
+    expect(outcome).not.toHaveProperty("verdict.kind");
+    const key = testReviewKeyForRequirement("proposed-1", "1");
+    expect(looserRuleWithReview({ id: "1", kind: "detail" }, "detail", false, reviewedKindsOf({ [key]: outcome }))).toBe(false);
+    // With the startup reading clear the kind is the reviewer's, as before.
+    expect(outcomeOfReply({ ...ANSWERS, kind: "keep", members: [member("max", null)] }, diffOf(MASKED_MAX_PATCH))).toMatchObject({ ran: true, verdict: { kind: "keep" } });
+  });
+
+  // Kills: only the first missing member named: the builder has ONE strengthening round, and a second missing member it was never told of leaves the row Not proven.
+  it("the reason names every member the test does not show, the missing ones and the masked ones", () => {
+    const answer = membersAnswerOf([member("value", LINE.value), member("max", LINE.maskedMax, true), member("min", null), member("step", null)], diffOf(MASKED_MAX_PATCH));
+    expect(answer).toEqual({ pass: false, gap: "member_masked", reason: "max: the only lines for it are decided by another rule too, so the test does not show it; min, step: no line in the test exercises it" });
+  });
+
+  // Kills: a long list of names pushing the words that say what is wrong out of the kept reason (160 characters).
+  it("a long list of members is cut short with a count, and the reason still says what is wrong", () => {
+    const names = Array.from({ length: 8 }, (_, index) => `${"/admin/reports/".repeat(4)}${index}`);
+    const outcome = outcomeOfReply({ ...ANSWERS, members: names.map((name) => member(name, null)) }, diffOf(MASKED_MAX_PATCH));
+    expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/ and 6 more: no line in the test exercises it$/u) } } });
+  });
+
+  // Kills: the prompt asking for every line of every member (8 members with three lines each are 24 entries: over the 16 Rovara reads, so a good answer was malformed and final), and silence on more than 8 members.
+  it("the reviewer is asked for one entry a member, to list the unshown ones first past 8, and never to shorten a quote with dots", () => {
+    const rules = NAMED_MEMBER_RULES.join("\n");
+    expect(rules).not.toMatch(/List every line you find/u);
+    expect(rules).toMatch(/Give each member ONE entry: a line that is not masked when it has one, else a masked one, else null/u);
+    expect(rules).toMatch(/when the requirement names more, judge them all and list first those with no line or only masked lines/u);
+    expect(rules).toMatch(/one unbroken piece .* never with "\.\.\."/u);
+    expect(rules).toMatch(/a row of under 6 characters together with the row next to it/u);
+  });
+
+  // Kills: a failure on the old code read as a sign that the line is not masked (every case fails there when the module does not exist).
+  it("the reviewer is told that failing on old code with no such module says nothing about masking", () => {
+    expect(NAMED_MEMBER_RULES.join("\n")).toMatch(/Judge it on the new code only: when the test failed on the old code because the function, route or module did not exist there, every case failed there, and that says nothing about masking/u);
+  });
+
+  // Kills: a cut piece of a long line, or short rows quoted together, not matched as the rules above promise.
+  it("an unbroken piece of a long line matches; one with dots does not; short rows quoted together match", () => {
+    const long = "expect(await callTheEndpointWithRole({ role: 'editor', path: '/reports/annual', method: 'GET' })).toHaveProperty('status', 403);";
+    const diff = diffOf(`@@ -0,0 +1,1 @@\n+  ${long}`);
+    expect(membersAnswerOf([member("editor", long.slice(0, 80))], diff)).toEqual({ pass: true });
+    expect(membersAnswerOf([member("editor", long.slice(20, 90))], diff)).toEqual({ pass: true });
+    expect(membersAnswerOf([member("editor", `${long.slice(0, 77)}...`)], diff)).toMatchObject({ pass: false, gap: "member_not_exercised" });
+    const rows = diffOf(["@@ -0,0 +1,4 @@", "+@pytest.mark.parametrize(\"ext\", [", "+    \"js\",", "+    \"ts\",", "+])"].join("\n"), "tests/test_ext.py");
+    expect(membersAnswerOf([member("js", "\"js\",\n\"ts\","), member("ts", "\"js\",\n\"ts\",")], rows)).toEqual({ pass: true });
   });
 });
