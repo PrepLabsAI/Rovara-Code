@@ -330,15 +330,17 @@ export async function readKeptVisionReads(deps: Pick<TaskFlowDeps, "store">, wor
 /**
  * `proof` with the picture check of this code: its kept reads (`visionReads`), and the rows with pictures whose read is still owed (`visionOwed`: not settled), which the table holds as "being checked" when they are proven
  * (`vision-lower.ts`). Read for the workspace the caller already holds. A read that fails leaves it as it was. Never throws.
+ * OP-VISIONTEXT 1226: `proof` may be one this function already read (a pass that asked the picture check reads its answer onto the proof it asked from). What is owed is replaced, never only added to: a row settled in between
+ * was still held, so the pull request's text said the check had not finished, and no later pass rewrote it.
  */
 export async function proofWithVisionAt(store: TaskFlowDeps["store"], workspace: DocumentKey, digest: string | undefined, proof: ProofContext | undefined): Promise<ProofContext | undefined> {
   if (proof === undefined || digest === undefined || proof.plan === undefined) return proof;
   const rows = visionRowsOf(proof, digest);
-  if (rows.length === 0) return proof;
+  if (rows.length === 0) return proof.visionOwed === undefined ? proof : { ...proof, visionOwed: undefined };
   try {
     const kept = await readKept(store, workspace, digest, new Map(rows.map((row) => [row.claimId, row.text])));
     const owed = rows.filter((row) => !visionReadSettled(kept.reads[row.claimId], kept.attempts[row.claimId] ?? 0)).map((row) => row.claimId);
-    return { ...proof, ...(Object.keys(kept.reads).length === 0 ? {} : { visionReads: kept.reads }), ...(owed.length === 0 ? {} : { visionOwed: owed }) };
+    return { ...proof, ...(Object.keys(kept.reads).length === 0 ? {} : { visionReads: kept.reads }), visionOwed: owed.length === 0 ? undefined : owed };
   } catch {
     return proof;
   }
