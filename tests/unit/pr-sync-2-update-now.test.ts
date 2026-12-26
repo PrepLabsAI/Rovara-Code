@@ -562,6 +562,15 @@ describe("OP-SYNC 1226: a merge of the base whose end the workflow refuses", () 
     expect(await runs()).toHaveLength(1);
   });
 
+  it("the stop it offers Retry for is one Retry gets past", async () => {
+    const { w, end } = await ready(undefined);
+    await end(refusing(w, 3, { refused: 0 }))();
+    expect(await w.workflow()).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchSyncGiveUpMessage("other") });
+    expect(await w.lineOf()).toMatchObject({ kind: "gave_up", updateNow: true });
+    await retryBlockedStep(w.h.deps, TASK_ID);
+    expect(await w.workflow()).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+  });
+
   it("a task closed, or moved off this merge, between the tries is left as it is and keeps no round", async () => {
     for (const other of ["closed", "moved"] as const) {
       const { w, end, runs } = await ready(["src/a.ts"]);

@@ -11,6 +11,8 @@ import { toDocument, type OperationRecord, type WorkspaceRecord } from "../../pa
 import { updatePullRequest } from "../../packages/broker/src/core/build-step/maintain.js";
 import { recordOperationResult } from "../../packages/broker/src/core/task-flow/results.js";
 import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
+import { hasNewerRun } from "../../packages/broker/src/core/build-step/newer-run.js";
+import { recordLandedPushes } from "../../packages/broker/src/core/build-step/maintain.js";
 import { runNotEndedCheck } from "../../packages/broker/src/core/e2e/publication-fence.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
@@ -377,5 +379,134 @@ describe("F2: a fix push that landed and whose record was refused", () => {
     expect((await f0.w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED" });
     await retryStep(f0.w);
     expect((await f0.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequestUpdateFailure: { cause: "HEAD_MOVED" }, pullRequests: [expect.objectContaining({ headSha: f0.first })] });
+  });
+
+  it("two presses at once record the landed push once, and the earlier result repeated afterwards changes nothing (no newer run exists)", async () => {
+    const { w, fix, maintain, result } = await stopped();
+    const presses = await Promise.allSettled([retryStep(w), retryStep(w)]);
+    expect(presses.some((press) => press.status === "fulfilled")).toBe(true);
+    const recorded = (await w.current()).workflow!;
+    expect(recorded).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: [expect.objectContaining({ headSha: fix })] });
+    expect(await deliver(w, maintain, result)).toEqual({ duplicate: true });
+    expect((await w.current()).workflow!.revision).toBe(recorded.revision);
+  });
+
+  it("a pull request a person closed since is not taken as holding the fix, and neither is one when the task has a newer candidate", async () => {
+    const closed = await stopped();
+    closed.w.models.get("app")!.update(String((await closed.w.current()).workflow!.pullRequests![0]!.number), { state: "closed" });
+    await retryStep(closed.w);
+    expect((await closed.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequestUpdateFailure: { cause: "HEAD_MOVED" }, pullRequests: [expect.objectContaining({ headSha: closed.first })] });
+    const newer = await stopped();
+    const task = await newer.w.current();
+    const model = newer.w.models.get("app")!;
+    model.branches.set("newer", newer.fix);
+    const commit = model.commit("newer", { "src/a.ts": "export const a = 7;\n" });
+    const candidate = createCandidateManifest([{ ...task.workflow!.candidate!.repositories[0]!, commitSha: commit, treeSha: model.revision(commit).tree }]);
+    await newer.w.h.store.put({ item: toDocument({ ...task, workflow: { ...task.workflow!, candidate, verification: { ...task.workflow!.verification!, candidateDigest: candidate.digest }, reviews: task.workflow!.reviews!.map((review) => ({ ...review, candidateDigest: candidate.digest })) } }) });
+    await retryStep(newer.w);
+    expect((await newer.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequests: [expect.objectContaining({ headSha: newer.first })] });
+  });
+
+  it("one a person merged since ends the task as merged, and the press is not answered with an error", async () => {
+    const { w } = await stopped();
+    const model = w.models.get("app")!;
+    const number = String((await w.current()).workflow!.pullRequests![0]!.number);
+    model.markReady(number);
+    model.merge(number, { revision: model.headRevisionOf(model.getChangeRequest(number)), method: "squash" }, "priya");
+    await retryStep(w);
+    expect((await w.current()).workflow).toMatchObject({ stage: "MERGED", state: "COMPLETE" });
+  });
+
+  it("one a person merged since stays merged when the close that follows it fails", async () => {
+    const { w } = await stopped();
+    const model = w.models.get("app")!;
+    const number = String((await w.current()).workflow!.pullRequests![0]!.number);
+    model.markReady(number);
+    model.merge(number, { revision: model.headRevisionOf(model.getChangeRequest(number)), method: "squash" }, "priya");
+    const transact = w.h.store.transact.bind(w.h.store);
+    const spy = vi.spyOn(w.h.store, "transact").mockImplementation(async (items) => {
+      if (items.some((item) => item.kind === "update" && item.ops.some((op) => op.path[0] === "closedAt" || op.path[0] === "closeOperationId"))) throw new Error("the store is away");
+      return transact(items);
+    });
+    try { await retryStep(w).catch(() => undefined); } finally { spy.mockRestore(); }
+    expect((await w.current()).closedAt).toBeUndefined();
+    expect((await w.current()).workflow).toMatchObject({ stage: "MERGED", state: "COMPLETE" });
+  });
+});
+
+// What makes a run "newer" (OP-RETRYENDS 1226): the same kind and the same work, and a higher fence; nothing less.
+describe("which run is a newer run of the same work", () => {
+  /** A copy of `operation` stored as another run of the workspace, with `over` changed. */
+  const stored = async (w: World, operation: OperationRecord, id: string, over: Partial<OperationRecord>): Promise<void> => {
+    const key = (await workspaceKeys(w.h.deps, operation.workspaceId)).operationKey(id);
+    await w.h.store.put({ item: { ...toDocument({ ...operation, ...over, id } as never), ...key } });
+  };
+
+  it("a publication: the same repository and candidate at a higher fence is newer; another repository, candidate or an equal or lower fence is not", async () => {
+    const w = await world();
+    const run = await w.start();
+    expect(await hasNewerRun(w.h.deps, run)).toBe(false);
+    await stored(w, run, "same-fence", { fence: run.fence });
+    await stored(w, run, "lower-fence", { fence: run.fence - 1 });
+    await stored(w, run, "other-repository", { fence: run.fence + 1, publication: { ...run.publication!, repository: "ui" } });
+    await stored(w, run, "other-candidate", { fence: run.fence + 1, publication: { ...run.publication!, candidateDigest: "f".repeat(64) } });
+    expect(await hasNewerRun(w.h.deps, run)).toBe(false);
+    await stored(w, run, "newer", { fence: run.fence + 1 });
+    expect(await hasNewerRun(w.h.deps, run)).toBe(true);
+  });
+
+  it("a push or a merge: the same pull request and action at a higher fence is newer; another pull request, action or kind is not", async () => {
+    const { w, maintain } = await fixRound();
+    const maintenance = maintain.maintenance!;
+    expect(await hasNewerRun(w.h.deps, maintain)).toBe(false);
+    await stored(w, maintain, "other-number", { fence: maintain.fence + 1, maintenance: { ...maintenance, pullRequestNumber: maintenance.pullRequestNumber + 1 } });
+    await stored(w, maintain, "other-action", { fence: maintain.fence + 1, maintenance: { ...maintenance, action: "sync" } });
+    await stored(w, maintain, "other-repository", { fence: maintain.fence + 1, maintenance: { ...maintenance, repository: "ui" } });
+    await stored(w, maintain, "other-kind", { fence: maintain.fence + 1, kind: "publish" });
+    expect(await hasNewerRun(w.h.deps, maintain)).toBe(false);
+    await stored(w, maintain, "newer", { fence: maintain.fence + 1 });
+    expect(await hasNewerRun(w.h.deps, maintain)).toBe(true);
+  });
+});
+
+describe("the stop of a publication that could not be registered, asked again after each read", () => {
+  it("is not made when the owner's Retry started a newer run while the stop itself was being refused", async () => {
+    const w = await world();
+    const earlier = await w.start();
+    const result = w.ended(earlier, await openPullRequest(w.h.deps, earlier, w.callbackOf(earlier)));
+    const key = (await workspaceKeys(w.h.deps, earlier.workspaceId)).operationKey("newer-run");
+    // Writes 1 to 3 are the registration being refused; the 4th is the stop's own first try: a newer run of the same work exists by then.
+    const race = beforeTaskWrite(w, 1, async () => {
+      await moveRevision(w);
+      if (race.fired() === 4) await w.h.store.put({ item: { ...toDocument({ ...earlier, id: "newer-run", fence: earlier.fence + 1, status: "RUNNING" } as never), ...key } });
+    }, true);
+    try { await recordPublished(w.h.deps, await w.current(), earlier, result); } finally { race.restore(); }
+    expect(race.fired()).toBe(4);
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+  });
+});
+
+describe("the owner's Retry looking at a stopped push", () => {
+  it("writes nothing when the head is not Rovara's own commit: the stop it looked at is exactly as it was", async () => {
+    const { w, first, fix, maintain } = await (async () => {
+      const f = await fixRound();
+      await f.push();
+      const race = beforeTaskWrite(f.w, 1, async () => { if (race.fired() <= 3) await moveRevision(f.w); }, true);
+      try { await deliver(f.w, f.maintain, f.result); } finally { race.restore(); }
+      return f;
+    })();
+    const model = w.models.get("app")!;
+    model.branches.set("person", first);
+    const theirs = model.commit("person", { "src/a.ts": "export const a = 99;\n" });
+    expect(theirs).not.toBe(fix);
+    model.branches.set(maintain.maintenance!.headBranch, theirs);
+    const before = await w.current();
+    expect(before.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", pullRequestUpdateFailure: { cause: "PUSH_REFUSED" } });
+    const lines: unknown[] = [];
+    w.h.deps.log = (entry: unknown) => { lines.push(entry); };
+    expect(await recordLandedPushes(w.h.deps, before)).toBe("none");
+    expect((await w.current()).workflow).toEqual(before.workflow);
+    // Not even an attempt to write the stop again (which the workflow would refuse): the form that only looks, only looks.
+    expect(JSON.stringify(lines)).not.toContain("landed_push_not_read");
   });
 });
