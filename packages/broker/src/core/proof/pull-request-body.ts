@@ -251,7 +251,9 @@ function checksExtraLines(workflow: WorkflowSnapshot, context: PullRequestBodyCo
   if (report.ciBasis === "all_checks") lines.push(`Checked against every check on this branch, because ${base} has no required checks.`);
   const tested = testedCommitLine(workflow, report);
   if (tested !== undefined) lines.push(tested);
-  const added = context.changedFiles === undefined ? undefined : report.testsAdded.map((item) => item.path);
+  // OP-ALLREPOS 1226: the same test path added in two repositories is two tests: each is named with its repository (a path only one repository adds is named as it always was).
+  const sharedPaths = new Set(report.testsAdded.map((item) => item.path).filter((path, at, all) => all.indexOf(path) !== at));
+  const added = context.changedFiles === undefined ? undefined : report.testsAdded.map((item) => (sharedPaths.has(item.path) ? `[${item.repository}] ${item.path}` : item.path));
   if (added !== undefined && added.length > 0) lines.push(`- Tests added: ${joined(added, limit)}${context.changedFiles!.complete ? "" : " (the list of changed files may be incomplete)"}`);
   for (const line of testProofBodyLines(workflow, context)) lines.push(`- ${inertLine(line, PROOF_LINE_MAX)}`);
   lines.push(...documentedCommandLines({ files: context.changedFiles?.files, workflow, setup: context.documentedCommandSetup, repositoryPaths: context.repositoryPaths }));

@@ -8,7 +8,11 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 export const verifiedFilesKey = (workspace: { pk: string }, candidateDigest: string) => ({ pk: workspace.pk, sk: `VERIFIED_FILES#${candidateDigest}` });
 
 /** What the verified row says: the files as the proof table reads them, when (ms) the code was verified (absent when the row has no time of its own), and whether the sweep gave up on the code's reviews (`testReviewGaveUp`). */
-export interface VerifiedRead { read: ChangedFilesRead; verifiedAt?: number | undefined; gaveUp?: true | undefined }
+export interface VerifiedRead {
+  read: ChangedFilesRead; verifiedAt?: number | undefined; gaveUp?: true | undefined;
+  /** OP-ALLREPOS 1226: the repositories whose pull requests the list was read from, kept only for a change in several repositories (`repository-coverage.ts`); absent on every other row. */
+  repositories?: readonly string[] | undefined;
+}
 
 /**
  * OP-HOLD 1225: what a look at the verified row found, so "read and not there" is never taken for "not read" (which reads again) nor for "read and failed" (which must fail closed): `found` (the row), `missing` (the read
@@ -26,7 +30,13 @@ export async function verifiedRowOf(deps: Pick<TaskFlowDeps, "store" | "companyI
 export function verifiedReadOfRow(row: Record<string, unknown> | undefined): VerifiedRead | undefined {
   if (row === undefined || !Array.isArray(row["files"])) return undefined;
   const at = typeof row["verifiedAt"] === "string" ? Date.parse(row["verifiedAt"]) : Number.NaN;
-  return { read: { files: row["files"], complete: row["complete"] === true }, ...(Number.isNaN(at) ? {} : { verifiedAt: at }), ...(row["testReviewGaveUp"] === true ? { gaveUp: true as const } : {}) };
+  return { read: { files: row["files"], complete: row["complete"] === true }, ...(Number.isNaN(at) ? {} : { verifiedAt: at }), ...(row["testReviewGaveUp"] === true ? { gaveUp: true as const } : {}), ...repositoriesOf(row) };
+}
+
+/** The repositories a row names (only a change in several repositories keeps them). */
+function repositoriesOf(row: Record<string, unknown>): { repositories?: string[] } {
+  const named = row["repositories"];
+  return Array.isArray(named) && named.every((entry) => typeof entry === "string") ? { repositories: named } : {};
 }
 
 /** The look a row the caller already holds amounts to (no read). */

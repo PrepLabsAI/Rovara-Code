@@ -57,8 +57,8 @@ export { kindReviewKeyFor };
 const TEST_PATCH = ["@@ -0,0 +1,6 @@", "+import { app } from '../src/app';", "+test('GET /status', async () => {", "+  const response = await app.inject('/status');", "+  expect(response.statusCode).toBe(200);", "+  expect(response.json().service).toBe('fx');", "+});"].join("\n");
 export const PATCHED = [{ path: "test/status.test.ts", status: "added", patch: TEST_PATCH, additions: 6, deletions: 0 }, { path: "src/app.ts", status: "modified", patch: "@@ -1 +1,2 @@\n+app.get('/status', () => ({ service: 'fx' }))", additions: 1, deletions: 0 }];
 export const FILES = { files: [{ repository: "fx-web", path: "src/app.ts", added: 1, removed: 0 }, { repository: "fx-web", path: "test/status.test.ts", added: 6, removed: 0, status: "added", created: true } as never], complete: true };
-const testProofOf = (checks: number): never => ({
-  schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION,
+const testProofOf = (checks: number, code: typeof CODE): never => ({
+  schemaVersion: 1, candidateDigest: code.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION,
   items: Array.from({ length: checks }, (_unused, index) => ({ checkId: `readiness:${String(index)}`, label: [CHECK_1, CHECK_2][index]!.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" })),
 }) as never;
 
@@ -69,24 +69,25 @@ export const kindsOf = (ids: string[], tag: string): string => JSON.stringify({ 
 export type Reply = (ids: string[], n: number, kind: boolean) => string;
 export const answersFine: Reply = (ids, _n, kind) => (kind ? kindsOf(ids, "detail") : JSON.stringify({ answers: ids.map((id) => ({ id, ...P("behaviour") })) }));
 
-function workflowOf(taskId: string, shape: Shape, options: { state?: "WAITING" | "BLOCKED"; stage?: "WAIT_FOR_MERGE" | "REVIEW" | "MERGED"; prState?: "OPEN" | "MERGED" | "CLOSED" }): WorkflowSnapshot {
-  const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: NOW });
+function workflowOf(taskId: string, shape: Shape, code: typeof CODE, options: { state?: "WAITING" | "BLOCKED" | "READY"; stage?: "WAIT_FOR_MERGE" | "REVIEW" | "MERGED" | "PULL_REQUEST"; prState?: "OPEN" | "MERGED" | "CLOSED" }): WorkflowSnapshot {
+  const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: code.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: NOW });
   const proposed = shape.checks === 2 ? [CHECK_1, CHECK_2] : [CHECK_1];
   const parsed = WorkflowSnapshotSchema.parse({
     ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now: NOW, definitionVersion: "1.1.0" }),
-    stage: options.stage === "MERGED" ? "WAIT_FOR_MERGE" : options.stage ?? "WAIT_FOR_MERGE", state: options.state ?? "WAITING", candidate: CODE, checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed },
-    verification: { candidateDigest: CODE.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: NOW, results: proposed.map((check) => ({ checkId: check.id, status: "PASS" })) },
+    stage: options.stage === "MERGED" ? "WAIT_FOR_MERGE" : options.stage ?? "WAIT_FOR_MERGE", state: options.state ?? "WAITING", candidate: code, checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed },
+    verification: { candidateDigest: code.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: NOW, results: proposed.map((check) => ({ checkId: check.id, status: "PASS" })) },
     reviews: [review("CRITIC"), review("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: NOW } },
-    pullRequests: [{ repositoryId: "fx-web", number: 1, url: "https://github.com/acme/fx-web/pull/1", headSha: HEAD, candidateDigest: CODE.digest, required: true, state: options.prState ?? "OPEN" }],
+    pullRequests: [{ repositoryId: "fx-web", number: 1, url: "https://github.com/acme/fx-web/pull/1", headSha: HEAD, candidateDigest: code.digest, required: true, state: options.prState ?? "OPEN" }],
   });
   // A merged task: the stage is set after the schema (which wants the merge observed in full): what the readers look at is the stage and the pull request's state.
   return options.stage === "MERGED" ? { ...parsed, stage: "MERGED" } : parsed;
 }
 
-export interface WorldOptions { shape?: Shape; diff?: boolean; noMeter?: boolean; meter?: () => Promise<boolean>; closed?: boolean; state?: "WAITING" | "BLOCKED"; stage?: "WAIT_FOR_MERGE" | "REVIEW" | "MERGED"; prState?: "OPEN" | "MERGED" | "CLOSED"; page?: "none" | "pass" | "fail"; verifiedAt?: string | null; noVerifiedRow?: boolean; /** Runs while a reviewer call is out (the clock may be moved in it): a surface read in the middle of an ask. */ duringCall?: () => Promise<void> }
+export interface WorldOptions { shape?: Shape; /** OP-ALLREPOS 1226: the candidate the task holds (default: one repository). */ candidate?: typeof CODE; diff?: boolean; noMeter?: boolean; meter?: () => Promise<boolean>; closed?: boolean; state?: "WAITING" | "BLOCKED" | "READY"; stage?: "WAIT_FOR_MERGE" | "REVIEW" | "MERGED" | "PULL_REQUEST"; prState?: "OPEN" | "MERGED" | "CLOSED"; page?: "none" | "pass" | "fail"; verifiedAt?: string | null; noVerifiedRow?: boolean; /** Runs while a reviewer call is out (the clock may be moved in it): a surface read in the middle of an ask. */ duringCall?: () => Promise<void> }
 
 export async function world(reply: Reply, options: WorldOptions = {}) {
   const shape = options.shape ?? FLAT;
+  const code = options.candidate ?? CODE;
   const store = new MemoryDocumentStore();
   const taskId = randomUUID();
   const calls = { review: 0, kind: 0 };
@@ -104,7 +105,7 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
   const definition = { repositories: [{ name: "fx-web", url: "https://github.com/acme/fx-web", host: { kind: "fake" } }] };
   const plan = planOf(shape);
   const proofFor = (): ProofContext => ({
-    plan, planOnly: true, testProof: testProofOf(shape.checks), checkBaseRuns: { "proposed-1": "failed", "proposed-2": "failed" },
+    plan, planOnly: true, testProof: testProofOf(shape.checks, code), checkBaseRuns: { "proposed-1": "failed", "proposed-2": "failed" },
     ...(shape.page && page !== "none" ? { pageAssertions: [{ id: "pc1.1", before: "fail" as const, after: page === "pass" ? "pass" as const : "fail" as const }] } : {}),
   });
   const callOf = async ({ prompt }: { prompt: string }) => {
@@ -122,17 +123,17 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
     tierReviewCall: callOf,
     ...(options.noMeter === true ? {} : { tierReviewMeter: options.meter ?? (async () => true) }),
   } as never;
-  const workflow = workflowOf(taskId, shape, options);
+  const workflow = workflowOf(taskId, shape, code, options);
   const task = { taskId, companyId: ORG, workspaceId: "ws-lb", project: "fx-web", startingRevision: 1, title: "Status route", workflow, ...(options.closed === true ? { closedAt: NOW } : {}) };
   await store.put({ item: { ...workspaceKey(ORG, task.workspaceId), entityType: "WORKSPACE", companyId: ORG } });
   const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
-  if (options.noVerifiedRow !== true) await store.put({ item: { ...verifiedFilesKey(workspace, CODE.digest), entityType: "VERIFIED_FILES", candidateDigest: CODE.digest, complete: true, ...(options.verifiedAt === null ? {} : { verifiedAt: options.verifiedAt ?? NOW }), files: FILES.files, testReviewsByPass: true } });
-  if (options.diff !== false) await store.put({ item: { ...publishedDiffKey(workspace, CODE.digest, "fx-web"), entityType: "PUBLISHED_DIFF", candidateDigest: CODE.digest, repositoryId: "fx-web", number: 1, headSha: HEAD, complete: true, files: PATCHED, facts: { documents: [], instructionImports: [], links: [], submodules: [], unchecked: [] } } });
+  if (options.noVerifiedRow !== true) await store.put({ item: { ...verifiedFilesKey(workspace, code.digest), entityType: "VERIFIED_FILES", candidateDigest: code.digest, complete: true, ...(options.verifiedAt === null ? {} : { verifiedAt: options.verifiedAt ?? NOW }), files: FILES.files, testReviewsByPass: true } });
+  if (options.diff !== false) await store.put({ item: { ...publishedDiffKey(workspace, code.digest, "fx-web"), entityType: "PUBLISHED_DIFF", candidateDigest: code.digest, repositoryId: "fx-web", number: 1, headSha: HEAD, complete: true, files: PATCHED, facts: { documents: [], instructionImports: [], links: [], submodules: [], unchecked: [] } } });
   const checkResults = (shape.checks === 2 ? [CHECK_1, CHECK_2] : [CHECK_1]).map((check) => ({ checkId: check.id, label: check.label, status: "PASS" as const }));
 
   /** What every surface reads now. */
   const surfaces = async () => {
-    const inputs = await descriptionInputsOf(deps, task as never, workflow, CODE.digest);
+    const inputs = await descriptionInputsOf(deps, task as never, workflow, code.digest);
     const parts = proofParts(workflow, inputs.proof, FILES)!;
     const table = parts.table;
     const summary = buildProofSummary({ table, checkResults });
@@ -176,9 +177,9 @@ export async function world(reply: Reply, options: WorldOptions = {}) {
     return writes;
   };
   /** A kept answer put into the row as an earlier pass would have left it. */
-  const keep = async (key: string, id: string, outcome: Parameters<typeof keepReview>[3]["answers"][number]["outcome"], attempts = 1) => keepReview(deps, workspace, CODE.digest, { answers: [{ key, outcome, attempts, asked: requirementTextDigest(textsOf(shape)[id]!) }], testSources: testSourcesOf(PATCHED) });
+  const keep = async (key: string, id: string, outcome: Parameters<typeof keepReview>[3]["answers"][number]["outcome"], attempts = 1) => keepReview(deps, workspace, code.digest, { answers: [{ key, outcome, attempts, asked: requirementTextDigest(textsOf(shape)[id]!) }], testSources: testSourcesOf(PATCHED) });
   /** A kept answer taken out of the row, as if it was never asked. */
-  const forget = async (key: string) => { await store.update({ key: testReviewsKey(workspace, CODE.digest), ops: [change.remove(["reviews", key]), change.remove(["attempts", key]), change.remove(["askedTexts", key]), change.remove(["owed", key])], condition: when.present() }); };
+  const forget = async (key: string) => { await store.update({ key: testReviewsKey(workspace, code.digest), ops: [change.remove(["reviews", key]), change.remove(["attempts", key]), change.remove(["askedTexts", key]), change.remove(["owed", key])], condition: when.present() }); };
   return { deps, task, store, workspace, calls, surfaces, mergeJob, pass, minute, keep, forget, plan, callOf, host, ended, writesDuring, shape, advance: (ms: number) => { clock += ms; }, now: () => clock, setPage: (value: "none" | "pass" | "fail") => { page = value; } };
 }
 export type World = Awaited<ReturnType<typeof world>>;

@@ -287,6 +287,13 @@ describe("a file whose lines were not counted", () => {
     const body = workflowPullRequestBody(task, workflowWith(), planOf, SESSION, context({ changedFiles: { files: [entry("tests/new.test.ts")], complete: true } }));
     expect(body).toContain("Tests added: tests/new.test.ts");
   });
+
+  // OP-ALLREPOS 1226 — Kills: two repositories adding a test at the same path read as one test (or as the same path twice, with nothing to tell them apart): each is counted, and named with its repository; a path only one adds is named as it always was.
+  it("the same new test path in two repositories is two tests added, each named with its repository", () => {
+    const body = workflowPullRequestBody(task, workflowWith(), planOf, SESSION, context({ changedFiles: { files: [{ ...entry("tests/new.test.ts"), repository: "web" }, { ...entry("tests/new.test.ts"), repository: "api" }, { ...entry("tests/other.test.ts"), repository: "api" }], complete: true } }));
+    expect(body).toContain("Tests added: [web] tests/new.test.ts; [api] tests/new.test.ts; tests/other.test.ts");
+    expect(body).toContain("3 tests added");
+  });
 });
 
 describe("a renamed file", () => {

@@ -31,7 +31,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsKey, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -48,7 +48,8 @@ export const RISK_UNVERIFIED_REASON = "Rovara has not yet checked which files ch
 /** The row a worker's artifact is recorded under (`callbacks.ts` writes it; the key is the flow's own scheme). */
 export const artifactRowKey = (workspace: { pk: string }, operationId: string, name: string) => ({ pk: workspace.pk, sk: `ARTIFACT#${operationId}#${name}` });
 export { verifiedFilesKey, verifiedChangedFiles } from "./verified-files.js";
-import { lookOfRow, verifiedFilesKey, type VerifiedLook } from "./verified-files.js";
+import { lookOfRow, verifiedFilesKey, verifiedReadOfRow, type VerifiedLook } from "./verified-files.js";
+import { everyChangedRepositoryHasPullRequest, isSeveralRepositories, verifiedReadCovers } from "./repository-coverage.js";
 
 /** Where the diff of ONE pull request is kept at the moment it was published (`recordPublishedDiff`), for the code with this digest. */
 export const publishedDiffKey = (workspace: { pk: string }, candidateDigest: string, repositoryId: string) => ({ pk: workspace.pk, sk: `PUBLISHED_DIFF#${candidateDigest}#${repositoryId}` });
@@ -222,6 +223,26 @@ export interface VerifyPassOptions {
 }
 
 /**
+ * The code was verified before: `"already"` after the owed work of a verified row is done (a review still owed, the strengthening round, a description still owed), or `undefined` when there is no row to rely on, which is read as before.
+ * OP-ALLREPOS 1226: a row kept from only some of the change's repositories (an earlier release verified it while the others had no pull request yet) is no row: the reviews judged on it are dropped with it and the list is read again
+ * (`"unavailable"` when the drop did not land: the next pass tries again, and nothing is read as final meanwhile).
+ */
+async function alreadyVerified(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined; pass: VerifyPassOptions }): Promise<VerifyOutcome | undefined> {
+  const { workflow, candidate, location, beforeRequest, pass } = input;
+  const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
+  if (kept === undefined) return undefined;
+  if (keptRowIsHalf(workflow, kept)) return await droppedHalfReviews(deps, location.workspaceKey, candidate.digest) ? undefined : unavailable(deps, task, "half_row_not_dropped");
+  await clearEndMark(deps, { key: verifiedFilesKey(location.workspaceKey, candidate.digest), kept });
+  // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept; Lane R: by the review pass, when this is the merge job.
+  await owedReviewsOfVerified(deps, task, { workflow, candidate, kept, location, beforeRequest, pass });
+  // P6 (C9): a requirement the settled review said the test does not check starts the builder's one strengthening round (never more than once a task; `test-strengthening.ts`).
+  await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest });
+  // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
+  await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
+  return "already";
+}
+
+/**
  * Reads the changed files of the task's pull requests from the code host and judges the risk from them, once for the code the pull requests hold. Only when every pull request is open, holds the checked candidate, and the
  * host shows the very head Rovara recorded (a pull request that moved is not what was checked). It then records the risk, keeps the verified list, and brings each pull request's description up to date (only a description nobody
  * edited since Rovara wrote it). `beforeRequest` is the caller's read allowance. Never throws for a host that cannot answer: the risk then stays high.
@@ -234,17 +255,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const notOpen = await unlessAllOpen(deps, task, { workflow, candidate: { digest: candidate.digest }, beforeRequest });
   if (notOpen !== undefined) return notOpen;
   const location = await workspaceKeys(deps, task.workspaceId);
-  const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
-  if (kept !== undefined) {
-    await clearEndMark(deps, { key: verifiedFilesKey(location.workspaceKey, candidate.digest), kept });
-    // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept; Lane R: by the review pass, when this is the merge job.
-    await owedReviewsOfVerified(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest, pass });
-    // P6 (C9): a requirement the settled review said the test does not check starts the builder's one strengthening round (never more than once a task; `test-strengthening.ts`).
-    await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest });
-    // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
-    await retryDescriptions(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest });
-    return "already";
-  }
+  const already = await alreadyVerified(deps, task, { workflow, candidate: { digest: candidate.digest }, location, beforeRequest, pass });
+  if (already !== undefined) return already;
   const project = await deps.projects.revision(task.project, task.startingRevision);
   // What the publication read from the host about each pull request, at the head it recorded (`recordPublishedDiff`). With one for EVERY pull request the sweep needs no read of the files or the facts, only one read of each
   // head (is it still the recorded one?), so a small request allowance cannot stop the tier from being recorded. With any missing, the host is read as before.
@@ -304,7 +316,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   if (!written.applied) return unavailable(deps, task, "workflow_moved");
   // Lane R: verified by the merge job, the reviews are the review pass's from the start (`testReviewsByPass`): no publication asks them, so the pass does not leave them a quiet time (`TEST_REVIEW_QUIET_MS`).
   const verifiedAt = iso(deps);
-  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt, files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never, ...reviewsByPassMark(pass) };
+  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt, files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never, ...repositoriesMark(workflow), ...reviewsByPassMark(pass) };
   await deps.store.put({ item: verifiedRow });
   // The row just written is what a read of it would find: handed on, so the description's proof does not read it again (OP-HOLD 1225).
   const justVerified: VerifiedLook = { state: "found", row: { read: { files: verifiedRow.files, complete }, verifiedAt: Date.parse(verifiedAt) } };
@@ -416,7 +428,7 @@ export function combinedReviewOutcome(tests: TestReviewRunOutcome, kinds: TestRe
 }
 
 /** The reason a pass could not judge the change, in fixed words (these returns were silent: a task stuck at "not judged" said nothing about why). */
-function unavailable(deps: TaskFlowDeps, task: TaskRecord, reason: "repository_unknown" | "not_open" | "head_moved" | "no_files" | "workflow_moved"): "unavailable" {
+function unavailable(deps: TaskFlowDeps, task: TaskRecord, reason: "repository_unknown" | "not_open" | "head_moved" | "no_files" | "workflow_moved" | "half_row_not_dropped"): "unavailable" {
   log(deps, { event: "build_step.changed_files_unavailable", taskId: task.taskId, reason });
   return "unavailable";
 }
@@ -533,13 +545,15 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
 }
 
 /**
- * Whether every pull request is open and holds the checked code, as the verify needs: `undefined` then. Otherwise the outcome ("not_applicable"). A task with some pull requests ended and some open is never verified again (the code
+ * Whether every pull request is open and holds the checked code, and there is one for every repository the change is in, as the verify needs: `undefined` then. Otherwise the outcome ("not_applicable"). A task with some pull requests ended and some open is never verified again (the code
  * host's files are for open pull requests only), but the texts of the open ones are still owed the end's reading (`rewriteTextsOfMixedTask`).
  */
 async function unlessAllOpen(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; beforeRequest?: (() => void) | undefined }): Promise<VerifyOutcome | undefined> {
   const pullRequests = input.workflow.pullRequests ?? [];
   if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== input.candidate.digest)) return "not_applicable";
-  return pullRequests.some(pullRequestEnded) ? await rewriteTextsOfMixedTask(deps, task, input) : undefined;
+  if (pullRequests.some(pullRequestEnded)) return await rewriteTextsOfMixedTask(deps, task, input);
+  // OP-ALLREPOS 1226: a change in several repositories is read only once every one of them has its pull request: a list read while another repository's is still to be registered is not the whole change, and a review of it would be kept as final.
+  return everyChangedRepositoryHasPullRequest(input.workflow) ? undefined : "not_applicable";
 }
 
 /** OP-MUSTFIX 1225 (L2): every pull request is open again (a closed one was reopened), so the once-only mark of the rewrite an end makes (`rewriteTextsOfMixedTask`) is cleared: the next end is marked and its texts rewritten again. Best effort; no read (the row is the one in hand). */
@@ -694,9 +708,28 @@ export async function reviewOwedTestsOfTask(deps: TaskFlowDeps, task: TaskRecord
   if (workflow === undefined || candidate === undefined || !publishedAndOpen(deps, task)) return "not_verified";
   const location = await workspaceKeys(deps, task.workspaceId);
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
-  if (kept === undefined) return "not_verified";
+  if (kept === undefined || keptRowIsHalf(workflow, kept)) return "not_verified";
   // P6's strengthening round is the merge job's, as before: the pass wakes the task's merge row when an answer is kept, and that job's verify starts it from the kept answers (`strengthenTestsAfterReview`).
   return await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest: pass.beforeRequest, pass });
+}
+
+/** OP-ALLREPOS 1226: the repositories a verified list was read from, kept on the row for a change in several (a change in one repository keeps nothing new). */
+const repositoriesMark = (workflow: WorkflowSnapshot): { repositories?: string[] } => (isSeveralRepositories(workflow) ? { repositories: (workflow.pullRequests ?? []).map((entry) => entry.repositoryId) } : {});
+
+/** OP-ALLREPOS 1226: whether a kept verified row was read from only some of the repositories the change is in (never for a change in one repository). */
+function keptRowIsHalf(workflow: WorkflowSnapshot, row: Record<string, unknown>): boolean {
+  const read = verifiedReadOfRow(row);
+  return read !== undefined && !verifiedReadCovers(read, workflow);
+}
+
+/** OP-ALLREPOS 1226: the reviews kept for this code are dropped with the half list they were judged on (the test reviews' row holds the kind answers too), so every requirement is asked again on the whole change. False when the drop did not land: nothing is then read again, and the next pass tries again. */
+async function droppedHalfReviews(deps: TaskFlowDeps, workspace: Parameters<typeof testReviewsKey>[0], digest: string): Promise<boolean> {
+  try {
+    await deps.store.delete({ key: testReviewsKey(workspace, digest) });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The task's code is what its open pull requests hold (`verifyPublishedChanges`'s own test): only then are its reviews the ones its pull requests show. */
@@ -704,7 +737,8 @@ function publishedAndOpen(deps: Pick<TaskFlowDeps, "codeHosts">, task: TaskRecor
   const workflow = task.workflow;
   const pullRequests = workflow?.pullRequests ?? [];
   if (workflow?.definitionVersion !== "1.1.0" || deps.codeHosts === undefined || task.closedAt !== undefined || pullRequests.length === 0) return false;
-  return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && !pullRequestEnded(entry));
+  // OP-ALLREPOS 1226: and the change's every repository has its pull request (see `unlessAllOpen`).
+  return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && !pullRequestEnded(entry)) && everyChangedRepositoryHasPullRequest(workflow);
 }
 
 /** Whether the reviews of the code have been counted `TEST_REVIEW_GIVE_UP_MS` (from the later of its verify and its checks: `reviewClockOf`; a row with no time of its own never is: it is bounded by its looks). */

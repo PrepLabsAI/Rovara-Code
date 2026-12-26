@@ -16,6 +16,7 @@ import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
 import { kindReviewPromptBytes, kindReviewRequirementsOf, reviewKinds, type KindReviewedRequirement } from "./kind-review.js";
 import type { TestReviewAnswers } from "./test-review.js";
+import { fileHeadOf, severalRepositoriesIn } from "./test-review-context.js";
 import {
   TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
   type TestReviewRunInput, type TestReviewRunOutcome,
@@ -31,11 +32,12 @@ const ADDED_FILE_MAX_CHARS = 20_000;
 export function addedNonTestTextOf(files: TestReviewRunInput["files"]): string {
   const parts: string[] = [];
   let total = 0;
+  const several = severalRepositoriesIn(files);
   for (const file of files) {
     if (isTestPath(file.path) || file.status === "removed") continue;
     const added = addedTextOf(file.patch ?? "").slice(0, ADDED_FILE_MAX_CHARS);
     if (added.trim() === "") continue;
-    const part = `--- ${file.path}\n${added}`;
+    const part = `${fileHeadOf(file, several)}\n${added}`;
     if (total + part.length > REVIEW_PATCH_MAX_CHARS) break;
     total += part.length;
     parts.push(part);
