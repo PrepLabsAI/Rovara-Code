@@ -10,7 +10,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Left out: the rewrite of the pull request's description with the feedback fixes (feedback rounds are not in Code's wave 1), the merged-state bookkeeping that a merge found here would
 // also settle (merge tracking finds a merge on its own pass), and Cloud's autonomy re-read before a paid conflict round (the decider already read it when it asked for the merge).
 import {
-  BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RECHECKING_MILESTONE, PullRequestLifecycleResultSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_FIX_DROPS_BASE_CHANGES, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, agentXError, blockWorkflowBranchSync, blockWorkflowPullRequestUpdate, branchSyncGiveUpMessage, change, endWorkflowBranchSync,
+  BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RECHECKING_MILESTONE, PullRequestLifecycleResultSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_FIX_DROPS_BASE_CHANGES, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, agentXError, SYNC_FAILURES_MAX, blockWorkflowBranchSync, blockWorkflowPullRequestUpdate, branchSyncGiveUpMessage, change, endWorkflowBranchSync,
   WorkflowSnapshotSchema, nextWorkflowPullRequestUpdate, observeWorkflowPullRequestMergedWithFix, recordWorkflowBranchSync, recordWorkflowPullRequestUpdate, startWorkflowBranchSyncRun, startWorkflowPullRequestUpdate, when,
   workflowRequestId, WorkflowTransitionError, lockfileCommandOf, holdWorkflowCandidateOnPullRequests,
   type CodeHost, type TransactItem, type WorkflowPullRequestUpdateCause, type WorkflowSnapshot,
@@ -337,7 +337,7 @@ async function stopPush(deps: TaskFlowDeps, task: TaskRecord, workflow: Workflow
 }
 
 /** A task stopped because the push of a reviewed fix could not be recorded or was refused: the push may have landed all the same (`recordWorkflowPullRequestUpdate` takes it from here). */
-const pushStopped = (workflow: WorkflowSnapshot): boolean => workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED" && workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed;
+export const pushStopped = (workflow: WorkflowSnapshot): boolean => workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED" && workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed;
 
 /** Whether the workflow waits for the end of a push to be recorded: it is running it, or (the owner's Retry looking again) it was stopped for it. */
 const awaitsPushRecord = (workflow: WorkflowSnapshot, stopped: boolean): boolean => stopped ? pushStopped(workflow) : workflow.stage === "PULL_REQUEST" && workflow.state === "RUNNING";
@@ -538,11 +538,13 @@ async function stopSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Workfl
   if (awaited === undefined) return "done";
   const now = iso(deps);
   const message = branchSyncGiveUpMessage("other");
+  // Bound to the head this merge was for, as the stop of a merge that failed twice for real is: the offered Retry (and Update now) is the existing `retryWorkflowBranchSync`, which needs it.
+  const stopped = { ...workflow, syncFailures: { headSha: awaited.marker.expectedHeadCommit, count: SYNC_FAILURES_MAX } };
   const items = deps.milestones === undefined ? [] : deps.milestones.items({
     kind: "stuck", orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: message.slice(0, 500),
     pullRequests: [{ repository: awaited.marker.repositoryId, number: awaited.marker.number, url: awaited.pullRequest.url }],
   }, workflow.revision + 1);
-  if (!(await commitWorkflow(deps, task, blockWorkflowBranchSync(workflow, { reason: message, now }), items))) return "refused";
+  if (!(await commitWorkflow(deps, task, blockWorkflowBranchSync(stopped, { reason: message, now }), items))) return "refused";
   await restoreRecordHead(deps, task, operation);
   return "done";
 }

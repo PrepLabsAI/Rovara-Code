@@ -14,7 +14,7 @@ import { requireRoomUnderCap, requireStartableWorkspace } from "./owner-round.js
 import { readWorkspace } from "./stage-machine.js";
 import { startFirstPrepareAgain } from "./re-prepare.js";
 import { iso } from "./support.js";
-import { recordLandedPushes } from "../build-step/maintain.js";
+import { pushStopped, recordLandedPushes } from "../build-step/maintain.js";
 import { startPublication } from "../build-step/publish.js";
 import { startChecksRerun, startReview } from "../build-step/start.js";
 
@@ -64,8 +64,9 @@ async function requireRoomForOwnerRetry(deps: TaskFlowDeps, task: TaskRecord, au
 async function retryStoppedPush(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, now: string, by: string | undefined): Promise<boolean> {
   const landed = await recordLandedPushes(deps, task);
   if (landed === "refused") throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
-  const after = landed === "recorded" ? await readTask(deps, task.taskId) : task;
-  if (after?.workflow === undefined || after.workflow.blockReason !== WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) return true;
+  // The task as it is now (a person may have merged the pull request, and a close that followed may have failed): only a task still stopped at this push is due again; any other is not the press's to move.
+  const after = await readTask(deps, task.taskId);
+  if (after?.workflow === undefined || after.closedAt !== undefined || !pushStopped(after.workflow)) return true;
   const { blockReason: _reason, pullRequestUpdateFailure: _failure, ...open } = after.workflow;
   void _reason; void _failure;
   const due = WorkflowSnapshotSchema.parse({ ...open, revision: after.workflow.revision + 1, stage: "PULL_REQUEST", state: "READY", updatedAt: now });
