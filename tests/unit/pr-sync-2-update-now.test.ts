@@ -6,7 +6,7 @@ type Body = Record<string, any>;
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDue } from "../support/merge-due.js";
 import { SCOPE_HELD } from "../../packages/broker/src/core/merge/merge.js";
-import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, branchConflictStopMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
+import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, branchConflictStopMessage, branchSyncGiveUpMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
 import { HOSTED_MERGE_WORDS, MERGE_UPDATE_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { createHostedBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { uninstallBranchSyncDeciders } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
@@ -481,6 +481,86 @@ describe("PR-SYNC-3 step 4: keep pull requests up to date, never", () => {
     const w = await world("behind");
     await w.pass();
     expect((await w.workflow()).branchSync).toMatchObject({ reason: "behind" });
+  });
+});
+
+// OP-SYNC 1226: the end of a merge of the base is recorded on the task as it is. A write the workflow refuses (another writer moved its revision between the read and the commit: merge tracking does when another pull
+// request of the task merges or closes) used to be dropped without a word, leaving the task at WAIT_FOR_MERGE/RUNNING with no one to look at it again; and a conflict round was already kept in the history.
+describe("OP-SYNC 1226: a merge of the base whose end the workflow refuses", () => {
+  /** The first `times` commits of the task's workflow are refused, each because another writer moved its revision first. */
+  const refusing = (w: Awaited<ReturnType<typeof world>>, times: number, seen: { refused: number }) => {
+    const store = w.h.deps.store;
+    const key = taskKey(TASK_ID);
+    return { ...w.h.deps, store: wrapStore(store, { transact: async (items: Array<{ kind: string; key?: { pk: string; sk: string } }>) => {
+      if (seen.refused < times && items.some((item) => item.kind === "update" && item.key?.pk === key.pk && item.key.sk === key.sk)) {
+        seen.refused += 1;
+        const current = (await readTask(w.h.deps, TASK_ID))!.workflow!;
+        await store.update({ key, ops: [change.set(["workflow", "revision"], current.revision + 1)] });
+      }
+      return store.transact(items as never);
+    } }) };
+  };
+  async function ready(conflicts: string[] | undefined) {
+    const w = await world("conflict");
+    await w.pass();
+    const queued = await w.workflow();
+    expect(queued).toMatchObject({ state: "READY", branchSync: { reason: "conflict" } });
+    await w.world.setWorkflow(startWorkflowBranchSyncRun(queued, new Date(w.clock.ms).toISOString()));
+    const branch = w.pr.model.getChangeRequest(String(w.pr.number)).sourceBranch;
+    const operation = { id: "op-sync-1", maintenance: { action: "sync", repository: "app", pullRequestNumber: w.pr.number, headBranch: branch, baseBranch: "main", expectedHeadCommit: w.pr.head, workflowSync: { baseCommit: "e".repeat(40), expectedHeadCommit: w.pr.head } } } as never;
+    const result = { action: "sync", repository: "app", number: w.pr.number, url: w.pr.model.crUrl(String(w.pr.number)), state: "open", headBranch: branch, baseBranch: "main", previousCommit: w.pr.head, commit: w.pr.head, ...(conflicts === undefined ? {} : { conflicts }), checks: [], reconciled: true };
+    const end = (deps: typeof w.h.deps) => async () => recordMaintained(deps, (await readTask(w.h.deps, TASK_ID))!, operation, { status: "SUCCEEDED", outcome: { kind: "published", result } as never });
+    const runs = async () => ((await w.trackingRow())?.["conflictRuns"] ?? []) as unknown[];
+    return { w, end, runs };
+  }
+
+  it("a conflict result whose commit is refused is recorded on the task read again, and its round is kept in the history once", async () => {
+    const { w, end, runs } = await ready(["src/a.ts"]);
+    const seen = { refused: 0 };
+    await end(refusing(w, 1, seen))();
+    expect(seen.refused).toBe(1);
+    expect(await w.workflow()).toMatchObject({ stage: "IMPLEMENT", fixSource: "conflict", fixRounds: { conflict: 1 } });
+    expect(await runs()).toHaveLength(1);
+  });
+
+  it("a merge that pushed nothing, refused once, is recorded too: the task waits for the merge again", async () => {
+    const { w, end } = await ready(undefined);
+    const seen = { refused: 0 };
+    await end(refusing(w, 1, seen))();
+    expect(seen.refused).toBe(1);
+    expect((await w.workflow()).branchSync).toBeUndefined();
+    expect(await w.workflow()).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+  });
+
+  it("refused every time it is tried, the task stops with the merge's own words and Rovara keeps no round that never started", async () => {
+    const { w, end, runs } = await ready(["src/a.ts"]);
+    const seen = { refused: 0 };
+    await end(refusing(w, 3, seen))();
+    expect(seen.refused).toBe(3);
+    expect(await w.workflow()).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchSyncGiveUpMessage("other") });
+    expect((await w.workflow()).branchSync).toBeUndefined();
+    expect((await w.workflow()).fixSource).toBeUndefined();
+    expect(await runs()).toHaveLength(0);
+  });
+
+  it("a task closed, or moved off this merge, between the tries is left as it is and keeps no round", async () => {
+    for (const other of ["closed", "moved"] as const) {
+      const { w, end, runs } = await ready(["src/a.ts"]);
+      const store = w.h.deps.store;
+      const key = taskKey(TASK_ID);
+      const deps = { ...w.h.deps, store: wrapStore(store, { transact: async (items: Array<{ kind: string; key?: { pk: string; sk: string } }>) => {
+        if (items.some((item) => item.kind === "update" && item.key?.pk === key.pk && item.key.sk === key.sk)) {
+          const current = (await readTask(w.h.deps, TASK_ID))!.workflow!;
+          await store.update({ key, ops: other === "closed" ? [change.set(["closedAt"], new Date(w.clock.ms).toISOString())] : [change.set(["workflow", "revision"], current.revision + 1), change.set(["workflow", "state"], "BLOCKED")] });
+        }
+        return store.transact(items as never);
+      } }) };
+      await end(deps)();
+      const after = await w.workflow();
+      expect(after.fixSource, other).toBeUndefined();
+      expect(after.branchSync !== undefined || after.state === "BLOCKED", other).toBe(true);
+      expect(await runs(), other).toHaveLength(0);
+    }
   });
 });
 

@@ -10,7 +10,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Left out: the rewrite of the pull request's description with the feedback fixes (feedback rounds are not in Code's wave 1), the merged-state bookkeeping that a merge found here would
 // also settle (merge tracking finds a merge on its own pass), and Cloud's autonomy re-read before a paid conflict round (the decider already read it when it asked for the merge).
 import {
-  BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RECHECKING_MILESTONE, PullRequestLifecycleResultSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_FIX_DROPS_BASE_CHANGES, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, agentXError, blockWorkflowPullRequestUpdate, change, endWorkflowBranchSync,
+  BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RECHECKING_MILESTONE, PullRequestLifecycleResultSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_FIX_DROPS_BASE_CHANGES, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, agentXError, blockWorkflowBranchSync, blockWorkflowPullRequestUpdate, branchSyncGiveUpMessage, change, endWorkflowBranchSync,
   WorkflowSnapshotSchema, nextWorkflowPullRequestUpdate, observeWorkflowPullRequestMergedWithFix, recordWorkflowBranchSync, recordWorkflowPullRequestUpdate, startWorkflowBranchSyncRun, startWorkflowPullRequestUpdate, when,
   workflowRequestId, WorkflowTransitionError, lockfileCommandOf, holdWorkflowCandidateOnPullRequests,
   type CodeHost, type TransactItem, type WorkflowPullRequestUpdateCause, type WorkflowSnapshot,
@@ -19,7 +19,7 @@ import {
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
 import { branchSyncRequestId, keepRoundOrStop, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
 import { noteConflictFiles } from "../branch-sync/branch-note.js";
-import { conflictRunsFor } from "../branch-sync/conflict-progress.js";
+import { conflictRunsFor, removeConflictRun } from "../branch-sync/conflict-progress.js";
 import { linkedChangeRequestKey } from "../proof/revert/linked-change-requests.js";
 import { recordPublishedDiff, riskFromFiles } from "./changed-files.js";
 import { requireRepositoryKey } from "../merge/repository-key.js";
@@ -294,7 +294,7 @@ export async function recordMaintained(deps: TaskFlowDeps, task: TaskRecord, ope
     return;
   }
   if (maintenance.action === "append") await recordAppendedAsItIs(deps, task, operation, ended);
-  else await recordSynced(deps, task, workflow, operation, ended);
+  else await recordSyncedAsItIs(deps, task, operation, ended);
 }
 
 /**
@@ -432,15 +432,62 @@ async function noteConflictOutcome(deps: TaskFlowDeps, taskId: string, kind: str
   await noteConflictFiles(deps.store, taskId, { ...input, paths: input.paths });
 }
 
-async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<void> {
-  const maintenance = operation.maintenance!;
+/** The merge of the base the task is waiting on, when this operation is that merge: still at WAIT_FOR_MERGE/RUNNING with this exact merge marked, on a pull request still at the head it was asked for. Anything else is dropped. */
+function awaitedSync(workflow: WorkflowSnapshot, maintenance: MaintenanceExpectation): { marker: NonNullable<WorkflowSnapshot["branchSync"]>; pullRequest: NonNullable<WorkflowSnapshot["pullRequests"]>[number]; binding: NonNullable<MaintenanceExpectation["workflowSync"]> } | undefined {
   const binding = maintenance.workflowSync;
   const marker = workflow.branchSync;
-  // Only the merge the task is waiting on counts: it must still be at WAIT_FOR_MERGE/RUNNING with this exact merge marked; anything else is dropped.
   if (binding === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "RUNNING" || marker === undefined || marker.repositoryId !== maintenance.repository
-    || marker.number !== maintenance.pullRequestNumber || marker.expectedHeadCommit !== binding.expectedHeadCommit) return;
+    || marker.number !== maintenance.pullRequestNumber || marker.expectedHeadCommit !== binding.expectedHeadCommit) return undefined;
   const pullRequest = workflow.pullRequests?.find((entry) => entry.repositoryId === marker.repositoryId && entry.number === marker.number);
-  if (pullRequest === undefined || pullRequest.headSha !== binding.expectedHeadCommit) return;
+  return pullRequest === undefined || pullRequest.headSha !== binding.expectedHeadCommit ? undefined : { marker, pullRequest, binding };
+}
+
+/**
+ * The end of a merge of the base, recorded on the task as it is: a write the workflow refused (merge tracking moves its revision when another pull request of the task merges or closes) is not dropped, because
+ * the run is over and nothing looks at a task left at WAIT_FOR_MERGE/RUNNING again. The task is read AGAIN and the whole recording runs on that copy (every check again), a bounded number of times; one still
+ * refused stops the task with the merge's own words (the branch is to be updated on GitHub), as a merge that kept failing does.
+ */
+async function recordSyncedAsItIs(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<void> {
+  let current = task;
+  // Once more round for the stop itself, which may lose the same race.
+  for (let attempt = 1; attempt <= 2 * PUBLICATION_HOLD_ATTEMPTS; attempt += 1) {
+    const stop = attempt > PUBLICATION_HOLD_ATTEMPTS;
+    const workflow = current.workflow;
+    if (workflow === undefined) return;
+    const done = stop ? await stopSynced(deps, current, workflow, operation) : await recordSynced(deps, current, workflow, operation, ended);
+    if (done === "done") {
+      if (stop) log(deps, { event: "build_step.sync_not_recorded", taskId: task.taskId, operationId: operation.id, attempts: PUBLICATION_HOLD_ATTEMPTS });
+      return;
+    }
+    const fresh = await readTask(deps, task.taskId);
+    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return;
+    current = fresh;
+  }
+  log(deps, { event: "build_step.sync_not_stopped", taskId: task.taskId, operationId: operation.id });
+}
+
+/** The stop of a merge whose end could not be recorded: the words of a merge that did not go through. "done" also when the task is no longer waiting on this merge. */
+async function stopSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord): Promise<"done" | "refused"> {
+  const awaited = awaitedSync(workflow, operation.maintenance!);
+  if (awaited === undefined) return "done";
+  const now = iso(deps);
+  const message = branchSyncGiveUpMessage("other");
+  const items = deps.milestones === undefined ? [] : deps.milestones.items({
+    kind: "stuck", orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: message.slice(0, 500),
+    pullRequests: [{ repository: awaited.marker.repositoryId, number: awaited.marker.number, url: awaited.pullRequest.url }],
+  }, workflow.revision + 1);
+  if (!(await commitWorkflow(deps, task, blockWorkflowBranchSync(workflow, { reason: message, now }), items))) return "refused";
+  await restoreRecordHead(deps, task, operation);
+  return "done";
+}
+
+/** "refused": the workflow moved since `task` was read and nothing of the task was written (a conflict round kept in the history is taken out again, so the next try keeps it once). */
+async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<"done" | "refused"> {
+  const maintenance = operation.maintenance!;
+  // Only the merge the task is waiting on counts; anything else is dropped.
+  const awaited = awaitedSync(workflow, maintenance);
+  if (awaited === undefined) return "done";
+  const { binding, marker, pullRequest } = awaited;
   const now = iso(deps);
   const project = await deps.projects.revision(task.project, task.startingRevision);
   const definition = project?.definition.repositories.find((entry) => entry.name === maintenance.repository);
@@ -477,7 +524,8 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
     terminalStatus: ended.status, terminalError: ended.error, result: reported, github, baseBranch: maintenance.baseBranch, recordedBranch: maintenance.headBranch, now,
   });
   // PR-SYNC-3: the round is kept in the history BEFORE its paid fix is committed to run: a history that cannot be kept stops instead (fail closed).
-  const outcome = await keepRoundOrStop(deps.store, task.taskId, planned, { workflow, baseBranch: maintenance.baseBranch, round: { repositoryId: marker.repositoryId, number: marker.number, head: binding.expectedHeadCommit, paths: reported?.conflicts ?? [], at: Date.parse(now) }, now });
+  const round = { repositoryId: marker.repositoryId, number: marker.number, head: binding.expectedHeadCommit, paths: reported?.conflicts ?? [], at: Date.parse(now) };
+  const outcome = await keepRoundOrStop(deps.store, task.taskId, planned, { workflow, baseBranch: maintenance.baseBranch, round, now });
   const milestone = (kind: "fixing" | "stuck", text: string, n: number): TransactItem[] => deps.milestones === undefined ? [] : deps.milestones.items({
     kind, orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: text.slice(0, 500),
     pullRequests: [{ repository: marker.repositoryId, number: marker.number, url: pullRequest.url }],
@@ -497,7 +545,7 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
     // A clean merge, on the host. It is a NEW CANDIDATE, not a trusted one (owner decision 67b): the host shows the right parents, but not what the merge's tree holds beyond them, so the checks and the
     // reviews run again on it before the task may wait for the merge and the pull request may be called ready. The earlier checks, reviews and accepted findings are not carried over; the task is blocked at
     // VERIFY with the reason (the owner's Retry checks runs them, or Rovara's own automatic retry below; merge tracking marks a pull request ready only while the task waits for the merge).
-    if (host === undefined || definition === undefined) return;
+    if (host === undefined || definition === undefined) return "done";
     const record = await pullRequestRecordOf(deps, task.workspaceId, maintenance.repository, maintenance.pullRequestNumber);
     const { verification: _verification, reviews: _reviews, acceptedFindings: _accepted, ...merged } = outcome.workflow;
     void _verification; void _reviews; void _accepted;
@@ -520,4 +568,7 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
     if (committed && rechecksItself) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: recheck.revision, kind: "AUTOFIX" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "AUTOFIX", error: error instanceof Error ? error.name : "unknown" }));
   }
   if (committed && outcome.kind === "conflict") await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: outcome.workflow.revision, kind: "IMPLEMENT" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "IMPLEMENT", error: error instanceof Error ? error.name : "unknown" }));
+  // Refused: the round kept in the history is taken out again, and the caller reads the task again.
+  if (!committed && outcome.kind === "conflict") await removeConflictRun(deps.store, task.taskId, round);
+  return committed ? "done" : "refused";
 }

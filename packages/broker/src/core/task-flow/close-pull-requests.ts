@@ -95,6 +95,7 @@ async function closeUntrackedDrafts(deps: TaskFlowDeps, task: TaskRecord, projec
       const done = await closeUntrackedDraft(deps, task, codeHostForRecord(deps.codeHosts!, definition), operation);
       if (done === "closed") result.closed += 1;
       else if (done === "left") result.left += 1;
+      else if (done === "failed") result.failed += 1;
     }
   } catch (error) {
     log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "untracked", error: error instanceof Error ? error.name : "unknown" });

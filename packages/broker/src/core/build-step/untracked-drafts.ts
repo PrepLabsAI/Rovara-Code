@@ -55,7 +55,8 @@ export async function takenUp(host: CodeHost, expected: Pick<NonNullable<Operati
   return await commentedOn(host, ref, scope) ? "it has comments" : undefined;
 }
 
-export type UntrackedDraft = "none" | "closed" | "left";
+/** "failed": the host could not be asked or could not close it, so it may still be open (the close of a task counts it as failed, as a tracked pull request that could not be closed, so it is tried again). */
+export type UntrackedDraft = "none" | "closed" | "left" | "failed";
 
 /** Why an open draft is not the checked code any more, or undefined when it is exactly that. */
 async function movedFromChecked(host: CodeHost, operation: OperationRecord, status: Awaited<ReturnType<CodeHost["changeRequestStatus"]>>, deps: Pick<TaskFlowDeps, "companyId">): Promise<string | undefined> {
@@ -91,7 +92,7 @@ export async function closeUntrackedDraft(deps: Pick<TaskFlowDeps, "companyId" |
     return "closed";
   } catch (error) {
     log(deps, { event: "build_step.untracked_draft_not_closed", taskId: task.taskId, operationId: operation.id, error: error instanceof Error ? error.name : "unknown" });
-    return "none";
+    return "failed";
   }
 }
 

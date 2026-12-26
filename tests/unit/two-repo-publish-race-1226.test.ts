@@ -14,6 +14,7 @@ import { toDocument, type OperationRecord, type WorkspaceRecord } from "../../pa
 import { recordMaintained, updatePullRequest } from "../../packages/broker/src/core/build-step/maintain.js";
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { closeRovaraPullRequests } from "../../packages/broker/src/core/task-flow/close-pull-requests.js";
+import { closePullRequestsPendingKey, closeTracked, retryPullRequestCloses } from "../../packages/broker/src/core/task-flow/close-pull-request-retry.js";
 import { closeUntrackedDraft } from "../../packages/broker/src/core/build-step/untracked-drafts.js";
 import { codeHostForRecord } from "../../packages/broker/src/plugins/routing.js";
 import { makeDue } from "../support/merge-due.js";
@@ -557,7 +558,7 @@ describe("a draft the host opened for a publication whose result was never recor
     const withRead = (read: string, value: unknown) => new Proxy(host, { get: (target, key) => key === read ? value : Reflect.get(target, key) as unknown });
     const close = (over: typeof host) => closeUntrackedDraft(w.h.deps, w.task, over, operation);
     for (const read of ["openChangeRequestOf", "changeRequestStatus", "tree", "commitParents", "getChangeRequest", "comments"]) {
-      expect(await close(withRead(read, async () => { throw new Error("the host is away"); })), read).toBe("none");
+      expect(await close(withRead(read, async () => { throw new Error("the host is away"); })), read).toBe("failed");
       expect(draft().state, read).toBe("open");
     }
     // A conversation longer than what is read is a person's; an automation's comment is not.
@@ -576,6 +577,25 @@ describe("a draft the host opened for a publication whose result was never recor
     const closed = await closeRovaraPullRequests(w.h.deps, task);
     expect(draft().state).toBe("closed");
     expect(closed.closed).toBeGreaterThanOrEqual(1);
+  });
+
+  it("a draft the host could not close when the task closed is counted as failed, so the close is tried again and closes it (and the task close itself is as it was)", async () => {
+    const { w, draft } = await unrecordedDraft();
+    const task = await w.current();
+    const codeHost = (await w.world.host.repository("web", 1, "ui", ORG))!.codeHost;
+    const away = vi.spyOn(codeHost, "openChangeRequestOf").mockRejectedValueOnce(new Error("the host is away"));
+    const first = await closeTracked(w.h.deps, task);
+    expect(away).toHaveBeenCalledTimes(1);
+    // The tracked pull request of the other repository is closed; only the draft the host could not be asked about is failed.
+    expect(first).toMatchObject({ failed: 1 });
+    expect(draft().state).toBe("open");
+    expect(await w.h.store.get(closePullRequestsPendingKey(ORG, task.taskId))).toMatchObject({ attempts: 1 });
+    // The task is closed by now (the step runs after the close); the next pass of the retry finds the marker, asks again, and the host answers.
+    await w.h.store.update({ key: taskKey(task.taskId), ops: [change.set(["closedAt"], new Date(w.clock.ms).toISOString())] });
+    const counts = await retryPullRequestCloses(w.h.deps, w.clock.ms + 10 * 60_000);
+    expect(counts).toMatchObject({ tried: 1, cleared: 1 });
+    expect(draft().state).toBe("closed");
+    expect(await w.h.store.get(closePullRequestsPendingKey(ORG, task.taskId))).toBeUndefined();
   });
 
   it("closing the task leaves it open when a person marked it ready", async () => {

@@ -153,6 +153,15 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   return settled(deps, row, accepted.result);
 }
 
+/** Why an earlier draft is not Rovara's to close any more (it is a person's now, or no longer the checked code), or undefined when it is still exactly the draft Rovara opened. */
+async function draftLeftBecause(deps: TaskFlowDeps, host: CodeHost, record: PullRequestRecord, ref: ChangeRequestRef, status: Awaited<ReturnType<CodeHost["changeRequestStatus"]>>): Promise<string | undefined> {
+  if (status.state !== "open") return `it is ${status.state}`;
+  if (!status.draft) return "it was marked ready";
+  if (status.headRevision !== record.expectedHeadCommit) return "someone pushed to it";
+  if (status.reviews.length > 0) return "it has reviews";
+  return takenUp(host, record, ref, status.requestedReviewers, scopeOf(deps));
+}
+
 /**
  * A publication that was interrupted after its draft was opened (the worker's result was lost) leaves a draft nobody tracks. Before the owner's Retry opens another from a new branch, the draft an
  * earlier failed attempt of this very publication opened, and that the workflow never registered, is READ at the host first: it is closed only when it is still a draft, open, and at the commit
@@ -169,8 +178,7 @@ async function closeOrphanedDrafts(deps: TaskFlowDeps, task: TaskRecord, workflo
     const key = pullRequestRecordKey(location.workspaceKey, repositoryId, record.number);
     try {
       const status = await host.changeRequestStatus(ref, scopeOf(deps));
-      const why = status.state !== "open" ? `it is ${status.state}` : !status.draft ? "it was marked ready" : status.headRevision !== record.expectedHeadCommit ? "someone pushed to it" : status.reviews.length > 0 ? "it has reviews"
-        : await takenUp(host, record, ref, status.requestedReviewers, scopeOf(deps));
+      const why = await draftLeftBecause(deps, host, record, ref, status);
       if (why !== undefined) {
         await deps.store.update({ key, ops: [change.set("leftOpen", `Rovara did not close this earlier draft: ${why}.`), change.set("updatedAt", iso(deps))], condition: when.present() });
         log(deps, { event: "build_step.orphaned_draft_left", taskId: task.taskId, number: record.number, why });
@@ -359,6 +367,20 @@ async function judgeRiskAtOnce(deps: TaskFlowDeps, taskId: string, registered: P
   }
 }
 
+/** What the commit that registered a pull request leaves to do: the branch is Rovara's alone, the diff is kept at the head recorded, the risk is judged once the last repository has its pull request, and the next repository's publication starts. */
+async function afterRegistered(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, input: { host: CodeHost; repositoryUrl: string; repositoryId: string; number: number; headSha: string; branch: string; candidateDigest: string; now: string }): Promise<void> {
+  // Rovara created this branch and opened its pull request: from now on a pass may tell whether anyone else wrote to it. Created once, so a repeat leaves it as it is.
+  await openBranchWriters(deps.store, { orgId: deps.companyId, repositoryId: input.repositoryId, branch: input.branch }, input.now);
+  // What the host says this pull request changes, kept now at the head just recorded, by the publication itself: the description's tier then never waits on a later pass's allowance (`recordPublishedDiff`).
+  await recordPublishedDiff(deps, task, { host: input.host, repositoryUrl: input.repositoryUrl, repositoryId: input.repositoryId, number: input.number, headSha: input.headSha, candidateDigest: input.candidateDigest });
+  // The description was written before the host could say which files changed, so it says the risk is not judged yet. Once the last repository has its pull request, judge it now and rewrite the description,
+  // so a person who opens the pull request straight away does not read "not judged yet" until the sweep's next turn.
+  await judgeRiskAtOnce(deps, task.taskId, next);
+  if (next.stage === "PULL_REQUEST" && next.state === "READY") {
+    await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PUBLISH" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "PUBLISH", error: error instanceof Error ? error.name : "unknown" }));
+  }
+}
+
 /**
  * After a publication ended. Failed: the task stops with Retry opening the pull request, and nothing starts it again by itself. Succeeded: the worker's result is read against the record the
  * callback wrote and against the host once more; the pull request is registered with the workflow, linked back to the task, its head indexed, the branch recorded as Rovara's alone
@@ -418,16 +440,7 @@ async function recordPublishedOnce(deps: TaskFlowDeps, task: TaskRecord, operati
     ];
     // The list of pull requests is written whole, and the merge sweep confirms one of them open without moving the revision: it is written only over the list this registration was built from.
     if (!(await commitWorkflow(deps, task, next, items, [], pullRequestsAre(workflow)))) return "refused";
-    // Rovara created this branch and opened its pull request: from now on a pass may tell whether anyone else wrote to it. Created once, so a repeat leaves it as it is.
-    await openBranchWriters(deps.store, { orgId: deps.companyId, repositoryId: published.data.repository, branch: recorded.headBranch }, now);
-    // What the host says this pull request changes, kept now at the head just recorded, by the publication itself: the description's tier then never waits on a later pass's allowance (`recordPublishedDiff`).
-    await recordPublishedDiff(deps, task, { host, repositoryUrl: definition.url, repositoryId: published.data.repository, number: published.data.number, headSha: recorded.expectedHeadCommit, candidateDigest: workflow.candidate.digest });
-    // The description was written before the host could say which files changed, so it says the risk is not judged yet. Once the last repository has its pull request, judge it now and rewrite the description,
-    // so a person who opens the pull request straight away does not read "not judged yet" until the sweep's next turn.
-    await judgeRiskAtOnce(deps, task.taskId, next);
-    if (next.stage === "PULL_REQUEST" && next.state === "READY") {
-      await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PUBLISH" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "PUBLISH", error: error instanceof Error ? error.name : "unknown" }));
-    }
+    await afterRegistered(deps, task, next, { host, repositoryUrl: definition.url, repositoryId: published.data.repository, number: published.data.number, headSha: recorded.expectedHeadCommit, branch: recorded.headBranch, candidateDigest: workflow.candidate.digest, now });
   } catch (error) {
     // The result could not be believed: the task stops with Retry; the pull request, if one was opened, was closed by the callback when it was not the checked code.
     log(deps, { event: "build_step.publication_not_recorded", taskId: task.taskId, operationId: operation.id, error: error instanceof Error ? error.name : "unknown" });
