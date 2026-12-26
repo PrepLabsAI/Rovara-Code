@@ -43,7 +43,7 @@ export function createPullRequestVerdictSource(deps: TaskFlowDeps): PullRequestV
       const files = look.state === "found" ? look.row.read : undefined;
       const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, look);
       // OP-EVIDENCE-HOLD 1226: an input of the proof that could not be read is no verdict (as a list that could not be read): a Check is never posted from a proof that may have lost a lowering.
-      if (inputs.proof?.readsFailed === true) return undefined;
+      if (inputs.proof?.readsFailed === true || inputs.linesFailed) return undefined;
       const lessonsUsed = await lessonsUsedOf(deps, task, input.repositoryId);
       const mergeOrderLines = await deps.mergeOrderLines?.(task, input.repositoryId).catch(() => []) ?? [];
       return workflowPullRequestCheckVerdict(task, workflow, inputs.plan?.text, descriptionContextOf(inputs, { ...(files === undefined ? {} : { changedFiles: files }), mergeOrderLines, lessonsUsed }));

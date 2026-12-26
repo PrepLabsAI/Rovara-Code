@@ -16,8 +16,7 @@ import { lookAtVerifiedRow } from "./verified-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
 import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
 import { runPackOf } from "../proof/evidence-lines.js";
-import { approvedCodingPlan } from "./plan-input.js";
-import { proofOfTaskInputs, watchedProofInputs } from "./proof-inputs.js";
+import { planOfTask, proofOfTaskInputs, watchedProofInputs } from "./proof-inputs.js";
 import { watchedReads } from "./watched-reads.js";
 import { watchUnavailable } from "../read-unavailable.js";
 import { createHash } from "node:crypto";
@@ -66,12 +65,14 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
     if (checkResultsNotInYet(workflow)) return undefined;
-    const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
     // OP-HOLD 1225: the verified row is looked at ONCE; a look that FAILED is no count at all (the file list is unknown, so a requirement a page check proves would read Proven beside a list nobody read).
     const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest, workflow);
     if (look.state === "failed") return undefined;
     // OP-EVIDENCE-HOLD 1226: every input of the proof is read under the one watch (`proof-inputs.ts`); a read that FAILED is no count at all (a picture the run took that nobody could read would leave a row the picture check disagreed with Proven).
-    const read = await watchedProofInputs(deps, (watched, failures) => proofOfTaskInputs(watched, task, workflow, candidate.digest, { plan, failures, known: look }));
+    const read = await watchedProofInputs(deps, async (watched, failures) => {
+      const planRead = await planOfTask(watched, workflow, failures);
+      return proofOfTaskInputs(watched, task, workflow, candidate.digest, { plan: planRead.plan, planFailed: planRead.failed, failures, known: look });
+    });
     if (read.failures.length > 0) return undefined;
     const proof = read.value;
     const files = look.state === "found" ? look.row.read : undefined;
@@ -174,11 +175,11 @@ export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, work
   // A reader that keeps its own `catch` still says when it could not READ a part (`readUnavailable`): that is a failure of the read too.
   return await watchUnavailable((source) => { failures.push({ path: source, error: "unavailable" }); }, async () => {
   try {
-    const plan = await approvedCodingPlan(watched.artifacts, workflow).catch(() => undefined);
+    const planRead = await planOfTask(watched, workflow, failures);
     // The look is made on the plain store and names its own failure here (a read that did not answer is a failure of the whole read, all or nothing).
     const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest, workflow);
     if (look.state === "failed") failures.push({ path: "verified_files", error: "unreadable" });
-    const proof = await proofOfTaskInputs(watched, task, workflow, candidate.digest, { plan, failures, known: look });
+    const proof = await proofOfTaskInputs(watched, task, workflow, candidate.digest, { plan: planRead.plan, planFailed: planRead.failed, failures, known: look });
     const files = look.state === "found" ? look.row.read : undefined;
     const baseline = extra.baseline ?? await storedBaselineOf(watched, task, workflow);
     const summary = proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });

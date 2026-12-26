@@ -12,7 +12,7 @@ import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { watchUnavailable } from "../read-unavailable.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
-import { browserNotRunOfTask, browserPicturesOfTask, pageAssertionsOfTask, pageMeasureRunOfTask, proofContextWithBaseRuns, proofLedgerOfTask, signedInMeasureRowsOfTask, signedInRowsOfTask, statePicturesOfTask, type ApprovedPlan } from "./plan-input.js";
+import { approvedCodingPlan, browserNotRunOfTask, browserPicturesOfTask, pageAssertionsOfTask, pageMeasureRunOfTask, proofContextWithBaseRuns, proofLedgerOfTask, signedInMeasureRowsOfTask, signedInRowsOfTask, statePicturesOfTask, type ApprovedPlan } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 import type { VerifiedLook } from "./verified-files.js";
 import { watchedReads } from "./watched-reads.js";
@@ -43,13 +43,32 @@ export async function proofContextOfTask(deps: TaskFlowDeps, task: TaskRecord, w
     await signedInMeasureRowsOfTask(deps, task, candidateDigest, plan), await statePicturesOfTask(deps, task, candidateDigest));
 }
 
-/** `proofContextOfTask` with the task's kept reviews, held (`readsFailed`) when any read of the inputs failed. Call it inside `watchedProofInputs`, with its `watched` and `failures`. */
-export async function proofOfTaskInputs(watched: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, input: { plan: ApprovedPlan | undefined; failures: ReadonlyArray<InputFailure>; known?: VerifiedLook | undefined }): Promise<ProofContext | undefined> {
+/** The approved plan as one read of the gather. */
+export interface PlanRead { plan: ApprovedPlan | undefined; failed: boolean }
+
+/**
+ * The approved plan of the task's code, read under the watch. A task that truly has no plan (the workflow names none) has none: that is no failure. A plan the workflow names that could not be read (the store or the object did not answer,
+ * the document does not match its digest) is a failed read: it is reported to the watch and answered as `failed`, never as "no plan" (a plan that cannot be read lowers nothing, and a text, a count or a verdict taken from it would read
+ * every requirement as though there were none to prove).
+ */
+export async function planOfTask(watched: TaskFlowDeps, workflow: WorkflowSnapshot, failures: InputFailure[]): Promise<PlanRead> {
+  if (!workflow.artifacts.some((artifact) => artifact.type === "plan")) return { plan: undefined, failed: false };
+  try {
+    return { plan: await approvedCodingPlan(watched.artifacts, workflow), failed: false };
+  } catch (error) {
+    // A throw out of the reader is reported by the watch too; one the plan loader raised itself (a digest that does not match) only here.
+    failures.push({ path: "plan", error: errorNameOf(error) });
+    return { plan: undefined, failed: true };
+  }
+}
+
+/** `proofContextOfTask` with the task's kept reviews, held (`readsFailed`) when any read of the inputs failed. Call it inside `watchedProofInputs`, with its `watched` and `failures`, and the plan as `planOfTask` read it. */
+export async function proofOfTaskInputs(watched: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, input: { plan: ApprovedPlan | undefined; planFailed?: boolean; failures: ReadonlyArray<InputFailure>; known?: VerifiedLook | undefined }): Promise<ProofContext | undefined> {
   const before = input.failures.length;
   const context = await proofContextOfTask(watched, task, workflow, candidateDigest, input.plan);
   // Only the reads of the INPUTS count here: the kept reviews' own reads hold an open task by their own watch (`proofWithKeptTestRules`), and the run pack a failed read says "no report" for in its own words (`run_inclusion_no_report`).
-  const inputsFailed = input.failures.length > before;
+  const inputsFailed = input.planFailed === true || input.failures.length > before;
   // Nothing to put the kept reviews on (no plan, no design review's context): a read that failed is still a failed read, and writes no text.
-  if (context === undefined) return inputsFailed ? { readsFailed: true } : undefined;
+  if (context === undefined) return inputsFailed ? { readsFailed: true, inputsFailed: true } : undefined;
   return proofWithKeptTestRules(watched, task, workflow, context, { ...(input.known === undefined ? {} : { verified: input.known }), ...(inputsFailed ? { inputsFailed: true as const } : {}) });
 }

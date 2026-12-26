@@ -378,13 +378,15 @@ const withOwedReviews = (proof: ProofContext, state: ReviewsOwedState | readonly
 };
 
 /**
- * What a read that FAILED does to the context: a failed read of the proof's own records holds every requirement (fail closed) while the task is open; OP-EVIDENCE-HOLD 1226: a failed read of an INPUT of the proof (the browser run's pictures, the
+ * What a read that FAILED does to the context: a failed read of the proof's own records holds every requirement (fail closed); OP-EVIDENCE-HOLD 1226: so does a failed read of an INPUT of the proof (the browser run's pictures, the
  * page and measure verdicts, the plan's dry run) holds them for a task that ended too (it then reads "Couldn't check"), because any of them may have lowered a requirement. Nothing failed: the owed state as it was read.
  */
 function withReadsHeld(proof: ProofContext, input: { storeReads: { failed: boolean; threw: boolean }; inputsFailed: boolean; ended: boolean; state: ReviewsOwedState }): ProofContext {
   const { storeReads, inputsFailed, ended, state } = input;
-  const storeHeld = (storeReads.failed || storeReads.threw) && !ended;
-  const holdAll = (storeReads.failed && !ended) || inputsFailed;
+  // OP-HOLD 1225 skipped a failed read for a task that ended (a hold read "being reviewed" for good there, with nothing to ask). It now holds an ended task too, in the words of an ended task ("Couldn't check", `withEndedReviews`) and for that read only:
+  // a kept disagreement the failed read would have shown must never leave a row Proven. A task that ended with every read WORKING is not held (its owed state is `NONE_OWED`, as before).
+  const storeHeld = storeReads.failed || storeReads.threw;
+  const holdAll = storeReads.failed || inputsFailed;
   return withOwedReviews(proof, holdAll ? { owed: allRequirementIdsOf(proof), neverAsked: [] } : state, ended, storeHeld || inputsFailed, inputsFailed);
 }
 

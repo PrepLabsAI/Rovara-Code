@@ -19,11 +19,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   VISION_CALL_PICTURE_BYTES_MAX, VISION_PICTURE_BYTES_MAX, VISION_PICTURE_SIDE_MAX, VISION_PICTURES_PER_CALL_MAX, VISION_REASONS, VISION_REVIEW_BUDGET, VISION_VIEWPORT_WORDS,
-  change, companyScoped, jpegSizeOf, parseVisionAnswer, readVisionRowOutcome, visionPictureTokens, when,
+  change, companyScoped, jpegSizeOf, parseVisionAnswer, readVisionRowOutcome, visionLoweredResult, visionPictureTokens, visionSignalOf, when,
   type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionPictureRead, type VisionReads, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { visionAsksOf, visionSkipsOf, type VisionAsk, type VisionNewOnlyReason, type VisionPictureState } from "../proof/vision-asks.js";
+import { visionAskableCountOf, visionAsksOf, visionSkipsOf, type VisionAsk, type VisionNewOnlyReason, type VisionPictureState } from "../proof/vision-asks.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -327,6 +327,12 @@ export async function readKeptVisionReads(deps: Pick<TaskFlowDeps, "store">, wor
   return Object.keys(kept.reads).length === 0 ? undefined : kept.reads;
 }
 
+/** The kept reads that lower a Proven row (the picture check disagreed), as the field of a proof; nothing when there is none. */
+function keptDisagreements(kept: KeptVision): { visionReads?: VisionReads } {
+  const lowering = Object.entries(kept.reads).filter(([, outcome]) => visionLoweredResult("proven", visionSignalOf(outcome)) !== "proven");
+  return lowering.length === 0 ? {} : { visionReads: Object.fromEntries(lowering) };
+}
+
 /**
  * `proof` with the picture check of this code: its kept reads (`visionReads`), and the rows with pictures whose read is still owed (`visionOwed`: not settled), which the table holds as "being checked" when they are proven
  * (`vision-lower.ts`). Read for the workspace the caller already holds. A read that fails leaves it as it was. Never throws.
@@ -336,7 +342,10 @@ export async function readKeptVisionReads(deps: Pick<TaskFlowDeps, "store">, wor
 export async function proofWithVisionAt(store: TaskFlowDeps["store"], workspace: DocumentKey, digest: string | undefined, proof: ProofContext | undefined): Promise<ProofContext | undefined> {
   if (proof === undefined || digest === undefined || proof.plan === undefined) return proof;
   const rows = visionRowsOf(proof, digest);
-  if (rows.length === 0) return proof.visionOwed === undefined ? proof : { ...proof, visionOwed: undefined };
+  // OP-EVIDENCE-HOLD 1226: no row has pictures now (the browser's pictures are gone: expired or missing objects read as none), but a picture check that DISAGREED with a requirement of the plan's current words still lowers it: the kept
+  // disagreements ride on the proof as they did, and only those (a kept agreement or a failed read adds nothing here, so this can only lower a row, never raise or newly flag one).
+  if (rows.length === 0 && visionAskableCountOf(proof.plan) === 0) return { ...proof, visionOwed: undefined };
+  if (rows.length === 0) return { ...proof, ...keptDisagreements(await readKept(store, workspace, digest, new Map(flatClaims(proof.plan.claims).map((claim) => [claim.id, claim.text])))), visionOwed: undefined };
   try {
     const kept = await readKept(store, workspace, digest, new Map(rows.map((row) => [row.claimId, row.text])));
     const owed = rows.filter((row) => !visionReadSettled(kept.reads[row.claimId], kept.attempts[row.claimId] ?? 0)).map((row) => row.claimId);

@@ -110,7 +110,9 @@ describe("the verdict source", () => {
     expect(ORG).toBe(TEST_COMPANY);
   });
   // Mutants S3a / S3b: each company guard alone must stop the read, so neither is only a second line of defence that the other hides.
-  const reads = <T extends object>(store: T, log: string[]): T => new Proxy(store, { get: (target, key) => (key === "get" ? async (k: { pk: string; sk: string }) => { log.push(`${k.pk}|${k.sk}`); return ((target as unknown as { get: (x: unknown) => Promise<unknown> }).get).call(target, k); } : (Reflect.get(target, key) as unknown)) });
+  // The store's other methods run on the store itself (a method called on the proxy has no access to the store's private state: its failure used to be swallowed as "no line", and is now a read that failed).
+  const bound = (value: unknown, target: object): unknown => (typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value);
+  const reads = <T extends object>(store: T, log: string[]): T => new Proxy(store, { get: (target, key) => (key === "get" ? async (k: { pk: string; sk: string }) => { log.push(`${k.pk}|${k.sk}`); return ((target as unknown as { get: (x: unknown) => Promise<unknown> }).get).call(target, k); } : bound(Reflect.get(target, key), target)) });
   it("a Check for another company's task reads nothing at all (the input's company guard)", async () => {
     const w = await world();
     const log: string[] = [];

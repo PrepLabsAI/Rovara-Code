@@ -166,6 +166,14 @@ async function settledWithNothingNoted(w: ReturnType<typeof world>, pictures: "n
   const workspace = await followUpCutOff(w);
   w.advance(TEST_REVIEW_QUIET_MS + 1);
   await verifyPublishedChanges(w.deps, w.task);
+  if (pictures === "fault") {
+    // OP-EVIDENCE-HOLD 1226: while the pictures cannot be READ nothing is asked and nothing ends (the proof is held); the reviews settle on the first pass that reads them (no picture taken: nothing for the check to note).
+    expect(await testReviewsState(w.deps, workspace, FOLLOW_UP.digest), "nothing is asked while an input cannot be read").not.toBe("settled");
+    expect(w.prompts).toHaveLength(0);
+    w.vision.pictures = "none";
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    await verifyPublishedChanges(w.deps, w.task);
+  }
   expect(await testReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("settled");
   expect(await visionReviewsState(w.deps, workspace, FOLLOW_UP.digest), "nothing noted").toBe("none");
   return workspace;

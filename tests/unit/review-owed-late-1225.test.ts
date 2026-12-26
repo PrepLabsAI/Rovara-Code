@@ -179,8 +179,8 @@ describe("B: a read that fails while a description is written", () => {
     expect(((await w.store.get(verifiedFilesKey(w.workspace, CODE.digest)))!)["descriptionPending"]).toEqual([]);
   });
 
-  // Kills: a retry with no end: the read keeps failing, and the description is tried again at most `DESCRIPTION_TRIES_MAX` times (the bound that exists), never written meanwhile.
-  it("a read that keeps failing: tried again at most DESCRIPTION_TRIES_MAX times, nothing written", async () => {
+  // Kills: a read that keeps failing using up the tries meant for a code host that keeps refusing (OP-EVIDENCE-HOLD 1226: a text not written because a read failed is no try; the limit of `DESCRIPTION_TRIES_MAX` stays for a host that fails, pinned in evidence-hold-round2-1226). It is asked of no host, written never, and written by the first pass that reads.
+  it("a read that keeps failing: no host is asked, no try is used, the text stays owed and is written once the read works", async () => {
     const w = await pageProved(answersFine, { noVerifiedRow: true });
     await keepTask(w);
     await putRecord(w);
@@ -192,13 +192,12 @@ describe("B: a read that fails while a description is written", () => {
     for (let minute = 0; minute < 3 * DESCRIPTION_TRIES_MAX; minute += 1) { w.advance(MINUTE); await verify(w); }
     expect(host.writes).toEqual([]);
     const row = (await w.store.get(verifiedFilesKey(w.workspace, CODE.digest)))!;
-    expect(row["descriptionTries"]).toBe(DESCRIPTION_TRIES_MAX);
+    expect(row["descriptionTries"]).toBe(0);
     expect(row["descriptionPending"]).toEqual([1]);
-    // Past the bound the description is not tried again: the row says so and stays as it is.
-    for (let minute = 0; minute < 5; minute += 1) { w.advance(MINUTE); await verify(w); }
     store.get = get;
-    expect(host.writes).toEqual([]);
-    expect(((await w.store.get(verifiedFilesKey(w.workspace, CODE.digest)))!)["descriptionTries"]).toBe(DESCRIPTION_TRIES_MAX);
+    for (let minute = 0; minute < 8; minute += 1) await w.minute();
+    expect(host.writes.length, "written by the first pass that reads").toBeGreaterThan(0);
+    expect(((await w.store.get(verifiedFilesKey(w.workspace, CODE.digest)))!)["descriptionPending"]).toEqual([]);
   });
 });
 
