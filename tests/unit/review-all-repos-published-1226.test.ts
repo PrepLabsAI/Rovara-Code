@@ -5,11 +5,13 @@ import { createCandidateManifest, mergeAskOf, PROOF_RULES_VERSION, type Workflow
 import { reviewOwedTestsOfTask, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { openPullRequest, recordPublished, startPublication } from "../../packages/broker/src/core/build-step/publish.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { prepareMerge } from "../../packages/broker/src/core/merge/index.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { toDocument, type OperationRecord, type WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { createStandingFactsSource } from "../../packages/broker/src/services/rovara-check.js";
+import { pressAsOwner } from "../support/merge-world.js";
 import { makeDue } from "../support/merge-due.js";
 import { answersFine, CHECK_1, FLAT, planOf } from "../support/review-owed-world-1225.js";
 import { host, ORG } from "../support/service-host.js";
@@ -71,7 +73,19 @@ async function world() {
   };
   const ask = async (): Promise<string | undefined> => { const facts = await createStandingFactsSource(w.h.deps)({ taskId: task.taskId, orgId: ORG } as never); return facts.proof.kind === "summary" ? mergeAskOf(facts.proof.summary).state : facts.proof.kind; };
   const row = async () => w.h.store.get(verifiedFilesKey((await workspaceKeys(w.h.deps, task.workspaceId)).workspaceKey, candidate.digest));
-  return { publish, round, ask, row, prompts, current };
+  /** The owner's press of Merge, once both pull requests are out of draft, their checks passed and they are approved, and the sweep has read that. */
+  const merge = async (): Promise<string> => {
+    for (const entry of (await current()).workflow!.pullRequests!) {
+      const model = models.get(entry.repositoryId)!;
+      if (model.getChangeRequest(String(entry.number)).draft) model.markReady(String(entry.number));
+      model.setChecks(entry.headSha!, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: "11" }]);
+      model.addReview(String(entry.number), { login: "priya", state: "APPROVED" });
+    }
+    for (let index = 0; index < 3; index += 1) await round();
+    return (await pressAsOwner(w.world.deps, await prepareMerge(w.world.deps, { taskId: task.taskId, requestId: w.world.requestId() }))).status;
+  };
+  const states = (): string[] => REPOS.map((repository) => { const requests = models.get(repository)!.changeRequests; return requests.at(-1)!.state; });
+  return { publish, round, ask, row, prompts, current, merge, states };
 }
 
 describe("a real publication of a change in two repositories", () => {
@@ -92,5 +106,7 @@ describe("a real publication of a change in two repositories", () => {
     expect(reviews).toHaveLength(1);
     for (const repository of REPOS) expect(reviews[0]).toContain(`GET /status in ${repository}`);
     expect(await w.ask()).toBe("proven");
+    expect(await w.merge()).toBe("MERGED");
+    expect(w.states()).toEqual(["merged", "merged"]);
   });
 });
