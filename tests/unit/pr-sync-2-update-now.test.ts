@@ -23,6 +23,7 @@ import { CONFLICT_FIX_STOPPED_RETRY, retryBlockedStep } from "../../packages/bro
 import { conflictFixStop } from "../../packages/broker/src/core/build-step/results.js";
 import { TASK_ID, wrapStore } from "../support/merge-world.js";
 import { ORG, OWNER, host } from "../support/service-host.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 
 afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.restoreAllMocks(); });
 
@@ -509,9 +510,9 @@ describe("OP-SYNC 1226: a merge of the base whose end the workflow refuses", () 
     const branch = w.pr.model.getChangeRequest(String(w.pr.number)).sourceBranch;
     const operation = { id: "op-sync-1", maintenance: { action: "sync", repository: "app", pullRequestNumber: w.pr.number, headBranch: branch, baseBranch: "main", expectedHeadCommit: w.pr.head, workflowSync: { baseCommit: "e".repeat(40), expectedHeadCommit: w.pr.head } } } as never;
     const result = { action: "sync", repository: "app", number: w.pr.number, url: w.pr.model.crUrl(String(w.pr.number)), state: "open", headBranch: branch, baseBranch: "main", previousCommit: w.pr.head, commit: w.pr.head, ...(conflicts === undefined ? {} : { conflicts }), checks: [], reconciled: true };
-    const end = (deps: typeof w.h.deps) => async () => recordMaintained(deps, (await readTask(w.h.deps, TASK_ID))!, operation, { status: "SUCCEEDED", outcome: { kind: "published", result } as never });
+    const end = (deps: typeof w.h.deps, which: unknown = operation) => async () => recordMaintained(deps, (await readTask(w.h.deps, TASK_ID))!, which as never, { status: "SUCCEEDED", outcome: { kind: "published", result } as never });
     const runs = async () => ((await w.trackingRow())?.["conflictRuns"] ?? []) as unknown[];
-    return { w, end, runs };
+    return { w, end, runs, operation };
   }
 
   it("a conflict result whose commit is refused is recorded on the task read again, and its round is kept in the history once", async () => {
@@ -541,6 +542,24 @@ describe("OP-SYNC 1226: a merge of the base whose end the workflow refuses", () 
     expect((await w.workflow()).branchSync).toBeUndefined();
     expect((await w.workflow()).fixSource).toBeUndefined();
     expect(await runs()).toHaveLength(0);
+  });
+
+  it("the end of an earlier merge, repeated after a newer merge of the same pull request began, leaves that merge alone (and keeps no round); the newer merge's own end is recorded", async () => {
+    const { w, end, runs, operation } = await ready(["src/a.ts"]);
+    const workspaceId = (await readTask(w.h.deps, TASK_ID))!.workspaceId;
+    // The merge world's workspace is not a record of its own: the operations are read from the workspace, so it is made one.
+    await w.h.store.put({ item: { ...workspaceKey(ORG, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId: ORG, orgId: ORG, ownerKey: "owner-1" } });
+    const keys = await workspaceKeys(w.h.deps, workspaceId);
+    const stored = (id: string, fence: number) => ({ ...keys.operationKey(id), entityType: "OPERATION", id, kind: "maintain", workspaceId, companyId: ORG, fence, status: "RUNNING", createdAt: new Date(w.clock.ms).toISOString(), maintenance: (operation as { maintenance: unknown }).maintenance });
+    await w.h.store.put({ item: stored("op-sync-old", 1) as never });
+    await w.h.store.put({ item: stored("op-sync-new", 2) as never });
+    const before = await w.workflow();
+    await end(w.h.deps, { ...(operation as object), kind: "maintain", id: "op-sync-old", workspaceId, fence: 1 })();
+    expect(await w.workflow()).toEqual(before);
+    expect(await runs()).toHaveLength(0);
+    await end(w.h.deps, { ...(operation as object), kind: "maintain", id: "op-sync-new", workspaceId, fence: 2 })();
+    expect(await w.workflow()).toMatchObject({ stage: "IMPLEMENT", fixSource: "conflict" });
+    expect(await runs()).toHaveLength(1);
   });
 
   it("a task closed, or moved off this merge, between the tries is left as it is and keeps no round", async () => {

@@ -19,6 +19,7 @@ import {
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
 import { branchSyncRequestId, keepRoundOrStop, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
 import { noteConflictFiles } from "../branch-sync/branch-note.js";
+import { hasNewerRun } from "./newer-run.js";
 import { conflictRunsFor, removeConflictRun } from "../branch-sync/conflict-progress.js";
 import { linkedChangeRequestKey } from "../proof/revert/linked-change-requests.js";
 import { recordPublishedDiff, riskFromFiles } from "./changed-files.js";
@@ -30,7 +31,8 @@ import type { MaintenanceExpectation, OperationRecord, TaskRecord } from "../tas
 import { acceptStep, commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { pullRequestsAre } from "../task-flow/flow-guard.js";
-import { readTask } from "../task-flow/reads.js";
+import type { StepOutcome } from "../task-flow/outcome.js";
+import { readTask, workspaceOperations } from "../task-flow/reads.js";
 import { announceTaskEnd, completedByMerge } from "../task-flow/task-end.js";
 import { closeAfterMerge } from "../task-flow/close.js";
 import { jsonOf, locate, settled, type Located, type RowRef } from "./start.js";
@@ -288,6 +290,8 @@ export async function recordMaintained(deps: TaskFlowDeps, task: TaskRecord, ope
   const maintenance = operation.maintenance;
   const workflow = task.workflow;
   if (maintenance === undefined || workflow === undefined || task.closedAt !== undefined) return;
+  // The end of an earlier run (repeated, or late) says nothing about the run the owner's Retry started since (asked again after every re-read below).
+  if (await hasNewerRun(deps, operation)) return;
   if (ended.status === "CANCELLED") {
     // A merge of the base that was stopped pushed nothing: the task waits for the merge as it did.
     if (maintenance.action === "sync" && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "RUNNING" && workflow.branchSync !== undefined) await commitWorkflow(deps, task, endWorkflowBranchSync(workflow, iso(deps)));
@@ -311,27 +315,46 @@ async function recordAppendedAsItIs(deps: TaskFlowDeps, task: TaskRecord, operat
     // A pull request that holds this candidate already was recorded by an earlier delivery of this result (the push of the next one may be running now).
     if (workflow === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "RUNNING" || workflow.candidate?.digest !== maintenance.workflowCandidate?.candidateDigest
       || workflow.pullRequests?.find((entry) => entry.repositoryId === maintenance.repository && entry.number === maintenance.pullRequestNumber)?.candidateDigest === workflow.candidate?.digest) return;
-    if (stop ? await commitWorkflow(deps, current, blockWorkflowPullRequestUpdate(workflow, { numbers: [maintenance.pullRequestNumber], cause: "PUSH_REFUSED", now: iso(deps) }))
-      : await recordAppended(deps, current, workflow, operation, ended) === "done") {
+    if (stop ? await stopPush(deps, current, workflow, operation) : await recordAppended(deps, current, workflow, operation, ended) === "done") {
       if (stop) log(deps, { event: "build_step.update_not_recorded", taskId: task.taskId, operationId: operation.id, attempts: PUBLICATION_HOLD_ATTEMPTS });
       return;
     }
     const fresh = await readTask(deps, task.taskId);
-    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return;
+    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined || await hasNewerRun(deps, operation)) return;
     current = fresh;
   }
   log(deps, { event: "build_step.update_not_stopped", taskId: task.taskId, operationId: operation.id });
 }
 
-/** "refused": the workflow moved since `task` was read, and nothing was written. */
-async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<"done" | "refused"> {
+/**
+ * The stop of a push whose end could not be recorded. The pull request's record gets the head the task holds back, as every other stop of a push does: it never keeps a head the workflow has not accepted. A push that
+ * did land is not lost by it: the owner's Retry recognises it from the host (`recordLandedPushes`: Rovara's own commit, a fast-forward of the held head, on the reviewed tree).
+ */
+async function stopPush(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord): Promise<boolean> {
+  if (!(await commitWorkflow(deps, task, blockWorkflowPullRequestUpdate(workflow, { numbers: [operation.maintenance!.pullRequestNumber], cause: "PUSH_REFUSED", now: iso(deps) })))) return false;
+  await restoreRecordHead(deps, task, operation);
+  return true;
+}
+
+/** A task stopped because the push of a reviewed fix could not be recorded or was refused: the push may have landed all the same (`recordWorkflowPullRequestUpdate` takes it from here). */
+const pushStopped = (workflow: WorkflowSnapshot): boolean => workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED" && workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed;
+
+/** Whether the workflow waits for the end of a push to be recorded: it is running it, or (the owner's Retry looking again) it was stopped for it. */
+const awaitsPushRecord = (workflow: WorkflowSnapshot, stopped: boolean): boolean => stopped ? pushStopped(workflow) : workflow.stage === "PULL_REQUEST" && workflow.state === "RUNNING";
+
+/**
+ * "refused": the workflow moved since `task` was read, and nothing was written. `onlyIfLanded` is the owner's Retry looking at a stopped push (`recordLandedPushes`): it records the push when the host shows exactly
+ * Rovara's own reviewed commit, and writes NOTHING otherwise (the stop it is looking at stays as it is; the Retry then goes on as it always did).
+ */
+async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended, onlyIfLanded = false): Promise<"done" | "refused"> {
   const maintenance = operation.maintenance!;
   const binding = maintenance.workflowCandidate;
-  if (binding === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "RUNNING" || workflow.candidate?.digest !== binding.candidateDigest) return "done";
+  if (binding === undefined || !awaitsPushRecord(workflow, onlyIfLanded) || workflow.candidate?.digest !== binding.candidateDigest) return "done";
   const pullRequest = workflow.pullRequests?.find((entry) => entry.repositoryId === maintenance.repository && entry.number === maintenance.pullRequestNumber);
   if (pullRequest === undefined) return "done";
   const now = iso(deps);
   const fail = async (cause?: WorkflowPullRequestUpdateCause): Promise<"done" | "refused"> => {
+    if (onlyIfLanded) return "done";
     const stopped = await commitWorkflow(deps, task, blockWorkflowPullRequestUpdate(workflow, { numbers: [pullRequest.number], ...(cause === undefined ? {} : { cause }), now }));
     // Refused: the caller reads the task again, and the record's head is still the one this run recorded.
     if (!stopped) return "refused";
@@ -383,7 +406,9 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
       return JSON.stringify(await host.commitParents(repositoryRef, head, scope)) === JSON.stringify(binding.mergeBaseCommit === undefined ? [maintenance.expectedHeadCommit] : [maintenance.expectedHeadCommit, binding.mergeBaseCommit]);
     } catch { return false; }
   };
-  const landed = onReviewedTree && (pushedCommit !== undefined ? head === pushedCommit && record?.expectedHeadCommit === head : record?.expectedHeadCommit === head || await parentsAreOurs())
+  // The run's own commit counts when the record already holds it, or when the host shows it as the fast-forward of the head the task recorded (the stop of a push that landed put the record's head back to the task's).
+  const recordedOrFastForward = async (): Promise<boolean> => record?.expectedHeadCommit === head || await parentsAreOurs();
+  const landed = onReviewedTree && (pushedCommit !== undefined ? head === pushedCommit && await recordedOrFastForward() : await recordedOrFastForward())
     && (binding.mergeBaseCommit === undefined || await parentsAreOurs());
   if (!landed || state === "closed") return fail(pushedCommit === undefined ? cause : "HEAD_MOVED");
   const updated = state === "merged"
@@ -413,6 +438,47 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
   }
   if (next.stage === "PULL_REQUEST" && next.state === "READY") await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PUBLISH" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "PUBLISH", error: error instanceof Error ? error.name : "unknown" }));
   return "done";
+}
+
+/**
+ * The owner's Retry of a stopped push, before it pushes anything: a push that DID land (its result could not be recorded) is recorded from the host, not pushed again. For each pull request still to be updated, the
+ * newest push Rovara's own run made for this candidate is looked at again (`recordAppended`, in its record-only form): the host must show exactly that run's commit, a fast-forward of the head the task holds, on the
+ * reviewed tree. Anything else (a person's commit, a head that moved) records nothing and the Retry goes on as it always did (its push checks the head again and stops with HEAD_MOVED). Never throws.
+ * "recorded": at least one push was recorded; "refused": the task moved while it was being recorded.
+ */
+export async function recordLandedPushes(deps: TaskFlowDeps, task: TaskRecord): Promise<"recorded" | "none" | "refused"> {
+  let current = task;
+  let recorded = false;
+  try {
+    for (const earlier of await landedPushCandidates(deps, task)) {
+      const workflow = current.workflow;
+      if (workflow === undefined) break;
+      const outcome = await recordAppended(deps, current, workflow, earlier, { status: "SUCCEEDED", outcome: (earlier.result as { outcome?: StepOutcome } | undefined)?.outcome }, true);
+      if (outcome === "refused") return "refused";
+      const fresh = await readTask(deps, task.taskId);
+      if (fresh?.workflow === undefined) break;
+      const was = workflow.pullRequests?.find((entry) => entry.number === earlier.maintenance!.pullRequestNumber && entry.repositoryId === earlier.maintenance!.repository);
+      const now = fresh.workflow.pullRequests?.find((entry) => entry.number === earlier.maintenance!.pullRequestNumber && entry.repositoryId === earlier.maintenance!.repository);
+      if (was?.headSha !== now?.headSha) recorded = true;
+      current = fresh;
+    }
+  } catch (error) {
+    log(deps, { event: "build_step.landed_push_not_read", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
+  return recorded ? "recorded" : "none";
+}
+
+/** The newest push run that succeeded for each pull request still to be updated to the task's candidate (the one whose result is looked at again). */
+async function landedPushCandidates(deps: TaskFlowDeps, task: TaskRecord): Promise<OperationRecord[]> {
+  const workflow = task.workflow;
+  const digest = workflow?.candidate?.digest;
+  if (workflow === undefined || digest === undefined) return [];
+  const stale = (workflow.pullRequests ?? []).filter((entry) => entry.candidateDigest !== digest && (entry.state === "OPEN" || entry.state === "UNKNOWN"));
+  const pushes = (await workspaceOperations(deps, task.workspaceId)).filter((operation) => operation.kind === "maintain" && operation.status === "SUCCEEDED" && operation.maintenance?.action === "append" && operation.maintenance.workflowCandidate?.candidateDigest === digest);
+  return stale.flatMap((entry) => {
+    const newest = pushes.filter((operation) => operation.maintenance!.repository === entry.repositoryId && operation.maintenance!.pullRequestNumber === entry.number).sort((left, right) => right.fence - left.fence)[0];
+    return newest === undefined ? [] : [newest];
+  });
 }
 
 /**
@@ -460,7 +526,7 @@ async function recordSyncedAsItIs(deps: TaskFlowDeps, task: TaskRecord, operatio
       return;
     }
     const fresh = await readTask(deps, task.taskId);
-    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return;
+    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined || await hasNewerRun(deps, operation)) return;
     current = fresh;
   }
   log(deps, { event: "build_step.sync_not_stopped", taskId: task.taskId, operationId: operation.id });

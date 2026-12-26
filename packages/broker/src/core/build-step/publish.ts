@@ -44,6 +44,7 @@ import { runPackOfTask, withRunPack } from "./run-pack.js";
 import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
 import { pullRequestRecordKey, taskOfOperation, type PullRequestRecord } from "./records.js";
 import { closeUntrackedDrafts, onPinnedBase, takenUp } from "./untracked-drafts.js";
+import { hasNewerRun } from "./newer-run.js";
 import { byOf, jsonOf, locate, settled, type RowRef } from "./start.js";
 import type { Ended } from "./results.js";
 
@@ -456,10 +457,12 @@ async function recordPublishedOnce(deps: TaskFlowDeps, task: TaskRecord, operati
  */
 export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<void> {
   let current = task;
+  // The end of an earlier run (repeated, or late) says nothing about the run the owner's Retry started since: asked again after every re-read, and the write is fenced on the revision read.
+  if (await hasNewerRun(deps, operation)) return;
   for (let attempt = 1; attempt <= PUBLICATION_HOLD_ATTEMPTS; attempt += 1) {
     if (await recordPublishedOnce(deps, current, operation, ended) === "done") return;
     const fresh = await readTask(deps, task.taskId);
-    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return;
+    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined || await hasNewerRun(deps, operation)) return;
     current = fresh;
   }
   log(deps, { event: "build_step.publication_not_registered", taskId: task.taskId, operationId: operation.id, attempts: PUBLICATION_HOLD_ATTEMPTS });
@@ -476,7 +479,7 @@ async function stopUnregistered(deps: TaskFlowDeps, task: TaskRecord, operation:
       || (workflow.pullRequests ?? []).some((entry) => entry.repositoryId === expected?.repository)) return;
     if (await blockPublication(deps, current, workflow, operation, iso(deps), { failure: "result_not_recorded", code: "STALE_FENCE" })) return;
     current = await readTask(deps, task.taskId);
-    if (current?.closedAt !== undefined || current?.closeOperationId !== undefined) return;
+    if (current?.closedAt !== undefined || current?.closeOperationId !== undefined || await hasNewerRun(deps, operation)) return;
   }
   log(deps, { event: "build_step.publication_not_stopped", taskId: task.taskId, operationId: operation.id });
 }

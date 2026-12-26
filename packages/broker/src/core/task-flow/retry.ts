@@ -14,6 +14,7 @@ import { requireRoomUnderCap, requireStartableWorkspace } from "./owner-round.js
 import { readWorkspace } from "./stage-machine.js";
 import { startFirstPrepareAgain } from "./re-prepare.js";
 import { iso } from "./support.js";
+import { recordLandedPushes } from "../build-step/maintain.js";
 import { startPublication } from "../build-step/publish.js";
 import { startChecksRerun, startReview } from "../build-step/start.js";
 
@@ -57,6 +58,23 @@ async function requireRoomForOwnerRetry(deps: TaskFlowDeps, task: TaskRecord, au
 }
 
 /**
+ * The Retry of a stopped push of an approved fix. A push that landed and could not be recorded is recorded now, from the host, not pushed again (`recordLandedPushes`); whatever is still to be pushed is due again, and its push
+ * checks the head again first.
+ */
+async function retryStoppedPush(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, now: string, by: string | undefined): Promise<boolean> {
+  const landed = await recordLandedPushes(deps, task);
+  if (landed === "refused") throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
+  const after = landed === "recorded" ? await readTask(deps, task.taskId) : task;
+  if (after?.workflow === undefined || after.workflow.blockReason !== WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) return true;
+  const { blockReason: _reason, pullRequestUpdateFailure: _failure, ...open } = after.workflow;
+  void _reason; void _failure;
+  const due = WorkflowSnapshotSchema.parse({ ...open, revision: after.workflow.revision + 1, stage: "PULL_REQUEST", state: "READY", updatedAt: now });
+  if (!(await commitWorkflow(deps, after, due, [dispatchRowItem(deps, after.taskId, due.revision, "PUBLISH", now, now, undefined, undefined, undefined, by)]))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
+  await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: due.revision, kind: "PUBLISH" });
+  return true;
+}
+
+/**
  * A block at the merge wait that a person's press lets Rovara go on from; false when the block is not one of them.
  * - The push of an approved fix to the open pull request stopped (its head moved, the push was refused): the fix is still the reviewed one, so it is due again, and the push checks the head again first.
  * - MARK-READY round 2: Rovara asked before changing the branch (it conflicts, or a CI fix waited for a person) or gave up bringing it up to date: the workflow waits for the merge again with the go-ahead for the heads
@@ -64,14 +82,7 @@ async function requireRoomForOwnerRetry(deps: TaskFlowDeps, task: TaskRecord, au
  */
 async function retryAtMergeWait(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, now: string, by: string | undefined): Promise<boolean> {
   if (workflow.stage !== "WAIT_FOR_MERGE") return false;
-  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) {
-    const { blockReason: _reason, pullRequestUpdateFailure: _failure, ...open } = workflow;
-    void _reason; void _failure;
-    const due = WorkflowSnapshotSchema.parse({ ...open, revision: workflow.revision + 1, stage: "PULL_REQUEST", state: "READY", updatedAt: now });
-    if (!(await commitWorkflow(deps, task, due, [dispatchRowItem(deps, task.taskId, due.revision, "PUBLISH", now, now, undefined, undefined, undefined, by)]))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
-    await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: due.revision, kind: "PUBLISH" });
-    return true;
-  }
+  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) return retryStoppedPush(deps, task, workflow, now, by);
   if (!workflowMergeWaitRetryOffered(workflow.blockReason)) return false;
   let again: WorkflowSnapshot;
   try { again = isCiFixRetryReason(workflow.blockReason) ? retryWorkflowCiFix(workflow, now) : retryWorkflowBranchSync(workflow, now); }

@@ -2,7 +2,7 @@
 // code. The end of the earlier run says nothing about that one: it must not stop it (the rule `isCurrentRun`, task-flow/stopped-step.ts, states for a stopped step). And a stop that offers Retry must be one Retry can get past.
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { change, createCandidateManifest, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, createCandidateManifest, registerWorkflowPullRequest, type WorkflowSnapshot } from "@agentx/contracts";
 import { startPublication, openPullRequest, recordPublished } from "../../packages/broker/src/core/build-step/publish.js";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
@@ -11,6 +11,9 @@ import { toDocument, type OperationRecord, type WorkspaceRecord } from "../../pa
 import { updatePullRequest } from "../../packages/broker/src/core/build-step/maintain.js";
 import { recordOperationResult } from "../../packages/broker/src/core/task-flow/results.js";
 import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
+import { runNotEndedCheck } from "../../packages/broker/src/core/e2e/publication-fence.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { codeHostForRecord } from "../../packages/broker/src/plugins/routing.js";
 import { takenUp } from "../../packages/broker/src/core/build-step/untracked-drafts.js";
 import { host, ORG } from "../support/service-host.js";
@@ -207,5 +210,172 @@ describe("whether a draft is still exactly the one Rovara opened", () => {
     model.update(id, { body: `${expected.body.replaceAll("\n", "\r\n")}\r\n` });
     expect(await why()).toBeUndefined();
     expect(await takenUp(codeHost, { ...expected, baseBranch: "release" }, { repository: { url: expected.repositoryUrl }, id, url: opened.url }, 0, { orgId: ORG })).toBe("its branch changed");
+  });
+});
+
+// OP-SYNC 1226 (F1, F2): the rule that the end of an earlier run is ignored is "a NEWER run of the same work exists", read again after every re-read; and a push that landed is recorded by the Retry, never a person's commit.
+const bumpFence = async (w: World): Promise<void> => {
+  const key = workspaceKey(ORG, w.task.workspaceId);
+  await w.h.store.update({ key, ops: [change.set("fence", ((await w.h.store.get(key))!["fence"] as number) + 1)] });
+};
+const newestOf = async (w: World, kind: "publish" | "maintain"): Promise<OperationRecord> => (await workspaceOperations(w.h.deps, w.task.workspaceId)).filter((entry) => entry.kind === kind).sort((left, right) => right.fence - left.fence)[0]!;
+
+describe("F1: the end of an earlier run, with no race at all, after the owner's Retry", () => {
+  it("a publication that was lost and comes back (its failed or interrupted end processed again) leaves the run Retry started alone", async () => {
+    const w = await world();
+    const earlier = await w.start();
+    await deliver(w, earlier, LOST);
+    expect((await w.current()).workflow!.state).toBe("BLOCKED");
+    expect(await retryPublication(w)).toBe("STARTED");
+    const revision = (await w.current()).workflow!.revision;
+    await recordPublished(w.h.deps, await w.current(), earlier, { status: "INTERRUPTED", error: "RUNTIME_UNAVAILABLE: lost" } as never);
+    expect(await deliver(w, earlier, LOST)).toEqual({ duplicate: true });
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "READY", revision });
+    await finishRetried(w, earlier);
+  });
+
+  it("the genuine end of the run Retry started IS recorded, also when another hold of the workspace took the next fence meanwhile (the rule is not the fence), and a repeat of it changes nothing", async () => {
+    const w = await world();
+    const earlier = await w.start();
+    await deliver(w, earlier, LOST);
+    expect(await retryPublication(w)).toBe("STARTED");
+    const next = await newestOf(w, "publish");
+    expect(next.id).not.toBe(earlier.id);
+    const result = w.ended(next, await openPullRequest(w.h.deps, next, w.callbackOf(next)));
+    await w.freeWorkspace(next);
+    await bumpFence(w);
+    await recordPublished(w.h.deps, await w.current(), next, result);
+    expect((await w.current()).workflow!.pullRequests!.map((entry) => entry.repositoryId)).toEqual(["app"]);
+    const registered = (await w.current()).workflow!;
+    await recordPublished(w.h.deps, await w.current(), next, result);
+    expect((await w.current()).workflow!.revision).toBe(registered.revision);
+  });
+
+  it("the end of an earlier push, repeated after Retry with no race, leaves the push Retry started alone; the new push's own result is recorded", async () => {
+    const { w, maintain, first, fix, result } = await fixRound();
+    w.models.get("app")!.branches.set(maintain.maintenance!.headBranch, first);
+    await deliver(w, maintain, LOST);
+    expect((await w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED" });
+    await retryStep(w);
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "RUNNING" });
+    const revision = (await w.current()).workflow!.revision;
+    expect(await deliver(w, maintain, LOST)).toEqual({ duplicate: true });
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "RUNNING", revision });
+    const next = await newestOf(w, "maintain");
+    expect(next.id).not.toBe(maintain.id);
+    w.models.get("app")!.branches.set(next.maintenance!.headBranch, fix);
+    await updatePullRequest(w.h.deps, next, { repository: "app", pullRequestNumber: next.maintenance!.pullRequestNumber, action: "append", headBranch: next.maintenance!.headBranch, baseBranch: next.maintenance!.baseBranch, previousCommit: first, commit: fix });
+    await deliver(w, next, result);
+    expect((await w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: [expect.objectContaining({ headSha: fix })] });
+  });
+});
+
+describe("the check that holds a publication's callback to its run", () => {
+  it("passes only for the run's own fence while it has not ended (a transaction beside it is refused for another fence, and once the run ended)", async () => {
+    const w = await world();
+    const operation = await w.start();
+    const key = (await workspaceKeys(w.h.deps, operation.workspaceId)).operationKey(operation.id);
+    expect((await w.h.store.transact([runNotEndedCheck(key, operation.fence)])).applied).toBe(true);
+    expect((await w.h.store.transact([runNotEndedCheck(key, operation.fence + 1)])).applied).toBe(false);
+    expect((await w.h.store.transact([runNotEndedCheck(key, operation.fence - 1)])).applied).toBe(false);
+    await w.h.store.put({ item: toDocument({ ...operation, status: "FAILED" } as never) });
+    expect((await w.h.store.transact([runNotEndedCheck(key, operation.fence)])).applied).toBe(false);
+  });
+});
+
+describe("a publication whose result is repeated", () => {
+  it("is recorded once: the same result again changes nothing, and a result with another number for the same repository is NOT taken for a repeat (it is judged, and fails closed)", async () => {
+    const w = await world();
+    const { operation, opened } = await w.publishFirst();
+    const registered = (await w.current()).workflow!;
+    expect(registered.pullRequests).toHaveLength(1);
+    const same = w.ended(operation, opened);
+    await recordPublished(w.h.deps, await w.current(), operation, same);
+    expect((await w.current()).workflow!.revision).toBe(registered.revision);
+    // Another number: no record of it exists, so it cannot be believed: the task stops with Retry, as an unbelievable result always did.
+    await recordPublished(w.h.deps, await w.current(), operation, w.ended(operation, { ...opened, number: opened.number + 50, url: `${opened.url}0` }));
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "BLOCKED" });
+  });
+
+  it("the stop of a publication that could not be registered is not made when the registration landed meanwhile (the guard of the stop)", async () => {
+    const w = await world();
+    const earlier = await w.start();
+    const opened = await openPullRequest(w.h.deps, earlier, w.callbackOf(earlier));
+    const result = w.ended(earlier, opened);
+    const race = beforeTaskWrite(w, 1, async () => {
+      await moveRevision(w);
+      if (race.fired() < 3) return;
+      const task = await w.current();
+      const next = registerWorkflowPullRequest(task.workflow!, { repositoryId: "app", number: opened.number, url: opened.url, headSha: w.commits.get("app")!, headTreeSha: w.models.get("app")!.revision(w.commits.get("app")!).tree, candidateDigest: task.workflow!.candidate!.digest, required: true }, at);
+      await w.h.store.put({ item: toDocument({ ...task, workflow: next }) });
+    }, true);
+    try { await recordPublished(w.h.deps, await w.current(), earlier, result); } finally { race.restore(); }
+    expect(race.fired()).toBeGreaterThanOrEqual(3);
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "READY", pullRequests: [expect.objectContaining({ repositoryId: "app", number: opened.number })] });
+  });
+});
+
+describe("F2: a fix push that landed and whose record was refused", () => {
+  const stopped = async (reported?: string) => {
+    const f = await fixRound();
+    const result = reported === undefined ? f.result : { ...f.result, outcome: { ...f.result.outcome, result: { ...f.result.outcome.result, commit: reported } } };
+    if (reported === undefined) await f.push();
+    else f.w.models.get("app")!.branches.set(f.maintain.maintenance!.headBranch, reported);
+    const race = beforeTaskWrite(f.w, 1, async () => { if (race.fired() <= 3) await moveRevision(f.w); }, true);
+    try { await deliver(f.w, f.maintain, result); } finally { race.restore(); }
+    expect((await f.w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED" });
+    const number = (f.result.outcome.result as { number: number }).number;
+    const head = async () => (await f.w.h.store.get(pullRequestRecordKey(workspaceKey(ORG, f.w.task.workspaceId), "app", number)))!["expectedHeadCommit"];
+    return { ...f, head };
+  };
+
+  it("the stop gives the pull request's record the head the task holds (it never keeps a head the workflow has not accepted), and Retry records the landed push without pushing again", async () => {
+    const { w, head, first, fix, maintain } = await stopped();
+    expect(await head()).toBe(first);
+    const operations = (await workspaceOperations(w.h.deps, w.task.workspaceId)).filter((entry) => entry.kind === "maintain").length;
+    await retryStep(w);
+    expect(await head()).toBe(fix);
+    expect((await w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: [expect.objectContaining({ headSha: fix })] });
+    expect((await workspaceOperations(w.h.deps, w.task.workspaceId)).filter((entry) => entry.kind === "maintain")).toHaveLength(operations);
+    expect(maintain.id).toBeDefined();
+  });
+
+  it("a commit that is not Rovara's own (a person's, with the very same files) is never accepted: Retry stops with HEAD_MOVED as it does today, and nothing is recorded", async () => {
+    const { w, head, first, fix, maintain } = await stopped();
+    const model = w.models.get("app")!;
+    model.branches.set("person", first);
+    const theirs = model.commit("person", { "src/a.ts": "export const a = 99;\n" });
+    expect(model.revision(theirs).tree).toBe(model.revision(fix).tree);
+    expect(theirs).not.toBe(fix);
+    model.branches.set(maintain.maintenance!.headBranch, theirs);
+    await retryStep(w);
+    expect((await w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", pullRequestUpdateFailure: { cause: "HEAD_MOVED" }, pullRequests: [expect.objectContaining({ headSha: first })] });
+    expect(await head()).toBe(first);
+  });
+
+  it("a head that is on other files than the reviewed ones is not recorded either", async () => {
+    const { w, first, maintain } = await stopped();
+    const model = w.models.get("app")!;
+    model.branches.set("person", first);
+    const theirs = model.commit("person", { "src/a.ts": "export const a = 7;\n" });
+    model.branches.set(maintain.maintenance!.headBranch, theirs);
+    await retryStep(w);
+    expect((await w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequestUpdateFailure: { cause: "HEAD_MOVED" }, pullRequests: [expect.objectContaining({ headSha: first })] });
+  });
+
+  it("the run's commit is accepted only as the fast-forward of the head the task holds: one with a person's commit under it is not", async () => {
+    const f0 = await fixRound();
+    const model = f0.w.models.get("app")!;
+    model.branches.set("person", f0.first);
+    model.commit("person", { "src/a.ts": "export const a = 98;\n" });
+    const stacked = model.commit("person", { "src/a.ts": "export const a = 99;\n" });
+    expect(model.revision(stacked).tree).toBe(model.revision(f0.fix).tree);
+    const result = { ...f0.result, outcome: { ...f0.result.outcome, result: { ...f0.result.outcome.result, commit: stacked } } };
+    model.branches.set(f0.maintain.maintenance!.headBranch, stacked);
+    const race = beforeTaskWrite(f0.w, 1, async () => { if (race.fired() <= 3) await moveRevision(f0.w); }, true);
+    try { await deliver(f0.w, f0.maintain, result); } finally { race.restore(); }
+    expect((await f0.w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED" });
+    await retryStep(f0.w);
+    expect((await f0.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequestUpdateFailure: { cause: "HEAD_MOVED" }, pullRequests: [expect.objectContaining({ headSha: f0.first })] });
   });
 });
