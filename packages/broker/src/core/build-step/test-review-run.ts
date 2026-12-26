@@ -423,7 +423,8 @@ async function answersOfWholeChange(deps: Pick<TaskFlowDeps, "store" | "companyI
   if (row === undefined || !isSeveralRepositories(workflow) || workflow.candidate === undefined) return row;
   const look = known?.verified ?? await lookAtVerifiedRow(deps, task.workspaceId, workflow.candidate.digest, workflow);
   // "Missing" (no row, or a list of some of the repositories: a reader that looked with the workflow reads that as missing) and a half list both mean the answers were judged on part of the change: none is read as final.
-  return look.state === "found" && verifiedReadCovers(look.row, workflow) ? row : undefined;
+  // Not "no row": with a proof that has no rules stamp, no row reads as the time before the review rules (Proven with no review). An empty STALE row reads as asked again, as `readKeptRow` leaves one.
+  return look.state === "found" && verifiedReadCovers(look.row, workflow) ? row : { rules: { ...row.rules, reviews: {} }, attempts: {}, stale: true };
 }
 
 /**

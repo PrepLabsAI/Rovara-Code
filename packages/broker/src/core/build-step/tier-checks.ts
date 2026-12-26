@@ -217,7 +217,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // The gate's own read of the change at the pinned heads, once: the reviewer is given exactly its patch (the form `readReviewInput` gives), and the tier reads the head facts the same read returned.
     const read = await readTierInput(targets, scope, beforeRequest);
     // OP-ALLREPOS 1226: a change in several repositories is reviewed with the files of every repository it changed, or the host's proof that one is truly empty (`fileListsOf`); a list not known yet is read again, bounded (`filesNotListed`): the tier and its reviews are bound to every head, so they must be of every repository's code.
-    if ((await fileListsOf(workflow, read.diff.files, targets, scope, beforeRequest)).unknown.length > 0) return filesNotListed(deps, task, where, workflow.flow, at);
+    if ((await fileListsOf(workflow, read.diff.files, targets, scope, beforeRequest)).unknown.length > 0) return filesNotListed(deps, task, { ...where, level: where.level ?? owedLevel }, workflow.flow, at);
     const input = { ...reviewTextOf(read.diff), diff: read.diff };
     // A head the record has no tier for (a person's push, or one the post-push writer could not read) is tiered here, from the same files.
     const flow = workflow.flow;
