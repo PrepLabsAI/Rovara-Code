@@ -1,0 +1,55 @@
+// OP-EVIDENCE-HOLD 1226: the inputs of a task's proof are read in ONE place, under ONE watch, for every reader of it (the description, the "Rovara" Check's verdict, the task page's counts, the all-or-nothing record, the first description at publication).
+//
+// THE FAULT  Each input reader keeps its own `catch` so that an input that does not exist reads as "none" (`plan-input.ts`). The same `catch` also hid an input that could not be READ, and only `readProofOfTask` watched for that: the
+//            description and the counts took the failed read for "no pictures", so a requirement the picture check had disagreed with lost its lowering and read Proven (a requirement a failed page, measure or base-run read could have lowered
+//            read the same way).
+// THE RULE   A read that FAILED (threw, rejected, or said so with `readUnavailable`) holds every requirement for that read, by the path a failed read of the kept answers already took (`ProofContext.readsFailed`: every requirement is held
+//            as "being reviewed", or "Couldn't check" for a task that ended, and no text is written from it). "No seam", "none taken" and "nothing kept" answer undefined and are NOT failures. The hold is not kept anywhere: it is the read's own
+//            answer, so it ends with the next read that succeeds, and a missing optional input never holds a task.
+import type { WorkflowSnapshot } from "@agentx/contracts";
+import type { ProofContext } from "../proof/proof-section.js";
+import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
+import { watchUnavailable } from "../read-unavailable.js";
+import type { TaskFlowDeps } from "../task-flow/deps.js";
+import type { TaskRecord } from "../task-flow/records.js";
+import { browserNotRunOfTask, browserPicturesOfTask, pageAssertionsOfTask, pageMeasureRunOfTask, proofContextWithBaseRuns, proofLedgerOfTask, signedInMeasureRowsOfTask, signedInRowsOfTask, statePicturesOfTask, type ApprovedPlan } from "./plan-input.js";
+import { proofWithKeptTestRules } from "./test-review-run.js";
+import type { VerifiedLook } from "./verified-files.js";
+import { watchedReads } from "./watched-reads.js";
+
+/** One read that could not be made: where (the call), and the kind of error (never its message). */
+export interface InputFailure { path: string; error: string }
+
+const errorNameOf = (error: unknown): string => (error instanceof Error ? error.name : "unknown");
+
+/** Names failed reads in a reason: the call and the kind of error, at most three, never a message (a message may hold a name or a path). */
+export const inputFailureReason = (failures: ReadonlyArray<InputFailure>): string => [...new Set(failures.map((failure) => `${failure.path}:${failure.error}`))].slice(0, 3).join(",");
+
+/**
+ * Runs `run` on a view of the dependencies in which every call that fails is reported, and under the watch of `readUnavailable` (a reader that keeps its own `catch` and says so). `failures` is filled as the reads go, so `run` can
+ * hand it on (`proofOfTaskInputs`). A part that is simply absent (the call answers `undefined`) is never a failure.
+ */
+export async function watchedProofInputs<T>(deps: TaskFlowDeps, run: (watched: TaskFlowDeps, failures: InputFailure[]) => Promise<T>): Promise<{ value: T; failures: InputFailure[] }> {
+  const failures: InputFailure[] = [];
+  const watched = watchedReads(deps, (path, error) => { failures.push({ path, error: errorNameOf(error) }); });
+  const value = await watchUnavailable((source) => { failures.push({ path: source, error: "unavailable" }); }, () => run(watched, failures));
+  return { value, failures };
+}
+
+/** The proof context of the task's current code before the kept answers are put on it: the design review's, with what the plan, the browser run and the plan's dry run kept for exactly this code. The one gather every reader uses. */
+export async function proofContextOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, plan: ApprovedPlan | undefined): Promise<ProofContext | undefined> {
+  return proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan), await signedInRowsOfTask(deps, task, candidateDigest, plan),
+    await promptChecksOfTask(deps, task, candidateDigest), await browserNotRunOfTask(deps, task, candidateDigest), await browserPicturesOfTask(deps, task, candidateDigest), await proofLedgerOfTask(deps, task, candidateDigest, plan), await pageMeasureRunOfTask(deps, task, candidateDigest, plan),
+    await signedInMeasureRowsOfTask(deps, task, candidateDigest, plan), await statePicturesOfTask(deps, task, candidateDigest));
+}
+
+/** `proofContextOfTask` with the task's kept reviews, held (`readsFailed`) when any read of the inputs failed. Call it inside `watchedProofInputs`, with its `watched` and `failures`. */
+export async function proofOfTaskInputs(watched: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, input: { plan: ApprovedPlan | undefined; failures: ReadonlyArray<InputFailure>; known?: VerifiedLook | undefined }): Promise<ProofContext | undefined> {
+  const before = input.failures.length;
+  const context = await proofContextOfTask(watched, task, workflow, candidateDigest, input.plan);
+  // Only the reads of the INPUTS count here: the kept reviews' own reads hold an open task by their own watch (`proofWithKeptTestRules`), and the run pack a failed read says "no report" for in its own words (`run_inclusion_no_report`).
+  const inputsFailed = input.failures.length > before;
+  // Nothing to put the kept reviews on (no plan, no design review's context): a read that failed is still a failed read, and writes no text.
+  if (context === undefined) return inputsFailed ? { readsFailed: true } : undefined;
+  return proofWithKeptTestRules(watched, task, workflow, context, { ...(input.known === undefined ? {} : { verified: input.known }), ...(inputsFailed ? { inputsFailed: true as const } : {}) });
+}

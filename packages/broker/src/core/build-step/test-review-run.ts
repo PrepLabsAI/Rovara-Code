@@ -372,13 +372,24 @@ function holdOf(deps: { now?: TaskFlowDeps["now"] | undefined }, workflow: Parti
  * The owed set on the context: always SET (an earlier context's value never survives the spread), and absent-valued (`undefined`) when nothing is owed, so a context nothing is owed for compares as it always did. `ended`
  * (hole 5): the task has ended, so a review never asked reads "Couldn't check" (`withEndedReviews`); set on every read too, and absent when the task is open.
  */
-const withOwedReviews = (proof: ProofContext, state: ReviewsOwedState | readonly string[], ended = false, readsFailed = false): ProofContext => {
+const withOwedReviews = (proof: ProofContext, state: ReviewsOwedState | readonly string[], ended = false, readsFailed = false, inputsFailed = false): ProofContext => {
   const { owed, neverAsked, keepsProven } = Array.isArray(state) ? { owed: state as readonly string[], neverAsked: [] as readonly string[], keepsProven: undefined } : state as ReviewsOwedState;
-  return { ...proof, testReviewOwedKeepsProven: keepsProven === true && owed.length > 0 ? true : undefined, testReviewOwed: owed.length === 0 ? undefined : owed, testReviewNeverAsked: neverAsked.length === 0 ? undefined : neverAsked, taskEnded: ended ? true : undefined, readsFailed: readsFailed ? true : undefined };
+  return { ...proof, testReviewOwedKeepsProven: keepsProven === true && owed.length > 0 ? true : undefined, testReviewOwed: owed.length === 0 ? undefined : owed, testReviewNeverAsked: neverAsked.length === 0 ? undefined : neverAsked, taskEnded: ended ? true : undefined, readsFailed: readsFailed ? true : undefined, inputsFailed: inputsFailed ? true : undefined };
 };
 
+/**
+ * What a read that FAILED does to the context: a failed read of the proof's own records holds every requirement (fail closed) while the task is open; OP-EVIDENCE-HOLD 1226: a failed read of an INPUT of the proof (the browser run's pictures, the
+ * page and measure verdicts, the plan's dry run) holds them for a task that ended too (it then reads "Couldn't check"), because any of them may have lowered a requirement. Nothing failed: the owed state as it was read.
+ */
+function withReadsHeld(proof: ProofContext, input: { storeReads: { failed: boolean; threw: boolean }; inputsFailed: boolean; ended: boolean; state: ReviewsOwedState }): ProofContext {
+  const { storeReads, inputsFailed, ended, state } = input;
+  const storeHeld = (storeReads.failed || storeReads.threw) && !ended;
+  const holdAll = (storeReads.failed && !ended) || inputsFailed;
+  return withOwedReviews(proof, holdAll ? { owed: allRequirementIdsOf(proof), neverAsked: [] } : state, ended, storeHeld || inputsFailed, inputsFailed);
+}
+
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
-export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined; artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: AskedTask, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<WorkflowSnapshot>, given: ProofContext | undefined, known?: { verified?: VerifiedLook | undefined }): Promise<ProofContext | undefined> {
+export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined; artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: AskedTask, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<WorkflowSnapshot>, given: ProofContext | undefined, known?: { verified?: VerifiedLook | undefined; inputsFailed?: true | undefined }): Promise<ProofContext | undefined> {
   const digest = workflow.candidate?.digest;
   if (given === undefined) return given;
   const ended = taskHasEnded(task, workflow);
@@ -407,11 +418,10 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     if (seen === undefined) return seen;
     let threw = false;
     const state = ended ? NONE_OWED : await reviewsOwedState(guarded, task, workflow, { proof: seen, row, stamped: (proofRulesOf(measured?.testProof) ?? 0) >= REVIEW_RULES_SINCE, known: known?.verified }).catch(() => { threw = true; return { owed: allRequirementIdsOf(seen), neverAsked: [] }; });
-    const readFailed = (failed.length > 0 || threw) && !ended;
-    return withOwedReviews(seen, failed.length > 0 && !ended ? { owed: allRequirementIdsOf(seen), neverAsked: [] } : state, ended, readFailed);
+    return withReadsHeld(seen, { storeReads: { failed: failed.length > 0, threw }, inputsFailed: known?.inputsFailed === true || given?.inputsFailed === true, ended, state });
   } catch {
     // The proof's own reads failed (the kept reviews, the test proof, the pictures): what the reviews say is not known, so no requirement reads as proven, and the next good read says what is owed.
-    return withOwedReviews(given, ended ? [] : allRequirementIdsOf(given), ended, !ended);
+    return withReadsHeld(given, { storeReads: { failed: true, threw: false }, inputsFailed: known?.inputsFailed === true || given?.inputsFailed === true, ended, state: NONE_OWED });
   }
 }
 

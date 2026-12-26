@@ -14,11 +14,10 @@ import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { verifiedChangedFiles } from "./changed-files.js";
 import { lookAtVerifiedRow } from "./verified-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
-import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
 import { runPackOf } from "../proof/evidence-lines.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
-import { proofWithKeptTestRules } from "./test-review-run.js";
+import { approvedCodingPlan } from "./plan-input.js";
+import { proofOfTaskInputs, watchedProofInputs } from "./proof-inputs.js";
 import { watchedReads } from "./watched-reads.js";
 import { watchUnavailable } from "../read-unavailable.js";
 import { createHash } from "node:crypto";
@@ -71,7 +70,10 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     // OP-HOLD 1225: the verified row is looked at ONCE; a look that FAILED is no count at all (the file list is unknown, so a requirement a page check proves would read Proven beside a list nobody read).
     const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest, workflow);
     if (look.state === "failed") return undefined;
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan), await pageMeasureRunOfTask(deps, task, candidate.digest, plan), await signedInMeasureRowsOfTask(deps, task, candidate.digest, plan), await statePicturesOfTask(deps, task, candidate.digest)), { verified: look });
+    // OP-EVIDENCE-HOLD 1226: every input of the proof is read under the one watch (`proof-inputs.ts`); a read that FAILED is no count at all (a picture the run took that nobody could read would leave a row the picture check disagreed with Proven).
+    const read = await watchedProofInputs(deps, (watched, failures) => proofOfTaskInputs(watched, task, workflow, candidate.digest, { plan, failures, known: look }));
+    if (read.failures.length > 0) return undefined;
+    const proof = read.value;
     const files = look.state === "found" ? look.row.read : undefined;
     // A documents-only change whose changed files the code host has not given yet: the count would read 0 now and change once the list is in (beta 1211), so none is sent until then.
     if (contentOnlyAwaitsFileList(workflow, files)) return undefined;
@@ -176,7 +178,7 @@ export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, work
     // The look is made on the plain store and names its own failure here (a read that did not answer is a failure of the whole read, all or nothing).
     const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest, workflow);
     if (look.state === "failed") failures.push({ path: "verified_files", error: "unreadable" });
-    const proof = await proofWithKeptTestRules(watched, task, workflow, await proofContextWithBaseRuns(watched.artifacts, workflow, await watched.designReview?.proofContext?.(watched, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(watched, task, candidate.digest, plan), await signedInRowsOfTask(watched, task, candidate.digest, plan), await promptChecksOfTask(watched, task, candidate.digest), await browserNotRunOfTask(watched, task, candidate.digest), await browserPicturesOfTask(watched, task, candidate.digest), await proofLedgerOfTask(watched, task, candidate.digest, plan), await pageMeasureRunOfTask(watched, task, candidate.digest, plan), await signedInMeasureRowsOfTask(watched, task, candidate.digest, plan), await statePicturesOfTask(watched, task, candidate.digest)), { verified: look });
+    const proof = await proofOfTaskInputs(watched, task, workflow, candidate.digest, { plan, failures, known: look });
     const files = look.state === "found" ? look.row.read : undefined;
     const baseline = extra.baseline ?? await storedBaselineOf(watched, task, workflow);
     const summary = proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });

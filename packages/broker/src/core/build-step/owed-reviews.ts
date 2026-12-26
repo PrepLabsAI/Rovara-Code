@@ -106,7 +106,8 @@ export const anyReviewHeld = (workflow: WorkflowSnapshot, proof: ProofContext | 
 export async function endHeldTestReviews(deps: TaskFlowDeps, workspace: DocumentKey, workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): Promise<number> {
   const digest = workflow.candidate?.digest;
   const held = testReviewHeldOf(workflow, proof, read);
-  if (held.length === 0 || digest === undefined || proof?.plan === undefined) return 0;
+  // OP-EVIDENCE-HOLD 1226: a hold made by a read that FAILED (`readsFailed`) is no row the table holds on its own: nothing is ended from it.
+  if (held.length === 0 || digest === undefined || proof?.plan === undefined || proof.readsFailed === true) return 0;
   const texts = claimTextsOf(proof.plan);
   const kept = await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), texts);
   if (kept === undefined) return 0;

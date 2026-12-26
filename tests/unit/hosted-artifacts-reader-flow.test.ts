@@ -262,6 +262,7 @@ const READERS: Record<string, string> = {
   "core/build-step/changed-files.ts": "ON: the approved plan's mocks flag unplanned mock sources in the PR risk; reportedChangedFiles is the laptop page's (no hosted caller)",
   "core/build-step/plan-input.ts": "ON: the coding step's and reviewers' approved plan (today hosted refuses WORKSPACE_NOT_READY / shows no plan)",
   "core/build-step/publish.ts": "ON: the PR body's plan section and mock lines",
+  "core/build-step/proof-inputs.ts": "ON: the one gather of the proof's inputs (the plan's dry run on the unchanged code rides on the context) for the description, the Check, the counts and the first text; a read that fails holds every requirement, never reads as no evidence",
   "core/build-step/requirement-proof.ts": "ON: the evidence index's requirement counts read the approved plan, the same table the PR body's Proven line is written from (a plan that cannot be read sends no counts)",
   "core/build-step/results.ts": "ON: the plan's predicted result for each proposed check (expectOnBase) decides which may read already failing after the change; a plan that cannot be read predicts nothing, so only a run of the test suite qualifies",
   "core/build-step/start.ts": "ON: general-fakes payload from the approved plan, the coding prompt, the review plan, and the eval request (first pass reads nothing)",
