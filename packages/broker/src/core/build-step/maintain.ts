@@ -1,4 +1,4 @@
-import { currentPublicationFence, publicationFenceBinding, assertCurrentPublicationFence, publicationTaskCheck, type PublicationFenceBinding } from "../e2e/publication-fence.js";
+import { currentPublicationFence, publicationFenceBinding, assertCurrentPublicationFence, publicationTaskCheck, holdCurrentPublication, type PublicationFenceBinding } from "../e2e/publication-fence.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L10, the build step: changes to a pull request Rovara already opened. Two moves, both a `maintain` operation on the task's own branch, onto the head the workflow recorded:
 //  - APPEND: the fix of a round (failing CI, a conflict) whose checks and reviews passed is pushed as exactly the reviewed tree on the task's pinned base (Cloud's
@@ -48,10 +48,6 @@ function reviewedUpdate(workflow: WorkflowSnapshot, at: string): WorkflowSnapsho
   const started = startWorkflowPullRequestUpdate(workflow, at);
   return workflow.definitionVersion === "1.1.0" ? riskFromFiles(started, undefined) : started;
 }
-function assertAppendRecorded(applied: boolean, action: MaintenanceExpectation["action"]): void {
-  if (!applied && action === "append") throw agentXError("STALE_FENCE", "publication authority moved before recording the update");
-}
-
 // ---- the push of an approved fix
 
 /** Pushes the fix whose checks and reviews passed to the pull request Rovara opened, one pull request at a time (the next is due when this one's result lands). */
@@ -168,17 +164,25 @@ export async function lockfilesToRegenerate(deps: TaskFlowDeps, task: TaskRecord
 
 // ---- the worker's update callback
 
-async function appendAuthority(deps: TaskFlowDeps, task: TaskRecord | undefined, expected: MaintenanceExpectation & PublicationFenceBinding, commit: string): Promise<readonly TransactItem[]> {
-  if (expected.action !== "append") return [];
+/** The checks an append is held to, on the task as it is now: still this publication and its complete authority. */
+async function appendItems(deps: TaskFlowDeps, expected: MaintenanceExpectation & PublicationFenceBinding, commit: string, task: TaskRecord | undefined): Promise<TransactItem[]> {
   const workflow = task?.workflow;
   const candidate = workflow?.candidate;
   const repository = candidate?.repositories.find((entry) => entry.repositoryId === expected.repository);
   if (task === undefined || workflow === undefined || task.closedAt !== undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "RUNNING"
     || candidate?.digest !== expected.workflowCandidate?.candidateDigest || repository?.treeSha !== expected.workflowCandidate?.treeSha) throw agentXError("STALE_FENCE", "the update is no longer the current publication");
-  const authority = await assertCurrentPublicationFence(deps, { ...task, workflow }, expected, expected.repository, commit);
-  const items = [publicationTaskCheck({ ...task, workflow }), ...authority];
-  if (!(await deps.store.transact(items)).applied) throw agentXError("STALE_FENCE", "publication authority moved before recording the update");
-  return items;
+  return [publicationTaskCheck({ ...task, workflow }), ...await assertCurrentPublicationFence(deps, { ...task, workflow }, expected, expected.repository, commit)];
+}
+
+/**
+ * An update (an append) is held to the publication's authority on the task as it is when the transaction runs (`holdCurrentPublication`): the merge sweep writes about the pull requests of a task that is
+ * waiting on them, and a fix round pushes to one of them. `write` is the transaction's own items (the record's update), or none for a check before the host is asked.
+ */
+async function holdAppend(deps: TaskFlowDeps, operation: OperationRecord, expected: MaintenanceExpectation & PublicationFenceBinding, commit: string, write: readonly TransactItem[] = []): Promise<boolean> {
+  if (expected.action !== "append") return write.length === 0 || (await deps.store.transact([...write])).applied;
+  await holdCurrentPublication(() => taskOfOperation(deps, operation), (task) => appendItems(deps, expected, commit, task),
+    async (items) => (await deps.store.transact([...write, ...items])).applied, "publication authority moved before recording the update");
+  return true;
 }
 
 /**
@@ -199,7 +203,7 @@ export async function updatePullRequest(deps: TaskFlowDeps, operation: Operation
   if (typeof input["commit"] !== "string" || !/^[a-f0-9]{40,64}$/u.test(input["commit"])) throw agentXError("CONFIG_INVALID", "updated pull request commit is invalid");
   const commit = input["commit"];
   const task = await taskOfOperation(deps, operation);
-  await appendAuthority(deps, task, expected, commit);
+  await holdAppend(deps, operation, expected, commit);
   const record = await pullRequestRecordOf(deps, operation.workspaceId, expected.repository, expected.pullRequestNumber);
   if (record === undefined) throw agentXError("NOT_FOUND", "the pull request is not known");
   if (record.expectedHeadCommit === commit) return { url: record.url, state: "open", reconciled: true };
@@ -231,10 +235,8 @@ export async function updatePullRequest(deps: TaskFlowDeps, operation: Operation
     key: pullRequestRecordKey((await workspaceKeys(deps, operation.workspaceId)).workspaceKey, expected.repository, expected.pullRequestNumber),
     ops: [change.set("expectedHeadCommit", commit), change.set("state", remote.state), change.set("updatedAt", iso(deps))], condition: when.eq("expectedHeadCommit", expected.expectedHeadCommit),
   };
-  const finalAuthority = await appendAuthority(deps, task, expected, commit);
-  const written = await deps.store.transact([update, ...finalAuthority]);
-  assertAppendRecorded(written.applied, expected.action);
-  return { url: remote.ref.url, state: remote.state, reconciled: !written.applied };
+  const applied = await holdAppend(deps, operation, expected, commit, [update]);
+  return { url: remote.ref.url, state: remote.state, reconciled: !applied };
 }
 
 // ---- the end of a maintain operation

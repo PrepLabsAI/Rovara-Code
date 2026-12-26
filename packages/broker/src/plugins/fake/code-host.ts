@@ -315,6 +315,12 @@ export class FakeCodeHost implements CodeHost {
     return ({ ref: this.ref(cr.id), reconciled, ...(cr.draftRefused && !reconciled ? { draftRefused: true as const } : {}) });
   }
 
+  async openChangeRequestOf(repository: RepositoryRef, sourceBranch: string, targetBranch: string, scope: HostScope): Promise<ChangeRequestRef | undefined> {
+    this.checkScope(scope);
+    const found = this.registered(repository).findOpen(sourceBranch, targetBranch);
+    return found === undefined ? undefined : this.ref(found.id);
+  }
+
   async getChangeRequest(ref: ChangeRequestRef, scope: HostScope): Promise<ChangeRequestDetails> {
     this.checkScope(scope);
     return (this.details(this.cr(ref)));

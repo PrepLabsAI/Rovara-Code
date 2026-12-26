@@ -1,4 +1,4 @@
-import { currentPublicationFence, publicationFenceBinding, assertCurrentPublicationFence, publicationTaskCheck, type PublicationFenceBinding } from "../e2e/publication-fence.js";
+import { currentPublicationFence, publicationFenceBinding, assertCurrentPublicationFence, publicationTaskCheck, holdCurrentPublication, PUBLICATION_HOLD_ATTEMPTS, type PublicationFenceBinding } from "../e2e/publication-fence.js";
 import { modelPickContext, picksOfTask } from "../task-flow/model-picks.js";
 import { modelPickLines as modelPickLinesOf } from "@agentx/contracts";
 import { assertPublicationGates } from "./publication-gates.js";
@@ -42,6 +42,7 @@ import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { runPackOfTask, withRunPack } from "./run-pack.js";
 import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
 import { pullRequestRecordKey, taskOfOperation, type PullRequestRecord } from "./records.js";
+import { closeUntrackedDrafts, onPinnedBase } from "./untracked-drafts.js";
 import { byOf, jsonOf, locate, settled, type RowRef } from "./start.js";
 import type { Ended } from "./results.js";
 
@@ -95,7 +96,7 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   const definition = project?.definition.repositories.find((entry) => entry.name === repository.repositoryId);
   if (project === undefined || definition === undefined) return settled(deps, row, "STALE");
   const host = codeHostForRecord(deps.codeHosts, definition); // an unknown host is refused here, before anything is claimed, with the router's sentence
-  if (ownerRetry && failedOperations.length > 0) await closeOrphanedDrafts(deps, task, workflow, host, definition.url, new Set(failedOperations.map((operation) => operation.id)), repository.repositoryId);
+  if (ownerRetry && failedOperations.length > 0) await closeOrphanedDrafts(deps, task, workflow, host, definition.url, failedOperations, repository.repositoryId);
   const receivedAt = iso(deps);
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const rovaraV2 = workflow.definitionVersion === "1.1.0";
@@ -153,7 +154,8 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
  * earlier failed attempt of this very publication opened, and that the workflow never registered, is READ at the host first: it is closed only when it is still a draft, open, and at the commit
  * Rovara recorded (so no person pushed to it and nobody marked it ready). Any other is left as it is, with the reason on its record and in the log: a person has taken it up.
  */
-async function closeOrphanedDrafts(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, host: CodeHost, repositoryUrl: string, failedOperationIds: ReadonlySet<string>, repositoryId: string): Promise<void> {
+async function closeOrphanedDrafts(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, host: CodeHost, repositoryUrl: string, failedOperations: readonly OperationRecord[], repositoryId: string): Promise<void> {
+  const failedOperationIds = new Set(failedOperations.map((operation) => operation.id));
   const location = await workspaceKeys(deps, task.workspaceId);
   const page = await deps.store.query({ pk: location.workspaceKey.pk, sk: { op: "beginsWith", prefix: `PULL_REQUEST#${repositoryId}#` }, limit: 50 });
   for (const item of page.items) {
@@ -175,31 +177,13 @@ async function closeOrphanedDrafts(deps: TaskFlowDeps, task: TaskRecord, workflo
       log(deps, { event: "build_step.orphaned_draft_not_closed", taskId: task.taskId, number: record.number, error: error instanceof Error ? error.name : "unknown" });
     }
   }
+  // A draft the host opened and nothing recorded has no row at all: it is found by the branch the failed operation opened it from (`closeUntrackedDraft`), under the same conditions.
+  await closeUntrackedDrafts(deps, task, host, failedOperations, new Set(page.items.map((item) => item["createdByOperationId"]).filter((id): id is string => typeof id === "string")));
 }
 
 // ---- the worker's pull request callback
 
 const ALLOWED = new Set(["repository", "repositoryUrl", "headBranch", "baseBranch", "commit", "title", "body", "checks"]);
-
-/** The change requests' ancestry walk: bounded, so a deep history cannot hold a callback. */
-const ANCESTRY_WALK_MAX = 512;
-
-async function onPinnedBase(host: CodeHost, repositoryUrl: string, commit: string, base: string | undefined, deps: Pick<TaskFlowDeps, "companyId">): Promise<boolean> {
-  if (base === undefined) return true;
-  const pending = [commit];
-  const seen = new Set<string>();
-  while (pending.length > 0 && seen.size < ANCESTRY_WALK_MAX) {
-    const current = pending.shift()!;
-    if (current === base) return true;
-    if (seen.has(current)) continue;
-    seen.add(current);
-    for (const parent of await host.commitParents({ url: repositoryUrl }, current, scopeOf(deps))) {
-      if (!/^[a-f0-9]{40,64}$/u.test(parent)) return false;
-      pending.push(parent);
-    }
-  }
-  return false;
-}
 
 /** A publication whose branch or opened change request is not the checked code: the task stops in plain words with Retry opening the pull request. Only a task still ready to publish its candidate. */
 async function blockUncheckedPublication(deps: TaskFlowDeps, operation: OperationRecord): Promise<void> {
@@ -224,8 +208,10 @@ async function publicationEffectItems(deps: TaskFlowDeps, task: TaskRecord, expe
   return [publicationTaskCheck(current), ...await assertCurrentPublicationFence(deps, current, expected, expected.repository, commit)];
 }
 
-async function checkPublicationEffect(deps: TaskFlowDeps, task: TaskRecord, expected: PublicationExpectation & PublicationFenceBinding, commit: string): Promise<void> {
-  if (!(await deps.store.transact(await publicationEffectItems(deps, task, expected, commit))).applied) throw agentXError("STALE_FENCE", "publication authority moved before opening the pull request");
+/** The callback's checks on the task as it is now: still the task this publication is for and not closing, and its complete authority (`publicationEffectItems`). */
+async function currentEffectItems(deps: TaskFlowDeps, operation: OperationRecord, expected: PublicationExpectation & PublicationFenceBinding, commit: string, task: TaskRecord | undefined): Promise<TransactItem[]> {
+  if (!publicationIsCurrent(deps, operation, task) || task === undefined || task.closeOperationId !== undefined) throw agentXError("STALE_FENCE", "this publication is no longer the task's current one");
+  return publicationEffectItems(deps, task, expected, commit);
 }
 
 function publicationIsCurrent(deps: TaskFlowDeps, operation: OperationRecord, task: TaskRecord | undefined): boolean {
@@ -237,13 +223,10 @@ function publicationIsCurrent(deps: TaskFlowDeps, operation: OperationRecord, ta
     && workflow.candidate?.repositories.find(entry => entry.repositoryId === expected.repository)?.treeSha === expected.expectedTreeSha;
 }
 
+/** The task as it is now, held to the publication's authority (`holdCurrentPublication`: a write that landed in between is read again, a changed authority is refused). */
 async function currentPublicationTask(deps: TaskFlowDeps, operation: OperationRecord, expected: PublicationExpectation & PublicationFenceBinding, commit: string): Promise<TaskRecord> {
-  const task = await taskOfOperation(deps, operation);
-  if (!publicationIsCurrent(deps, operation, task) || task === undefined) {
-    throw agentXError("STALE_FENCE", "this publication is no longer the task's current one");
-  }
-  await checkPublicationEffect(deps, task, expected, commit);
-  return task;
+  return holdCurrentPublication(() => taskOfOperation(deps, operation), (task) => currentEffectItems(deps, operation, expected, commit, task),
+    async (items) => (await deps.store.transact([...items])).applied, "publication authority moved before opening the pull request");
 }
 
 /**
@@ -300,7 +283,7 @@ async function openCheckedPullRequest(deps: TaskFlowDeps, operation: OperationRe
     await blockUncheckedPublication(deps, operation);
     throw agentXError("CALLBACK_FORBIDDEN", "the pushed commit is not the checked code");
   }
-  await checkPublicationEffect(deps, task, expected, commit);
+  await currentPublicationTask(deps, operation, expected, commit);
   // A workflow publication is always a draft: humans merge.
   at.step = "open";
   const reconciled = await host.reconcileChangeRequest({ repository: repositoryRef, sourceBranch: expected.headBranch, targetBranch: expected.baseBranch, title: expected.title, body: expected.body, draft: expected.draft }, scope);
@@ -328,13 +311,13 @@ async function openCheckedPullRequest(deps: TaskFlowDeps, operation: OperationRe
     eventId: `pull_request.opened:${operation.id}`, actor: { type: "person", id: task.developerId }, action: "pull_request.opened", subject: { type: "task", id: task.taskId },
     details: { repository: expected.repository, ...(repositoryKey === undefined ? {} : { repositoryKey }), number: String(number) },
   });
-  const finalAuthority = await publicationEffectItems(deps, task, expected, commit);
-  const written = await deps.store.transact([{ kind: "put", item: toDocument(record) }, ...audit, ...finalAuthority]);
-  if (!written.applied) {
+  // The record is held to the authority on the task as it is when it is written: a write that landed since this callback began (the merge sweep's, about the pull request before this one) is read again, not refused.
+  await holdCurrentPublication(() => taskOfOperation(deps, operation), (current) => currentEffectItems(deps, operation, expected, commit, current), async (authority) => {
+    if ((await deps.store.transact([{ kind: "put", item: toDocument(record) }, ...audit, ...authority])).applied) return true;
     // A repeated callback may already have recorded this occurrence. Never bypass a failed authority condition with an unconditional put.
     const prior = fromDocument<PullRequestRecord>(await deps.store.get({ pk: record.pk, sk: record.sk }));
-    if (prior?.createdByOperationId !== operation.id || prior.expectedHeadCommit !== commit) throw agentXError("STALE_FENCE", "publication authority moved before the pull request was recorded");
-  }
+    return prior?.createdByOperationId === operation.id && prior.expectedHeadCommit === commit;
+  }, "publication authority moved before the pull request was recorded");
   return { number, url: reconciled.ref.url, reconciled: reconciled.reconciled, draft: expected.draft && reconciled.draftRefused !== true };
 }
 
@@ -375,14 +358,14 @@ async function judgeRiskAtOnce(deps: TaskFlowDeps, taskId: string, registered: P
  * callback wrote and against the host once more; the pull request is registered with the workflow, linked back to the task, its head indexed, the branch recorded as Rovara's alone
  * (`openBranchWriters`), and merge tracking enrolled, all in one commit. The last repository's pull request moves the task on to wait for the merge.
  */
-export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<void> {
+async function recordPublishedOnce(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<"done" | "refused"> {
   const workflow = task.workflow;
   const expected = operation.publication;
-  if (workflow === undefined || workflow.candidate === undefined || expected === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "READY" || workflow.candidate?.digest !== expected.candidateDigest) return;
+  if (workflow === undefined || workflow.candidate === undefined || expected === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "READY" || workflow.candidate?.digest !== expected.candidateDigest) return "done";
   const now = iso(deps);
   if (ended.status !== "SUCCEEDED") {
     if (ended.status !== "CANCELLED") await blockPublication(deps, task, workflow, operation, now, endedFailureOf(ended));
-    return;
+    return "done";
   }
   try {
     const published = PullRequestResultSchema.safeParse(ended.outcome?.kind === "published" ? ended.outcome.result : undefined);
@@ -425,7 +408,7 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
       // C2: with its entry in the company's due index (woken, due now), in the same commit, so the company's next merge pass runs its first job.
       ...((workflow.pullRequests ?? []).length === 0 ? trackingRowItems(deps.companyId, task.taskId, now) : []),
     ];
-    if (!(await commitWorkflow(deps, task, next, items))) return;
+    if (!(await commitWorkflow(deps, task, next, items))) return "refused";
     // Rovara created this branch and opened its pull request: from now on a pass may tell whether anyone else wrote to it. Created once, so a repeat leaves it as it is.
     await openBranchWriters(deps.store, { orgId: deps.companyId, repositoryId: published.data.repository, branch: recorded.headBranch }, now);
     // What the host says this pull request changes, kept now at the head just recorded, by the publication itself: the description's tier then never waits on a later pass's allowance (`recordPublishedDiff`).
@@ -441,6 +424,23 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
     log(deps, { event: "build_step.publication_not_recorded", taskId: task.taskId, operationId: operation.id, error: error instanceof Error ? error.name : "unknown" });
     await blockPublication(deps, task, workflow, operation, now, { failure: "result_not_recorded", code: errorCodeOf(error) });
   }
+  return "done";
+}
+
+/**
+ * A registration the task's workflow refused (another writer moved it since this copy was read: an owner's action, the owed reviews, the risk judging) is not dropped: the task is read AGAIN and the whole
+ * recording runs on that copy (so a task that moved on, closed, or changed candidate is left as it is, exactly as before), a bounded number of times. One still refused after the last try is left as it
+ * always was (nothing written), and said in the log.
+ */
+export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<void> {
+  let current = task;
+  for (let attempt = 1; attempt <= PUBLICATION_HOLD_ATTEMPTS; attempt += 1) {
+    if (await recordPublishedOnce(deps, current, operation, ended) === "done") return;
+    const fresh = await readTask(deps, task.taskId);
+    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return;
+    current = fresh;
+  }
+  log(deps, { event: "build_step.publication_not_registered", taskId: task.taskId, operationId: operation.id, attempts: PUBLICATION_HOLD_ATTEMPTS });
 }
 
 /** Why a publication stopped the task, from a fixed list: the worker's run failed or was lost, its result could not be believed (the record, the host or the authority disagreed), or the pushed code was not the checked code. */

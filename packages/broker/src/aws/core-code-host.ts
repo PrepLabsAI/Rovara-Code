@@ -161,6 +161,12 @@ function scopedCodeSearch(client: GitHubCodeHostProvider, companyScope: (reposit
   return search === undefined ? {} : { searchCodePaths: async (url, words, scope, searchOptions) => search(url, words, await companyScope(url, scope), searchOptions) };
 }
 
+/** The read of the open pull request of a branch, where the client has it, for the company's own repository only. */
+function scopedBranchLookup(client: GitHubCodeHostProvider, companyScope: (repositoryUrl: unknown, scope: HostScope) => Promise<{ orgId: OrgId }>): Pick<GitHubCodeHostProvider, "findOpenPullRequestOfBranch"> {
+  const find = client.findOpenPullRequestOfBranch?.bind(client);
+  return find === undefined ? {} : { findOpenPullRequestOfBranch: async (url, headBranch, baseBranch, scope) => find(url, headBranch, baseBranch, await companyScope(url, scope)) };
+}
+
 /**
  * The App client behind the company rules (see the top of this file). Only the methods named here exist on the result: a method the client gains later is not served until it is
  * added here with its check.
@@ -242,7 +248,7 @@ export function companyScopedGitHubProvider(client: GitHubCodeHostProvider, opti
   if (getCommitChanges !== undefined) scoped.getCommitChanges = async (url, commit, scope, beforePage) => getCommitChanges(url, commit, await companyScope(url, scope), beforePage);
   const getCompareChanges = client.getCompareChanges?.bind(client);
   if (getCompareChanges !== undefined) scoped.getCompareChanges = async (url, base, head, scope, beforePage) => getCompareChanges(url, base, head, await companyScope(url, scope), beforePage);
-  Object.assign(scoped, scopedBaseBranchState(client, companyScope), scopedCodeSearch(client, companyScope));
+  Object.assign(scoped, scopedBaseBranchState(client, companyScope), scopedCodeSearch(client, companyScope), scopedBranchLookup(client, companyScope));
   const listPullRequestComments = client.listPullRequestComments?.bind(client);
   if (listPullRequestComments !== undefined) scoped.listPullRequestComments = async (url, number, page, scope, budget) => listPullRequestComments(url, number, page, await companyScope(url, scope), budget);
   const postPullRequestComment = client.postPullRequestComment?.bind(client);

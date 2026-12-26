@@ -686,6 +686,14 @@ export class GitHubAppCredentialProvider {
     }
   }
 
+  /** The pull request open now from `headBranch` into `baseBranch`, or undefined. Reads only (a token that can read pull requests, nothing that can open one). */
+  async findOpenPullRequestOfBranch(repositoryUrl: string, headBranch: string, baseBranch: string, scope: GitHubTokenScope): Promise<{ number: number; url: string } | undefined> {
+    const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
+    const token = await this.createInstallationToken(repository, { contents: "read", pull_requests: "read" }, scope);
+    const found = await this.findOpenPullRequest(repository, { repositoryUrl, headBranch, baseBranch, title: "" }, token);
+    return found === undefined ? undefined : { number: found.number, url: found.url };
+  }
+
   async getPullRequest(repositoryUrl: string, number: number, scope: GitHubTokenScope): Promise<GitHubPullRequestDetails> {
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
     const token = await this.diffTokenFor(repository, scope);
