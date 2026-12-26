@@ -13,6 +13,8 @@ import { watchUnavailable } from "../read-unavailable.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan, browserNotRunOfTask, browserPicturesOfTask, pageAssertionsOfTask, pageMeasureRunOfTask, proofContextWithBaseRuns, proofLedgerOfTask, signedInMeasureRowsOfTask, signedInRowsOfTask, statePicturesOfTask, type ApprovedPlan } from "./plan-input.js";
+import { planPageMeasuresOf } from "../proof/proof-table.js";
+import { promptChecksExpected } from "./prompt-checks-part.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 import type { VerifiedLook } from "./verified-files.js";
 import { watchedReads } from "./watched-reads.js";
@@ -36,11 +38,23 @@ export async function watchedProofInputs<T>(deps: TaskFlowDeps, run: (watched: T
   return { value, failures };
 }
 
+/**
+ * Which inputs the approved plan gives an answer a use. A read whose answer nothing would use is not made, so it can neither cost time nor hold a task (a plan that names no prompt check and a change that touched no AI code never needs the prompt checks'
+ * saved artifact: the dispatch carried none). Only a plan that is READ can say so: with no plan every input is read, as before.
+ */
+export function inputsUsedBy(plan: ApprovedPlan | undefined, workflow: WorkflowSnapshot): { promptChecks: boolean; page: boolean; measures: boolean; baseRuns: boolean } {
+  const structured = plan?.structured;
+  if (structured === undefined) return { promptChecks: plan !== undefined && promptChecksExpected(plan, workflow), page: true, measures: true, baseRuns: true };
+  const measures = planPageMeasuresOf(structured).length > 0;
+  return { promptChecks: promptChecksExpected(plan, workflow), page: (structured.pageChecks ?? []).length > 0 || measures, measures, baseRuns: (structured.checks?.proposed ?? []).length > 0 };
+}
+
 /** The proof context of the task's current code before the kept answers are put on it: the design review's, with what the plan, the browser run and the plan's dry run kept for exactly this code. The one gather every reader uses. */
 export async function proofContextOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, plan: ApprovedPlan | undefined): Promise<ProofContext | undefined> {
-  return proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan), await signedInRowsOfTask(deps, task, candidateDigest, plan),
-    await promptChecksOfTask(deps, task, candidateDigest), await browserNotRunOfTask(deps, task, candidateDigest), await browserPicturesOfTask(deps, task, candidateDigest), await proofLedgerOfTask(deps, task, candidateDigest, plan), await pageMeasureRunOfTask(deps, task, candidateDigest, plan),
-    await signedInMeasureRowsOfTask(deps, task, candidateDigest, plan), await statePicturesOfTask(deps, task, candidateDigest));
+  const used = inputsUsedBy(plan, workflow);
+  return proofContextWithBaseRuns(used.baseRuns ? deps.artifacts : undefined, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan), await signedInRowsOfTask(deps, task, candidateDigest, plan),
+    used.promptChecks ? await promptChecksOfTask(deps, task, candidateDigest) : undefined, used.page ? await browserNotRunOfTask(deps, task, candidateDigest) : undefined, await browserPicturesOfTask(deps, task, candidateDigest), await proofLedgerOfTask(deps, task, candidateDigest, plan), await pageMeasureRunOfTask(deps, task, candidateDigest, plan),
+    await signedInMeasureRowsOfTask(deps, task, candidateDigest, plan), used.measures ? await statePicturesOfTask(deps, task, candidateDigest) : undefined);
 }
 
 /** The approved plan as one read of the gather. */

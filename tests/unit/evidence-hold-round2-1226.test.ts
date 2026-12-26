@@ -4,14 +4,14 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { change, canonicalPlanJson, NOT_PROVEN_WHY_WORDS, when } from "@agentx/contracts";
 import { DISAGREES, FOLLOW_UP, HEAD, LOOK, PAGE_PLAN, PENDING, VISION_AGREES, drain, files, inputsOf, live, lookRow, pullRequest, taskId, workflowOf, world } from "../support/evidence-hold-world-1226.js";
-import { reviewOwedTestsOfTask, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_PRIORITY_WAITS_MAX, TEST_REVIEW_QUIET_MS, DESCRIPTION_TRIES_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { publishedDiffKey, reviewOwedTestsOfTask, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_PRIORITY_WAITS_MAX, TEST_REVIEW_QUIET_MS, DESCRIPTION_TRIES_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { requirementProofOf, readProofOfTask } from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { createPullRequestVerdictSource } from "../../packages/broker/src/core/build-step/pull-request-verdict.js";
 import { planOfTask, watchedProofInputs } from "../../packages/broker/src/core/build-step/proof-inputs.js";
 import { createCompanyArtifactReader } from "../../packages/broker/src/core-host/company-artifact-reader.js";
 import { promptChecksOfTask } from "../../packages/broker/src/core/proof/prompt-checks-reader.js";
 import { watchUnavailable } from "../../packages/broker/src/core/read-unavailable.js";
-import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { OPERATION_SK_PREFIX, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { ORG } from "../support/service-host.js";
 
@@ -21,14 +21,15 @@ const verdictOf = (w: W) => createPullRequestVerdictSource(w.deps)({ task: { org
 const ended = (): WorkflowSnapshot => ({ ...workflowOf(), pullRequests: [{ ...pullRequest, state: "MERGED" }] } as unknown as WorkflowSnapshot);
 
 /** The task's approved plan is a stored document the hosted reader reads from an object store: `fault.on` makes that read fail (the plan's own read, nothing else). */
-async function hostedPlan(w: W, l: Awaited<ReturnType<typeof live>>) {
-  const full = { ...PAGE_PLAN, notChanging: ["The other routes"], risks: ["None known"] };
+async function hostedPlan(w: W, l: Awaited<ReturnType<typeof live>>, plan: Record<string, unknown> = {}, tierReasons: Array<{ code: string }> = []) {
+  const full = { ...PAGE_PLAN, notChanging: ["The other routes"], risks: ["None known"], ...plan };
   const text = canonicalPlanJson(full);
   const sha = createHash("sha256").update(text).digest("hex");
   const key = "private/o/ws-1/plan-1.json";
   await w.store.put({ item: { ...l.workspace, id: "ws-1", ownerKey: "o", companyId: String(ORG) } });
-  const wf = { ...workflowOf(), artifacts: [{ type: "plan", format: "structured", objectKey: key, sha256: sha, version: 1, artifactId: "a" }], decisions: [{ decision: "APPROVE", artifactDigest: sha, source: "GATE" }] } as unknown as WorkflowSnapshot;
+  const wf = { ...workflowOf(), ...(tierReasons.length === 0 ? {} : { flow: { tier: { reasons: tierReasons } } }), artifacts: [{ type: "plan", format: "structured", objectKey: key, sha256: sha, version: 1, artifactId: "a" }], decisions: [{ decision: "APPROVE", artifactDigest: sha, source: "GATE" }] } as unknown as WorkflowSnapshot;
   (w.task as { workflow: WorkflowSnapshot }).workflow = wf;
+  Object.assign(w.task, { ownerKey: "o", companyId: ORG });
   await w.store.update({ key: taskKey(taskId), ops: [change.set("workflow", wf as never)], condition: when.present() });
   const fault = { on: false };
   D(w)["artifacts"] = createCompanyArtifactReader({ store: w.store, companyId: ORG, blobs: { get: async (k: string) => { if (k !== key) return undefined; if (fault.on) throw new Error("object store 503"); return new TextEncoder().encode(text); } } }) as never;
@@ -297,5 +298,77 @@ describe("8. a record the text names that cannot be read is no record there is n
     await drain(w);
     expect(w.bodies.length).toBeGreaterThan(written);
     expect(await l.pending()).toEqual([]);
+  });
+});
+
+/** The task's operations are slow to list (over the reader's time bound): a query for them takes `ms`. `queries` counts the asks. */
+function slowOperations(w: W, ms: number) {
+  const seen = { queries: 0 };
+  const store = w.store as unknown as { query(q: { sk?: { prefix?: string } }): Promise<unknown> };
+  const query = store.query.bind(w.store);
+  store.query = async (q) => {
+    if (q.sk?.prefix === OPERATION_SK_PREFIX) { seen.queries += 1; await new Promise((resolve) => setTimeout(resolve, ms)); }
+    return query(q);
+  };
+  return seen;
+}
+
+describe("9. an input is read only when the plan gives its answer a use", () => {
+  // Kills: the prompt checks read in the gather of a plan that names none (round 2: a read over 1.5 s counted as failed, and held the text, the Check, the counts and the record of a task that never needed it).
+  it("a plan with no prompt checks, the operations slow to list: nothing is held, and the operations are not asked", async () => {
+    const w = world({ host: true }); w.vision.answer = DISAGREES; const l = await live(w);
+    const { wf } = await hostedPlan(w, l);
+    slowOperations(w, 1700);
+    await verifyPublishedChanges(w.deps, w.task);
+    expect(l.body(), "the text, with its mark settled").toContain(NOT_PROVEN_WHY_WORDS.picture_check_disagrees);
+    expect(await l.pending()).toEqual([]);
+    expect((await inputsOf(w, wf))?.readsFailed).toBeUndefined();
+    expect(JSON.stringify(await verdictOf(w))).toContain("0 of 3");
+    expect(await requirementProofOf(w.deps, w.task, wf)).toMatchObject({ total: 3 });
+    expect((await readProofOfTask(w.deps, w.task, wf)).kind).not.toBe("unread");
+  }, 30_000);
+
+  // Kills: the read skipped where something else needs it: a change that touched AI code is "detected" by a dispatch with no planned check, and its saved artifact words the text, the counts and the record.
+  it("a plan with no prompt checks but a change that touched AI code still holds on a slow read of them", async () => {
+    const w = world({ host: true }); const l = await live(w);
+    const { wf } = await hostedPlan(w, l, {}, [{ code: "ai_code_touched" }]);
+    const slow = slowOperations(w, 1700);
+    const got = await inputsOf(w, wf);
+    expect(slow.queries).toBeGreaterThan(0);
+    expect(got?.readsFailed).toBe(true);
+  }, 30_000);
+
+  // Kills: the browser's "not run" reason and the pictures after a visit's steps read for a plan with no page check and no measure check (neither is used), and the dry run's record read for a plan with no proposed check.
+  it.each([
+    ["no page check, no measure check: the browser's reason and the state pictures", { pageChecks: undefined }, "notRunOf", false],
+    ["a page check: the browser's reason", {}, "notRunOf", true],
+    ["no proposed check: the dry run's record", { checks: { proposed: [], proves: {}, expectOnBase: {} } }, "quality.json", false],
+    ["proposed checks: the dry run's record", {}, "quality.json", true],
+  ] as const)("%s: read, and able to hold, only when used", async (_label, plan, input, used) => {
+    const w = world({ host: true }); const l = await live(w);
+    const { wf } = await hostedPlan(w, l, plan);
+    const seen = { n: 0 };
+    if (input === "notRunOf") { D(w)["browserEvidence"]!["notRunOf"] = (async () => { seen.n += 1; throw new Error("read failed"); }); D(w)["browserEvidence"]!["statePicturesOf"] = (async () => { seen.n += 1; throw new Error("read failed"); }); }
+    else { const reader = D(w)["artifacts"] as unknown as { get(key: string, max?: number): Promise<unknown> }; const get = reader.get.bind(reader); reader.get = async (key: string, max?: number) => { if (key.includes("quality")) { seen.n += 1; throw new Error("read failed"); } return get(key, max); }; }
+    const held = (await inputsOf(w, wf))?.readsFailed === true;
+    expect(seen.n > 0, "the read is made").toBe(used);
+    expect(held, "and a failed one holds").toBe(used);
+  });
+});
+
+describe("10. a held proof reads no diff from the host", () => {
+  // Kills: the files and the heads read from the code host before the hold was looked at (2 calls a poll while the proof is held and no diff is kept).
+  it("pictures unreadable, no diff kept: each pass of the reviews makes no call to the host", async () => {
+    const w = world({ host: true }); const l = await live(w);
+    await verifyPublishedChanges(w.deps, w.task);
+    await w.store.delete({ key: publishedDiffKey(l.workspace, FOLLOW_UP.digest, "fx-node") }).catch(() => undefined);
+    w.vision.pictures = "fault";
+    const asked = w.prompts.length;
+    const host = (w.deps as unknown as { codeHosts: { require(kind: string, name: string): Record<string, unknown> } }).codeHosts.require("code-host", "fake");
+    const calls: string[] = [];
+    for (const name of Object.keys(host).filter((key) => typeof host[key] === "function")) { const original = (host[name] as (...a: unknown[]) => unknown).bind(host); host[name] = (...a: unknown[]) => { calls.push(name); return original(...a); }; }
+    for (let i = 0; i < 4; i += 1) { w.advance(TEST_REVIEW_QUIET_MS + 1); await reviewOwedTestsOfTask(w.deps, w.task, {}); }
+    expect(calls).toEqual([]);
+    expect(w.prompts).toHaveLength(asked);
   });
 });

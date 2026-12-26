@@ -9,6 +9,9 @@ import { createPullRequestVerdictSource } from "../../packages/broker/src/core/b
 import { proofOfTaskInputs, watchedProofInputs } from "../../packages/broker/src/core/build-step/proof-inputs.js";
 import { endHeldTestReviews } from "../../packages/broker/src/core/build-step/owed-reviews.js";
 import { describe, expect, it } from "vitest";
+/** A plan with a measure check too: the pictures after each visit's steps are an input this plan gives a use. */
+const MEASURE_PLAN = { ...PAGE_PLAN, pageMeasures: [{ id: "pm1", proves: ["3"], route: "/status", viewport: { preset: "phone" }, expect: [{ kind: "style", by: { text: "service name" }, property: "background-color", test: { op: "colourIs", colour: { hex: "#16a34a" } } }] }] };
+
 describe("a failed read of an input of the proof is never 'no evidence'", () => {
   // Kills: `descriptionInputsOf` reading the pictures unwatched: the row the picture check disagreed with lost its lowering and read Proven (the reviewer's case).
   it("pictures that cannot be read after the picture check disagreed hold the row, and the same read that works lowers it", async () => {
@@ -63,7 +66,7 @@ describe("a failed read of an input of the proof is never 'no evidence'", () => 
     ["the design review's context", "proofContext", "designReview"],
   ])("%s that cannot be read hold every requirement", async (_name, method, seam) => {
     const w = world({ host: true }); await live(w);
-    const read = async () => (await watchedProofInputs(w.deps, (watched, failures) => proofOfTaskInputs(watched, w.task, workflowOf(), FOLLOW_UP.digest, { plan: { structured: PAGE_PLAN } as never, failures }))).value;
+    const read = async () => (await watchedProofInputs(w.deps, (watched, failures) => proofOfTaskInputs(watched, w.task, workflowOf(), FOLLOW_UP.digest, { plan: { structured: MEASURE_PLAN } as never, failures }))).value;
     const deps = w.deps as unknown as Record<string, Record<string, unknown>>;
     if (seam === "browserEvidence") deps[seam]![method] = async () => undefined;
     expect((await read())?.readsFailed).toBeUndefined();

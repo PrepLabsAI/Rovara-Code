@@ -38,6 +38,7 @@ import { proofWithVisionAt } from "./vision-review.js";
 import { kindReviewRequirementsOf } from "./kind-review.js";
 import { kindReviewKeyFor } from "../proof/row-kind.js";
 import { taskHasEnded } from "../proof/review-owed.js";
+import { readUnavailable, watchUnavailable } from "../read-unavailable.js";
 import { watchedReads } from "./watched-reads.js";
 import { lookAtVerifiedRow, type VerifiedLook } from "./verified-files.js";
 import { everyChangedRepositoryHasPullRequest, isSeveralRepositories, verifiedReadCovers } from "./repository-coverage.js";
@@ -390,6 +391,14 @@ function withReadsHeld(proof: ProofContext, input: { storeReads: { failed: boole
   return withOwedReviews(proof, holdAll ? { owed: allRequirementIdsOf(proof), neverAsked: [] } : state, ended, storeHeld || inputsFailed, inputsFailed);
 }
 
+/** Runs a reader of the kept proof so that a read it says it could not make (`readUnavailable`) is a failed read of this proof (`failed`), and still tells the reader above it (the task view's all-or-nothing read). */
+async function unreadableAsFailed<T>(failed: string[], read: () => Promise<T>): Promise<T> {
+  const said: string[] = [];
+  const value = await watchUnavailable((source) => { said.push(source); }, read);
+  for (const source of said) { failed.push(source); readUnavailable(source); }
+  return value;
+}
+
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
 export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { now?: TaskFlowDeps["now"] | undefined; artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: AskedTask, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<WorkflowSnapshot>, given: ProofContext | undefined, known?: { verified?: VerifiedLook | undefined; inputsFailed?: true | undefined }): Promise<ProofContext | undefined> {
   const digest = workflow.candidate?.digest;
@@ -398,7 +407,8 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
   if (digest === undefined) return withOwedReviews(given, [], ended);
   // OP-HOLD 1225: every read of the store below is watched, whoever swallows its failure (a reader that "leaves its input out", the kept row read that says "no row"): a read that failed is never "nothing is owed".
   const failed: string[] = [];
-  const guarded = { ...deps, store: watchedReads(deps.store, (path) => { failed.push(path); }) };
+  // OP-EVIDENCE-HOLD 1226 (round 3): the artifacts the kept readers go through (the worker's `test-proof.json`, the services' usage record) are watched too, whoever the caller is: an object that could not be READ is a failed read, a proof never made (no object) is not.
+  const guarded = { ...deps, store: watchedReads(deps.store, (path) => { failed.push(path); }), ...(deps.artifacts === undefined ? {} : { artifacts: watchedReads(deps.artifacts, (path) => { failed.push(path); }) }) };
   try {
     // FX4 item 4: the evidence pack kept for this code rides on the context, so the run-inclusion rule and the record's per-test comparison read the worker's per-test report on hosted tasks too (one loader, `runPackOfTask`).
     // Review FX4: a load that fails is no pack, and ONLY no pack: it must not drop the kept reviews, measures and picture reads below (the catch at the end returns the context without them, so a page check's Proven row
@@ -406,9 +416,9 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     const proof = withRunPack(given, await runPackOfTask(deps, task, digest).catch(() => undefined)) ?? given;
     const location = await workspaceKeys(guarded, task.workspaceId);
     // Beta 1211: the worker's measurement of the change's new tests on the original code (`test-proof.json`), read back for this code; without it no test could prove a requirement and no review of Rovara's tests was asked.
-    const measured = await withKeptTestProof(guarded, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof);
+    const measured = await unreadableAsFailed(failed, () => withKeptTestProof(guarded, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof));
     // EMULATOR 1213: the test services of the run that checked this code (the review is told which ones Rovara provides; the pull request names them).
-    const served = await withKeptTestServices({ store: guarded.store, artifacts: deps.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured);
+    const served = await unreadableAsFailed(failed, () => withKeptTestServices({ store: guarded.store, artifacts: guarded.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured));
     // Each kept answer is read only for the words its requirement still has (`requirementTextDigest`). The whole row is read ONCE: its answers ride on the context, and the set of owed reviews is read from the same row below.
     const row = await answersOfWholeChange(guarded, task, workflow, known, await readKeptRow(guarded, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
     const reviewed = withTestRules(served, row?.rules);

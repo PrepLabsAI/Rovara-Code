@@ -911,12 +911,16 @@ interface SweepReviewInput { workflow: WorkflowSnapshot; candidate: { digest: st
 async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput, mode: { giveUp?: true; rowKept?: boolean } = {}): Promise<TestReviewRunOutcome | "no_diff"> {
   const { workflow, candidate, kept, location, beforeRequest, pass } = input;
   const pullRequests = workflow.pullRequests ?? [];
-  const published = await publishedDiffsOf(deps, location.workspaceKey, candidate.digest, pullRequests) ?? await hostDiffsOf(deps, task, pullRequests, beforeRequest)
+  const stored = await publishedDiffsOf(deps, location.workspaceKey, candidate.digest, pullRequests);
+  // OP-EVIDENCE-HOLD 1226 (round 3): with no diff kept the host would be read for the files and the heads; a proof held by an input that could not be read asks nothing of it, so the hold is looked at first (the inputs are read once, as below).
+  let inputs = stored === undefined ? await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow)) : undefined;
+  if (inputs?.proof?.readsFailed === true) return "waiting";
+  const published = stored ?? await hostDiffsOf(deps, task, pullRequests, beforeRequest)
     // Ending the reviews of a kept row asks nothing and reads its test text from the row (`sourcesFor`): no diff is needed.
     ?? (mode.giveUp === true && mode.rowKept === true ? new Map<string, { files: ChangeRequestFile[]; complete: boolean }>() : undefined);
   if (published === undefined) return "no_diff";
   const files = [...published].flatMap(([repositoryId, diff]) => tierFilesOfRead(repositoryId, diff).files);
-  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow));
+  inputs ??= await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow));
   const read: ChangedFilesRead = { files: Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [], complete: kept["complete"] === true };
   const hosts = await descriptionTargetsOf(deps, task, pullRequests);
   // Ending the reviews makes no call, so it reads no file at the head for a reviewer.

@@ -13,6 +13,8 @@ const at = "2026-12-26T07:00:00.000Z";
 const PLAN: PlanDocument = {
   schemaVersion: 1, title: "Status", why: [{ text: "Clients need the route.", author: "Priya N." }],
   claims: [{ id: "1", text: "GET /status answers 200" }], notChanging: ["Nothing else changes."], risks: ["The route could be wrong."], decisions: [],
+  // A page check: the browser run's reason (`notRunOf`) is an input this plan gives a use.
+  pageChecks: [{ id: "pc1", route: "/status", proves: ["1"], expect: [{ kind: "visible", by: { text: "service name" } }] }],
   checks: { proposed: [{ id: "proposed-1", label: "The route test passes", command: { cwd: "repo/app", executable: "npm", args: ["run", "lint"], timeoutSeconds: 30 } }], proves: { "proposed-1": ["1"] } },
 };
 
