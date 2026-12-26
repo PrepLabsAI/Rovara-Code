@@ -34,7 +34,7 @@ import { textReaderOf } from "./plan-input.js";
 import { pathsIn, planFiles } from "../decisions/plan-facts.js";
 import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
-import { changedRepositoriesWithoutFiles } from "./repository-coverage.js";
+import { fileListsOf } from "./repository-coverage.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
 import { DEFERRED, checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall, roleReviewKeep } from "./tier-review-budget.js";
@@ -216,8 +216,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     if (!lighter && owedLevel !== undefined && tierReviewRecorded(workflow.flow, owedLevel, head)) return "not_owed";
     // The gate's own read of the change at the pinned heads, once: the reviewer is given exactly its patch (the form `readReviewInput` gives), and the tier reads the head facts the same read returned.
     const read = await readTierInput(targets, scope, beforeRequest);
-    // OP-ALLREPOS 1226: a change in several repositories is reviewed only with files from every repository it changed (a list the host has not given yet is read again by the next pass): the tier and its reviews are bound to every head, so they must be of every repository's code.
-    if (changedRepositoriesWithoutFiles(workflow, read.diff.files).length > 0) return logTierStop(deps, task, where, { kind: "no_files", message: "the code host has listed no file for a repository the change is in" });
+    // OP-ALLREPOS 1226: a change in several repositories is reviewed with the files of every repository it changed, or the host's proof that one is truly empty (`fileListsOf`); a list not known yet is read again, bounded (`filesNotListed`): the tier and its reviews are bound to every head, so they must be of every repository's code.
+    if ((await fileListsOf(workflow, read.diff.files, targets, scope, beforeRequest)).unknown.length > 0) return filesNotListed(deps, task, where, workflow.flow, at);
     const input = { ...reviewTextOf(read.diff), diff: read.diff };
     // A head the record has no tier for (a person's push, or one the post-push writer could not read) is tiered here, from the same files.
     const flow = workflow.flow;
@@ -511,6 +511,21 @@ export async function grownReviewsOf(input: Omit<Parameters<typeof runGrownRevie
 
 /** Nothing is owed or nothing can be done: the task is closed, there is no code host to read, or it ran its whole plan and never grew. */
 const owesNothing = (deps: TaskFlowDeps, task: TaskRecord, lighter: boolean, owedLevel: TierLevel | undefined): boolean => task.closedAt !== undefined || (!lighter && owedLevel === undefined) || deps.codeHosts === undefined;
+
+/** The error of a pass that read a change in several repositories and found one repository's file list not known yet (the host listed none and its head is not shown to hold its base's tree). */
+class FilesNotListedError extends Error { constructor() { super("the code host has listed no file for a repository the change is in"); this.name = "FilesNotListed"; } }
+
+/**
+ * A repository's file list is not known yet: nothing is judged, and the pass answers "unavailable". For a head whose reviews are owed at a level it is recorded as one run of them that could not run, by the same limit and the same wait as
+ * any other outage of the reviews (`reviewAttempted`: a run is counted at most once per wait, then at most `REVIEW_RUNS_MAX`), so the task reaches the existing "needs you" end and Retry; a lighter flow that owes no level has no such record (as for
+ * any stop of it), and its press refuses by itself while the list is not known (`tierGate`).
+ */
+async function filesNotListed(deps: TaskFlowDeps, task: TaskRecord, where: TierWhere, flow: WorkflowFlow | undefined, at: string): Promise<"unavailable"> {
+  const waiting = where.level === undefined || where.head === undefined || reviewAttempted(flow, where.level, where.head, Date.parse(at));
+  if (waiting) return logTierStop(deps, task, where, { kind: "no_files", message: "the code host has listed no file for a repository the change is in" });
+  await noteTierUnavailable(deps, task, where, new FilesNotListedError());
+  return "unavailable";
+}
 
 /** Whether the grown review of this level on the head the record holds was stopped by the task's spending limit and its fixed wait has not passed. */
 function capWaiting(flow: WorkflowFlow | undefined, level: TierLevel | undefined, nowMs: number): boolean {

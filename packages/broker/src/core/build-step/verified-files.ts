@@ -44,10 +44,10 @@ function repositoriesOf(row: Record<string, unknown>): { repositories?: string[]
   return Array.isArray(named) && named.every((entry) => typeof entry === "string") ? { repositories: named } : {};
 }
 
-/** The look a row the caller already holds amounts to (no read). */
-export function lookOfRow(row: Record<string, unknown> | undefined): VerifiedLook {
+/** The look a row the caller already holds amounts to (no read). `whole` (the task's workflow): a list read from only some of a change's repositories is no list, as for `verifiedRowOf`: the look is "missing". */
+export function lookOfRow(row: Record<string, unknown> | undefined, whole?: WholeChange): VerifiedLook {
   const read = verifiedReadOfRow(row);
-  return read === undefined ? { state: "missing" } : { state: "found", row: read };
+  return read === undefined || (whole !== undefined && !verifiedReadCovers(read, whole)) ? { state: "missing" } : { state: "found", row: read };
 }
 
 /** `verifiedRowOf` as a look: the one read, its answer named (never throws). */

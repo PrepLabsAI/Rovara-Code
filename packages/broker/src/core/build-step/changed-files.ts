@@ -49,7 +49,7 @@ export const RISK_UNVERIFIED_REASON = "Rovara has not yet checked which files ch
 export const artifactRowKey = (workspace: { pk: string }, operationId: string, name: string) => ({ pk: workspace.pk, sk: `ARTIFACT#${operationId}#${name}` });
 export { verifiedFilesKey, verifiedChangedFiles } from "./verified-files.js";
 import { lookOfRow, verifiedFilesKey, verifiedReadOfRow, type VerifiedLook } from "./verified-files.js";
-import { changedRepositoriesWithoutFiles, changedRepositoryIdsOf, everyChangedRepositoryHasPullRequest, isSeveralRepositories, verifiedReadCovers } from "./repository-coverage.js";
+import { emptyListIsTrue, everyChangedRepositoryHasPullRequest, fileListsOf, isSeveralRepositories, VERIFIED_FILES_KEPT_MAX, verifiedReadCovers } from "./repository-coverage.js";
 
 /** Where the diff of ONE pull request is kept at the moment it was published (`recordPublishedDiff`), for the code with this digest. */
 export const publishedDiffKey = (workspace: { pk: string }, candidateDigest: string, repositoryId: string) => ({ pk: workspace.pk, sk: `PUBLISHED_DIFF#${candidateDigest}#${repositoryId}` });
@@ -129,7 +129,7 @@ async function headFactsRead(deps: TaskFlowDeps, targets: Parameters<typeof read
 }
 
 /** The most files the kept list holds (the description is made from the whole list, so a kept list this long may have been cut). */
-export const VERIFIED_FILES_KEPT_MAX = 200;
+export { VERIFIED_FILES_KEPT_MAX };
 
 /** The "Lessons used" section of a description on an install with no lessons: it says so, so the section is there and a reader knows why it is empty. */
 export const NO_LESSONS_USED: LessonsUsedSection = { count: 0, taskUrl: "", entries: [], none: true };
@@ -267,6 +267,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   let tierComplete = true;
   const tierTargets: Array<Parameters<typeof readHeadFacts>[0][number]> = [];
   let headFacts: HeadFacts | undefined;
+  // OP-ALLREPOS 1226: each changed repository's list is in hand, confirmed empty (`empty`), or not known yet (`unknown`): see `fileListsOf`.
+  let lists: Awaited<ReturnType<typeof fileListsOf>>;
   let complete = true;
   const hosts: Array<{ host: CodeHost; url: string; number: number; repositoryId: string; url_: string }> = [];
   try {
@@ -288,6 +290,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     const facts = published !== undefined ? headFactsOfKept([...published.values()].map((entry) => entry.facts)) : await headFactsRead(deps, tierTargets, tierFiles, beforeRequest);
     if (facts === "head_moved") return unavailable(deps, task, "head_moved");
     headFacts = facts;
+    lists = await fileListsOf(workflow, tierFiles, tierTargets, { orgId: deps.companyId }, beforeRequest);
   } catch (error) {
     // A host that cannot answer (a rate limit included) leaves the risk high; the caller's pause logic sees the rate limit again on its own read.
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
@@ -295,8 +298,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     return "unavailable";
   }
   // A host that lists no file for a pull request that holds a change has not finished reading it (a list can be empty for a moment after the pull request opens): never judge, or keep, an empty list.
-  // OP-ALLREPOS 1226: and a change in several repositories has files from EVERY repository it changed: the files of one never stand for another whose list the host has not given yet (it is read again by the next pass).
-  if (all.length === 0 || changedRepositoriesWithoutFiles(workflow, tierFiles).length > 0) return unavailable(deps, task, "no_files");
+  // OP-ALLREPOS 1226: and a change in several repositories has the files of EVERY repository it changed, or the host's proof that one is truly empty: the files of one never stand for another whose list is not known yet (read again by the next pass).
+  if (all.length === 0 || lists.unknown.length > 0) return unavailable(deps, task, "no_files");
   // L4-SC (DEC 254z c): the coding agent never writes its own mock. A mock source the approved plan did not name is marked here, from the plan the broker read back by digest and the project's fakes, so the risk below is high.
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const read: ChangedFilesRead = { files: flagUnplannedMocks(all, mockFactsOf(project?.definition, plan?.setupChanges)), complete };
@@ -317,10 +320,11 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   if (!written.applied) return unavailable(deps, task, "workflow_moved");
   // Lane R: verified by the merge job, the reviews are the review pass's from the start (`testReviewsByPass`): no publication asks them, so the pass does not leave them a quiet time (`TEST_REVIEW_QUIET_MS`).
   const verifiedAt = iso(deps);
-  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt, files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never, ...repositoriesMark(workflow, tierFiles), ...reviewsByPassMark(pass) };
+  const marked = repositoriesMark(workflow, tierFiles, lists.empty);
+  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt, files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never, ...marked, ...reviewsByPassMark(pass) };
   await deps.store.put({ item: verifiedRow });
   // The row just written is what a read of it would find: handed on, so the description's proof does not read it again (OP-HOLD 1225).
-  const justVerified: VerifiedLook = { state: "found", row: { read: { files: verifiedRow.files, complete }, verifiedAt: Date.parse(verifiedAt) } };
+  const justVerified: VerifiedLook = { state: "found", row: { read: { files: verifiedRow.files, complete }, verifiedAt: Date.parse(verifiedAt), ...marked } };
   // The description says what changed, read from the host, with the tier just recorded for it (G1204-100: the old snapshot holds only the forecast, which the proof table never reads, so a documents-only change would be judged
   // by the list alone here and by list and diff tier on the task page). A description a person edited is left as they left it.
   let inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, justVerified);
@@ -392,7 +396,7 @@ async function noteReviewsOwed(deps: TaskFlowDeps, task: TaskRecord, input: Swee
  */
 async function reviewsOwedNow(deps: TaskFlowDeps, task: TaskRecord, input: Pick<SweepReviewInput, "workflow" | "candidate" | "kept">): Promise<boolean> {
   try {
-    return anyReviewHeld(input.workflow, (await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept))).proof, keptReadOf(input.kept));
+    return anyReviewHeld(input.workflow, (await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept, input.workflow))).proof, keptReadOf(input.kept));
   } catch {
     return true;
   }
@@ -536,7 +540,7 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
       if (definition !== undefined) hosts.push({ host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
     }
     const files = Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [];
-    const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept));
+    const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow));
     const { failed, allowanceOnly } = await updateDescriptions(deps, task, { workflow, inputs, hosts, read: { files, complete: kept["complete"] === true }, location, beforeRequest });
     await deps.store.update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("descriptionPending", failed), change.set("descriptionTries", allowanceOnly ? tries : tries + 1)], condition: when.present() }).catch(() => undefined);
   } catch (error) {
@@ -590,7 +594,7 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
 /** The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept. */
 async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; row: Record<string, unknown>; key: ReturnType<typeof verifiedFilesKey>; numbers: readonly number[] }): Promise<Record<string, unknown> | undefined> {
   const { workflow, candidate, row, key, numbers } = input;
-  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(row));
+  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(row, workflow));
   const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => entry.ruleVerdict?.kind === "test" && entry.ruleVerdict.reason === "review_not_checked") === true;
   const owed = unasked ? { descriptionPending: [...numbers], descriptionTries: 0 } : {};
   const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
@@ -669,7 +673,7 @@ const keptReadOf = (kept: Record<string, unknown>): ChangedFilesRead => ({ files
 async function testReviewsStateOfTable(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<{ state: "settled"; inputs: DescriptionInputs } | { state: "unsettled" | "none" }> {
   const state = await testReviewsState(deps, input.location.workspaceKey, input.candidate.digest);
   if (state !== "settled") return { state };
-  const inputs = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept));
+  const inputs = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept, input.workflow));
   return testReviewHeldOf(input.workflow, inputs.proof, keptReadOf(input.kept)).length > 0 ? { state: "unsettled" } : { state, inputs };
 }
 
@@ -679,7 +683,7 @@ async function testReviewsStateOfTable(deps: TaskFlowDeps, task: TaskRecord, inp
  */
 async function afterTestsEnded(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<OwedReviewsOutcome> {
   try {
-    const inputs = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept));
+    const inputs = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept, input.workflow));
     if (testReviewHeldOf(input.workflow, inputs.proof, keptReadOf(input.kept)).length === 0) return await owedReviewsAfterTests(deps, task, input, inputs);
     return await endOwedTestReviews(deps, task, input, await testReviewsState(deps, input.location.workspaceKey, input.candidate.digest) === "none" ? "none" : "unsettled");
   } catch (error) {
@@ -714,8 +718,8 @@ export async function reviewOwedTestsOfTask(deps: TaskFlowDeps, task: TaskRecord
   return await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest: pass.beforeRequest, pass });
 }
 
-/** OP-ALLREPOS 1226: the repositories a verified list has files of, kept on the row for a change in several (a change in one repository keeps nothing new). */
-const repositoriesMark = (workflow: WorkflowSnapshot, files: ReadonlyArray<{ repository?: string | undefined }>): { repositories?: string[] } => (isSeveralRepositories(workflow) ? { repositories: [...new Set(files.flatMap((file) => file.repository ?? []))] } : {});
+/** OP-ALLREPOS 1226: the repositories a verified list was read from (those it has files of, and those confirmed truly empty), kept on the row for a change in several (a change in one repository keeps nothing new). */
+const repositoriesMark = (workflow: WorkflowSnapshot, files: ReadonlyArray<{ repository?: string | undefined }>, empty: readonly string[]): { repositories?: string[] } => (isSeveralRepositories(workflow) ? { repositories: [...new Set([...files.flatMap((file) => file.repository ?? []), ...empty])] } : {});
 
 /** OP-ALLREPOS 1226: whether a kept verified row was read from only some of the repositories the change is in (never for a change in one repository). */
 function keptRowIsHalf(workflow: WorkflowSnapshot, row: Record<string, unknown>): boolean {
@@ -768,7 +772,7 @@ async function endOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
 /** REVIEW-LB-2318: the end's last word on a test review the table still holds under keys its asker did not write (`endHeldTestReviews`, no call), on the store the pass is built on. Never throws (0: nothing kept). */
 async function endTableHeldTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<number> {
   try {
-    const { proof } = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept));
+    const { proof } = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept, input.workflow));
     const kept = await endHeldTestReviews({ ...deps, store: input.pass.paidStore ?? deps.store }, input.location.workspaceKey, input.workflow, proof, keptReadOf(input.kept));
     if (kept > 0) {
       log(deps, { event: "test_review.held_ended", taskId: task.taskId, kept });
@@ -822,17 +826,19 @@ function headFileReader(deps: Pick<TaskFlowDeps, "companyId">, targets: Readonly
 }
 
 /**
- * One pull request's files read from the host: `"empty"` for a repository the candidate itself says did not change and whose list is empty (nothing to read: OP-ALLREPOS 1226, only the candidate's own list decides, never the host's empty
- * answer), undefined when it cannot be read now (not open, moved, no repository, or an EMPTY list for a repository the change is in: read again later).
+ * One pull request's files read from the host: `"empty"` when its empty list is the truth (`emptyListIsTrue`: the candidate says the repository is unchanged, or the head holds its base's tree), undefined when it cannot be read now
+ * (not open, moved, no repository, or an empty list not shown to be true: read again later).
  */
 async function hostDiffOf(deps: TaskFlowDeps, task: TaskRecord, input: { project: Awaited<ReturnType<TaskFlowDeps["projects"]["revision"]>>; pullRequest: NonNullable<WorkflowSnapshot["pullRequests"]>[number]; beforeRequest: (() => void) | undefined }): Promise<{ files: ChangeRequestFile[]; complete: boolean } | "empty" | undefined> {
   const { project, pullRequest, beforeRequest } = input;
   const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
   if (definition === undefined || deps.codeHosts === undefined) return undefined;
-  const raw = await pullRequestFilesOf(deps, { host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, pullRequest, kept: undefined, beforeRequest });
+  const host = codeHostForRecord(deps.codeHosts, definition);
+  const raw = await pullRequestFilesOf(deps, { host, url: definition.url, pullRequest, kept: undefined, beforeRequest });
   if (typeof raw === "string") return undefined;
   if (raw.files.length > 0) return raw;
-  return changedRepositoryIdsOf(task.workflow ?? {}).includes(pullRequest.repositoryId) ? undefined : "empty";
+  const target = { host, repositoryId: pullRequest.repositoryId, repositoryUrl: definition.url, number: pullRequest.number, headSha: pullRequest.headSha ?? "" };
+  return await emptyListIsTrue(task.workflow ?? {}, target, { orgId: deps.companyId }, beforeRequest) ? "empty" : undefined;
 }
 
 /**
@@ -871,7 +877,7 @@ async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
     ?? (mode.giveUp === true && mode.rowKept === true ? new Map<string, { files: ChangeRequestFile[]; complete: boolean }>() : undefined);
   if (published === undefined) return "no_diff";
   const files = [...published].flatMap(([repositoryId, diff]) => tierFilesOfRead(repositoryId, diff).files);
-  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept));
+  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow));
   const read: ChangedFilesRead = { files: Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [], complete: kept["complete"] === true };
   const hosts = await descriptionTargetsOf(deps, task, pullRequests);
   // Ending the reviews makes no call, so it reads no file at the head for a reviewer.
@@ -888,7 +894,7 @@ async function rewriteAfterReview(deps: TaskFlowDeps, task: TaskRecord, input: S
   const paying: TaskFlowDeps = pass.paidStore === undefined ? deps : { ...deps, store: pass.paidStore };
   const verifiedKey = verifiedFilesKey(location.workspaceKey, candidate.digest);
   await keepPendingDescriptions(paying, verifiedKey, at.hosts.map((host) => host.number));
-  const { failed } = await updateDescriptions(deps, task, { workflow, inputs: { ...at.inputs, proof: await proofWithKeptTestRules(deps, task, workflow, at.inputs.proof, { verified: lookOfRow(input.kept) }) }, hosts: at.hosts, read: at.read, location, beforeRequest });
+  const { failed } = await updateDescriptions(deps, task, { workflow, inputs: { ...at.inputs, proof: await proofWithKeptTestRules(deps, task, workflow, at.inputs.proof, { verified: lookOfRow(input.kept, input.workflow) }) }, hosts: at.hosts, read: at.read, location, beforeRequest });
   if (failed.length === 0) await paying.store.update({ key: verifiedKey, ops: [change.set("descriptionPending", [])], condition: when.present() }).catch(() => undefined);
   else await keepPendingDescriptions(paying, verifiedKey, failed);
 }

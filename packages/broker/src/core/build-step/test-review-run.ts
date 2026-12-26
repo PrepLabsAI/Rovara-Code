@@ -421,8 +421,9 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
  */
 async function answersOfWholeChange(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: AskedTask, workflow: Partial<WorkflowSnapshot> & Pick<WorkflowSnapshot, "candidate">, known: { verified?: VerifiedLook | undefined } | undefined, row: KeptRow | undefined): Promise<KeptRow | undefined> {
   if (row === undefined || !isSeveralRepositories(workflow) || workflow.candidate === undefined) return row;
-  const look = known?.verified ?? await lookAtVerifiedRow(deps, task.workspaceId, workflow.candidate.digest);
-  return look.state === "found" && !verifiedReadCovers(look.row, workflow) ? undefined : row;
+  const look = known?.verified ?? await lookAtVerifiedRow(deps, task.workspaceId, workflow.candidate.digest, workflow);
+  // "Missing" (no row, or a list of some of the repositories: a reader that looked with the workflow reads that as missing) and a half list both mean the answers were judged on part of the change: none is read as final.
+  return look.state === "found" && verifiedReadCovers(look.row, workflow) ? row : undefined;
 }
 
 /**
