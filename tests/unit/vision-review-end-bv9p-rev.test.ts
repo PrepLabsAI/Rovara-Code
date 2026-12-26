@@ -6,7 +6,7 @@
 //   - a follow-up push keeps its diff, as the first publication does (`recordAppended` -> `recordPublishedDiff`).
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { change, PROOF_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
+import { change, NOT_PROVEN_WHY_WORDS, PROOF_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
 import { replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
@@ -18,6 +18,8 @@ import type { ProofRow } from "../../packages/broker/src/core/proof/proof-table.
 import { descriptionInputsOf, publishedDiffKey, reviewOwedTestsOfTask, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
+import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { ORG } from "../support/service-host.js";
 
@@ -326,5 +328,64 @@ describe("PCV review: a proof read that fails keeps a held row's task due", () =
     expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("reviewed");
     expect((await surfaces(w)).owed).toEqual([]);
     expect(await mergeJob(w)).toBe(0);
+  });
+});
+
+// ---- OP-VISIONTEXT 1226 (beta, bv-01-fx #7): the picture check agreed and the task read "Ready to merge", while the pull request said "Not proven: the picture check hasn't finished" for good. The pass that asked the check read its
+// answer onto the proof it had asked from, and that proof's "still owed" was only ever added to, never replaced.
+describe("the pull request's text says what the picture check found, in the pass that asked it", () => {
+  const PENDING = "the picture check hasn't finished";
+  async function withRecord(w: ReturnType<typeof world>) {
+    const workspace = (await workspaceKeys(w.deps, "ws-1")).workspaceKey;
+    await w.store.put({ item: { ...pullRequestRecordKey(workspace, "fx-node", 49), entityType: "PULL_REQUEST", repositoryId: "fx-node", number: 49, body: "" } });
+    await w.store.put({ item: { ...taskKey(taskId), entityType: "TASK", ...(w.task as Record<string, unknown>) } });
+    return workspace;
+  }
+  const last = (w: ReturnType<typeof world>): string => w.bodies.at(-1) ?? "";
+
+  it("the first verify asks the check and writes its answer, never that it is still running", async () => {
+    const w = world({ host: true });
+    const workspace = await withRecord(w);
+    expect(await verifyPublishedChanges(w.deps, w.task)).toBe("verified");
+    expect(w.vision.calls).toBe(1);
+    expect(await visionReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("settled");
+    expect(w.bodies).toHaveLength(1);
+    expect(last(w)).toContain("The status page shows the service name");
+    expect(last(w)).not.toContain(PENDING);
+  });
+
+  it("a check the new page fails is written as that, not as still running and not as proven", async () => {
+    const w = world({ host: true });
+    w.vision.answer = async () => JSON.stringify({ pictures: [{ id: "p1", verdict: "looks_wrong", reason: "wrong_colour", region: null }, { id: "p2", verdict: "looks_wrong", reason: "wrong_colour", region: null }] });
+    await withRecord(w);
+    await verifyPublishedChanges(w.deps, w.task);
+    expect(last(w)).not.toContain(PENDING);
+    expect((await surfaces(w)).look).toMatchObject({ result: "passed", notProvenWhy: "picture_check_disagrees" });
+    expect(last(w)).toContain(NOT_PROVEN_WHY_WORDS.picture_check_disagrees);
+  });
+
+  it("a check that could not be asked yet (an outage) still reads as running: the hold is kept, not dropped", async () => {
+    const w = world({ host: true });
+    w.vision.answer = async () => { throw new Error("down"); };
+    await withRecord(w);
+    await verifyPublishedChanges(w.deps, w.task);
+    expect((await surfaces(w)).owed).toEqual([LOOK]);
+    expect(last(w)).toContain(PENDING);
+  });
+
+  it("reading the check again onto a proof already read equals reading it afresh, in every state", async () => {
+    for (const state of ["owed", "agrees", "disagrees", "outage"] as const) {
+      const w = world({ host: true });
+      if (state === "outage") w.vision.answer = async () => { throw new Error("down"); };
+      if (state === "disagrees") w.vision.answer = async () => VISION_AGREES.replace("looks_right", "looks_wrong");
+      const workspace = await withRecord(w);
+      const pictured: ProofContext = { ...proof, pictures: [PICTURE] };
+      const first = await proofWithVisionAt(w.store, workspace, FOLLOW_UP.digest, pictured);
+      expect(first?.visionOwed).toEqual([LOOK]);
+      if (state !== "owed") await verifyPublishedChanges(w.deps, w.task);
+      const fresh = await proofWithVisionAt(w.store, workspace, FOLLOW_UP.digest, pictured);
+      const again = await proofWithVisionAt(w.store, workspace, FOLLOW_UP.digest, first);
+      expect({ owed: again?.visionOwed, reads: again?.visionReads }, state).toEqual({ owed: fresh?.visionOwed, reads: fresh?.visionReads });
+    }
   });
 });
