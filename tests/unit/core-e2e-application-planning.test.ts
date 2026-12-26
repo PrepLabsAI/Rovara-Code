@@ -380,6 +380,28 @@ describe("the core's planning runs negotiate the application plan", () => {
       expect("workflowE2EPlanVersion" in read(revision)).toBe(policy);
     }
   });
+
+  // OP-MUSTFIX 1225: the broker never reads an `ok` from an answer it cannot read. A plan check whose block visibly says `revise` but cannot be read (the worker uploads that answer, not a second one that read `ok`) closes as
+  // "not checked": the task goes on to the person, is not stuck in the plan check, and no revision run is sent.
+  it("a plan check whose block says revise but cannot be read closes as not checked: the person is asked, nothing is stuck, no revision run starts", async () => {
+    const p = await planning({ policy: false });
+    const text = canonicalPlanJson(planDocument());
+    const artifact = { id: "plan-1", type: "plan" as const, version: 1, sha256: createHash("sha256").update(text, "utf8").digest("hex"), producer: "agentx-worker-untrusted" as const, objectKey: `tasks/${p.taskId}/plan-1.json`, createdAt: new Date(p.h.clock.now).toISOString(), format: "structured" as const };
+    p.objects.set(artifact.objectKey, new TextEncoder().encode(text));
+    await p.finish(p.last(), { kind: "planned", artifact });
+    const critic = p.last();
+    const answer = `The plan needs work.\n\n\`\`\`rovara-plan-critique\n{"verdict": "revise", "points": [{"id": "p1", "severity": "blocking", "text": "The plan never says where the export is tested."},]}\n\`\`\`\n`;
+    const answerKey = `tasks/${p.taskId}/plan-critique.md`;
+    p.objects.set(answerKey, new TextEncoder().encode(answer));
+    await p.h.store.put({ item: { pk: workspaceKey(COMPANY, p.workspace.id).pk, sk: `ARTIFACT#${critic.operationId}#1`, entityType: "ARTIFACT", name: "plan-critique.md", objectKey: answerKey, sha256: createHash("sha256").update(answer, "utf8").digest("hex") } });
+    await p.finish(critic, { kind: "ended" });
+    p.h.clock.advance(70);
+    await drain(p.h);
+    const task = (await readTask(p.h.deps, p.taskId))!;
+    expect(task.workflow, "the person is asked: not left in the plan check").toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
+    expect(task.workflow!.critique?.critiques ?? [], "no critique was read from it").toEqual([]);
+    expect(p.last(), "no run is waiting: no revision run was sent").toBeUndefined();
+  });
 });
 
 // Review tests (lead 4 Opus, 34f76e6d8): the shared dispatch helper keeps every other planning run's shape exactly: a Markdown (non-structured) run needs only the workflow mode, and a FULL-path

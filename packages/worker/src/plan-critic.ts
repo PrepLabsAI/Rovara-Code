@@ -1,7 +1,7 @@
 // Plan 6 Task 8, the worker's side of the plan check. The critic is a read-only model run: it reads the plan against the repository and ends its answer with a `rovara-plan-critique`
 // block. An answer whose block cannot be read is asked for once more, in the same session, with what is wrong; whichever answer comes last is uploaded and the broker decides (it reads the
 // block again, and blocks the check when it still cannot). Nothing here believes the critic: the answer is saved as it was written, and the broker is the one that bounds and redacts it.
-import { PLAN_CRITIQUE_INFO_STRING, readPlanCritique } from "@agentx/contracts";
+import { PLAN_CRITIQUE_INFO_STRING, readPlanCritique, visiblePlanVerdict } from "@agentx/contracts";
 
 /** The artifact the broker reads the plan check's answer from. */
 export const PLAN_CRITIQUE_ARTIFACT = "plan-critique.md";
@@ -24,7 +24,15 @@ export async function settlePlanCritique(answer: string | undefined, ask: (promp
   await onRetry();
   const second = (await ask(planCritiqueRetryPrompt(read.ok ? "The answer was empty." : read.error)))?.trim();
   const last = second === undefined || second === "" ? first : second;
-  return last === undefined || last === "" ? undefined : bounded(last);
+  return last === undefined || last === "" ? undefined : bounded(keptRevise(first, last));
+}
+
+/**
+ * OP-MUSTFIX 1225: a first answer whose block could not be read but plainly said `revise` is not replaced by a second one that does not say it too. Whatever the second answer is, an `ok` read from it never stands in for a `revise`
+ * that was seen: the first answer is uploaded as it was, and the broker, which cannot read it, tells the person the plan was not checked (it never reads an `ok`). A second answer that says `revise` itself (read or not) is the last one, as before.
+ */
+function keptRevise(first: string | undefined, last: string): string {
+  return first !== undefined && first !== "" && visiblePlanVerdict(first) === "revise" && visiblePlanVerdict(last) !== "revise" ? first : last;
 }
 
 /** An over-long answer keeps its end, where the block is; the cut can land inside a character, whose broken start is dropped. */

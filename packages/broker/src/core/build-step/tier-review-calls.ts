@@ -12,6 +12,7 @@ import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import { taskChangeOfWorkspace } from "../task-flow/step-model.js";
+import { visibleFindings } from "./tier-review-visible.js";
 
 /** What a lighter-flow reviewer call is for: the floor's questions, or one of the grown tier's two reviews. */
 export type TierReviewPurpose = "questions" | "code_review" | "security_review" | "vision_review";
@@ -257,12 +258,18 @@ export interface GrownReviewResult {
   roles?: Partial<Record<GrownReviewRole, { completed: boolean; mustFix: number }>> | undefined;
   /** The words of the findings that must be fixed (at most `GROWTH_FINDINGS_ITEMS_MAX` per review, each redacted and cut), kept so the task page can list what to fix. Absent on a review kept before the words were. */
   items?: ReadonlyArray<{ role: GrownReviewRole; text: string }> | undefined;
+  /** The answer could not be read in full (cut off, or one finding in the wrong shape) but visibly holds findings that must be fixed: it is kept as a review that found them (never a pass), and a model that is not rated full for the job gives
+   * notes only, so for it the answer stays one that could not be read (`asGatedReview`). */
+  unreadable?: true | undefined;
 }
 
 /** The words of one review's must-fix findings as they are kept: one plain line each (secrets redacted, control characters and runs of space made one space), cut at the bound; at most `GROWTH_FINDINGS_ITEMS_MAX`. */
 export function mustFixItemsOf(role: GrownReviewRole, findings: ReadonlyArray<{ text: string; mustFix: boolean }>): Array<{ role: GrownReviewRole; text: string }> {
   return findings.filter((finding) => finding.mustFix).flatMap((finding) => {
-    const flat = redactText(finding.text).replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim();
+    // A secret split by a control or zero-width character (written, or escaped in the answer) is not redacted as it stands: where the text has any, the words are refused when the text without them holds anything to redact. The finding still counts.
+    const joined = finding.text.replace(/[\p{Cc}\p{Cf}]/gu, "");
+    const split = joined !== finding.text && redactText(joined) !== joined;
+    const flat = split ? "" : redactText(finding.text).replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim();
     const chars = [...flat];
     return flat === "" ? [] : [{ role, text: chars.length <= GROWTH_FINDING_TEXT_MAX ? flat : `${chars.slice(0, GROWTH_FINDING_TEXT_MAX - 1).join("").trimEnd()}\u2026` }];
   }).slice(0, GROWTH_FINDINGS_ITEMS_MAX);
@@ -273,6 +280,17 @@ const ROUND_STOPPING_FAILURES: ReadonlySet<string | undefined> = new Set(["cap",
 
 /** The one word a review call that threw is told as: the task's limit, the call count, a model that cannot be asked, or an outage. */
 export const failureOf = (error: unknown): string => error instanceof TierReviewCapError ? "cap" : error instanceof TierReviewCallLimit ? (error.scope === "task" ? "task_call_limit" : "call_limit") : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable";
+
+/**
+ * An answer that did not read as `{findings: [{text, mustFix}]}`. Never a pass: it did not complete. But when it visibly holds a finding that must be fixed, it is a review that found one (OP-MUSTFIX 1225), so the rules for a must-fix
+ * that was read apply to it in the same words: the head is held, the reviewer is not asked again for a draw that could come back clean, and a person's Retry is refused. Otherwise it is "malformed", asked again as it always was.
+ */
+function unreadableReview(role: GrownReviewRole, text: string): GrownReviewResult {
+  const seen = visibleFindings(text);
+  const found = seen.filter((finding) => finding.mustFix);
+  if (found.length === 0) return { completed: false, findings: 0, mustFix: 0, failure: "malformed" };
+  return { completed: true, unreadable: true, findings: seen.length, mustFix: found.length, items: mustFixItemsOf(role, found.map((finding) => ({ text: finding.text ?? "", mustFix: true }))) };
+}
 
 /** One review, bounded in time. Fails closed: an answer that is not `{findings: [{text, mustFix}]}` did not complete. */
 async function oneReview(call: TierReviewCall, model: ModelSelection | undefined, role: GrownReviewRole, prompt: string, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<GrownReviewResult> {
@@ -286,7 +304,7 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
   const answer = jsonIn(text) as { findings?: unknown } | undefined;
   const findings = answer !== null && typeof answer === "object" ? answer.findings : undefined;
   if (!Array.isArray(findings) || findings.some((finding) => finding === null || typeof finding !== "object" || typeof (finding as { text?: unknown }).text !== "string" || typeof (finding as { mustFix?: unknown }).mustFix !== "boolean")) {
-    return { completed: false, findings: 0, mustFix: 0, failure: "malformed" };
+    return unreadableReview(role, text);
   }
   return { completed: true, findings: findings.length, mustFix: findings.filter((finding) => (finding as { mustFix: boolean }).mustFix).length, items: mustFixItemsOf(role, findings as Array<{ text: string; mustFix: boolean }>) };
 }
@@ -298,6 +316,8 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
  */
 export function asGatedReview(result: GrownReviewResult, model: ModelSelection | undefined, job: GateJob): GrownReviewResult {
   if (model === undefined || !result.completed || result.mustFix === 0 || reviewGateFor({ provider: model.provider, modelId: model.modelId }, job) === undefined) return result;
+  // Notes only is a reading of an answer that was read. One that could not be read stays what it was without the must-fix it showed: an answer that did not complete, never a pass.
+  if (result.unreadable === true) return { completed: false, findings: 0, mustFix: 0, failure: "malformed" };
   // The words of the findings to fix (#2179) go with the count: a note-only review lists nothing to fix.
   return { ...result, mustFix: 0, ...(result.items === undefined ? {} : { items: [] }) };
 }

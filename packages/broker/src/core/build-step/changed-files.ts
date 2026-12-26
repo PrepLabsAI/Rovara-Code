@@ -236,6 +236,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const location = await workspaceKeys(deps, task.workspaceId);
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
   if (kept !== undefined) {
+    await clearEndMark(deps, { key: verifiedFilesKey(location.workspaceKey, candidate.digest), kept });
     // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept; Lane R: by the review pass, when this is the merge job.
     await owedReviewsOfVerified(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest, pass });
     // P6 (C9): a requirement the settled review said the test does not check starts the builder's one strengthening round (never more than once a task; `test-strengthening.ts`).
@@ -539,6 +540,12 @@ async function unlessAllOpen(deps: TaskFlowDeps, task: TaskRecord, input: { work
   const pullRequests = input.workflow.pullRequests ?? [];
   if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== input.candidate.digest)) return "not_applicable";
   return pullRequests.some(pullRequestEnded) ? await rewriteTextsOfMixedTask(deps, task, input) : undefined;
+}
+
+/** OP-MUSTFIX 1225 (L2): every pull request is open again (a closed one was reopened), so the once-only mark of the rewrite an end makes (`rewriteTextsOfMixedTask`) is cleared: the next end is marked and its texts rewritten again. Best effort; no read (the row is the one in hand). */
+async function clearEndMark(deps: TaskFlowDeps, input: { key: ReturnType<typeof verifiedFilesKey>; kept: Record<string, unknown> }): Promise<void> {
+  if (input.kept["descriptionEndMarked"] !== true) return;
+  await deps.store.update({ key: input.key, ops: [change.remove("descriptionEndMarked")], condition: when.present() }).catch(() => undefined);
 }
 
 /**

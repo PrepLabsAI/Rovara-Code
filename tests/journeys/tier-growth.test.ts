@@ -55,7 +55,7 @@ const tierReviews = (flow: FlowView) => (flow.quickChecks ?? []).filter((check) 
  * wiring (`core-host/hosted-tier-review.ts`: the task's own paid call over the gateway's agent route, its meter and cap), never through a reviewer put into the core's deps. Only the network is faked.
  * `mode`: answers, is down (503), or finds something that must be fixed. `spend`: whether the task's spending limit lets a call through (false: the gateway quotes a price no task cap can hold).
  */
-interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "notes" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; /** Called as each review is answered (a test may move the clock there). */ onCall?: (purpose: string) => void; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined }> }
+interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "notes" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; /** The exact text the model answers with (for a review it answers at all), when a test needs a shape the modes do not make: a cut answer, a quoted example. */ reply?: ((purpose: string) => string | undefined) | undefined; /** Called as each review is answered (a test may move the clock there). */ onCall?: (purpose: string) => void; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined }> }
 const GATEWAY = "https://gateway.example";
 /** The install's agent model (the deployment parameter the hosted root reads: no model is named in product code). */
 const AGENT_MODEL = "claude-sonnet-4-6";
@@ -88,6 +88,8 @@ function installReviewer(w: JourneyWorld): Reviewer {
     if (reviewer.mode === "unreadable") return new Response("not json", { status: 200 });
     reviewer.onCall?.(purpose);
     // The install's model is rated for the code review and not for the security review (the stop-gap ratings): a must-fix finding from the code review blocks, the same finding from the security review is a note ("notes": only the security review says it).
+    const said = reviewer.reply?.(purpose);
+    if (said !== undefined) return Response.json({ content: [{ type: "text", text: said }], usage: { input_tokens: 400, output_tokens: 40 } });
     const findings = reviewer.mode === "problem" && purpose === "code_review" ? [{ text: "an off by one in the loop", mustFix: true }] : reviewer.mode === "notes" && purpose === "security_review" ? [{ text: "a secret is logged", mustFix: true }] : [];
     return Response.json({ content: [{ type: "text", text: JSON.stringify({ findings }) }], usage: { input_tokens: 400, output_tokens: 40 } });
   });
@@ -334,6 +336,88 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(pullRequest.draft.state).toBe("open");
     w.proof.assertAllCore();
   }, 300_000);
+
+  /** The page's own door for a person's Retry of the reviews: the status and the words it answered with. */
+  const retryPress = async (w: JourneyWorld, taskId: string) => {
+    const revision = ((await w.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { workflow: { revision: number } }).workflow.revision;
+    const reply = await w.harness.core.coreTasks!.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/task.retry-reviews`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), version: revision }) }, { developerId: MAYA.developerId, sessionId: "core", name: MAYA.name });
+    return { status: reply?.statusCode, body: reply?.body };
+  };
+  const offered = async (w: JourneyWorld, taskId: string) => {
+    const view = ((await w.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { view: { action?: { id: string }; secondary: Array<{ id: string }> } }).view;
+    return [view.action?.id, ...view.secondary.map((entry) => entry.id)].includes("task.retry-reviews");
+  };
+
+  // OP-MUSTFIX 1225: an answer that was CUT (or is not valid JSON) but visibly holds a finding that must be fixed. It used to be "could not run, 0 must be fixed": the merge stayed blocked, but Retry was offered and pressed, and the next draw could pass.
+  const CUT_WITH_MUST_FIX = '{"findings": [{"text": "the loop skips the last item", "mustFix": true}, {"text": "a second note that is cut off midw';
+  it("a CUT answer that visibly holds a must-fix is a review that found one: the same words as a read must-fix, Retry is not offered and is refused, and the next draw cannot pass it", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.reply = (purpose) => (purpose === "code_review" ? CUT_WITH_MUST_FIX : undefined);
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    const words = GROWTH_WORDS.foundProblems("standard");
+    expect((await press(w, taskId)).view, "the merge view says the reviews found problems").toEqual({ mayMerge: true, ready: false, message: words, risk: "low" });
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.foundProblems("standard")));
+    expect(await offered(w, taskId), "Retry is not offered where a must-fix was read").toBe(false);
+    const asked = reviewer.calls.length;
+    const refused = await retryPress(w, taskId);
+    expect(refused.status, "Retry is refused").toBe(409);
+    expect(String(refused.body), "in the words a read must-fix gets").toContain(GROWTH_WORDS.retryRefused.mustFix);
+    for (let pass = 0; pass < 2; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.length, "nothing is asked again").toBe(asked);
+    reviewer.reply = undefined;
+    expect((await press(w, taskId)).status, "a clean draw never gets the chance").toBe(409);
+    expect(tierReviews(await flowOf(w, taskId))).toEqual([]);
+    expect(pullRequest.draft.state).toBe("open");
+    w.proof.assertAllCore();
+  }, 300_000);
+
+  // OP-MUSTFIX 1225 (review): the stop has a way out even when the answer only QUOTED the shape and found nothing: a teammate's comment, its approved fix, and the new version is reviewed afresh and merges.
+  it("a broken answer read as a must-fix is no dead end: asking for changes gets a new version reviewed, and it merges", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.reply = (purpose) => (purpose === "code_review" ? 'The shape is {"findings": [{"text": "...", "mustFix": true}]}.\n{"findings": []}' : undefined);
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    expect((await press(w, taskId)).view.message).toBe(GROWTH_WORDS.foundProblems("standard"));
+    expect((await retryPress(w, taskId)).status, "Retry is refused").toBe(409);
+    reviewer.reply = undefined;
+    const landed = await sendBack(w, taskId, pullRequest, "Please change the second value.", "printf 'export const value1 = 9;\\n' > repo/demo/file1.ts");
+    for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(tierReviews(await flowOf(w, taskId)).map((check) => check.detail), "the new version was reviewed").toEqual([`tier_review level=standard head=${landed.commit}`]);
+    expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 400_000);
+
+  // OP-MUSTFIX 1225 (review, M1): the list is found by its own key wherever it stands outside a string, and every list is read: a first key before it, or a second list after an empty one, no longer hides the must-fix. Retry is refused,
+  // and asking for changes still gets a new version reviewed.
+  const SHAPES: Array<[string, string]> = [
+    ["an extra key before the list, then the answer cut off", '{"summary": "one thing to fix", "findings": [{"text": "the loop skips the last item", "mustFix": true}, {"te'],
+    ["an empty list, then a second list holding the must-fix", '{"findings": []}\nOn a second look: {"findings": [{"text": "the loop skips the last item", "mustFix": true}]}'],
+  ];
+  for (const [shape, answer] of SHAPES) {
+    it(`a broken answer with ${shape}: found problems, Retry refused, and asking for changes gets a new version reviewed and merged`, async () => {
+      world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+      const w = world;
+      const reviewer = installReviewer(w);
+      reviewer.reply = (purpose) => (purpose === "code_review" ? answer : undefined);
+      const { taskId, pullRequest } = await build(w, FILES(4));
+      expect((await press(w, taskId)).view.message).toBe(GROWTH_WORDS.foundProblems("standard"));
+      expect(await offered(w, taskId), "Retry is not offered").toBe(false);
+      const asked = reviewer.calls.length;
+      const refused = await retryPress(w, taskId);
+      expect(refused.status, "Retry is refused").toBe(409);
+      expect(String(refused.body)).toContain(GROWTH_WORDS.retryRefused.mustFix);
+      expect(reviewer.calls.length, "nothing is asked again").toBe(asked);
+      reviewer.reply = undefined;
+      const landed = await sendBack(w, taskId, pullRequest, "Please change the second value.", "printf 'export const value1 = 9;\\n' > repo/demo/file1.ts");
+      for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+      expect(tierReviews(await flowOf(w, taskId)).map((check) => check.detail), "the new version was reviewed").toEqual([`tier_review level=standard head=${landed.commit}`]);
+      expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+      w.proof.assertAllCore();
+    }, 400_000);
+  }
 
   it("PARTIAL: when the security review cannot run, the code review that passed on this head is not paid for again; and an answer that cannot be read is booked and never repeated", async () => {
     world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });

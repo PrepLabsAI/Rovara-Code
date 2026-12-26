@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PLAN_CRITIQUE_INFO_STRING, type WorkerInvocation } from "@agentx/contracts";
+import { PLAN_CRITIQUE_INFO_STRING, readPlanCritique, type WorkerInvocation } from "@agentx/contracts";
 import { fauxAssistantMessage, type FauxResponseStep } from "@earendil-works/pi-ai";
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
@@ -115,6 +115,36 @@ describe("the plan check run", () => {
     const { uploaded } = await run(await realPi(steps), checking("Plan check."));
     expect(asked).toHaveLength(2);
     expect(uploaded).toEqual(["Still fine."]);
+  });
+
+  // OP-MUSTFIX 1225, part 2: an answer whose block is cut or broken but plainly says `revise` is asked once more; whatever the second answer is, a `revise` that was visible is never replaced by an `ok`.
+  const revisingButBroken = `The plan needs work.\n\n\`\`\`${PLAN_CRITIQUE_INFO_STRING}\n{"verdict": "revise", "points": [{"id": "p1", "severity": "blocking", "text": "No limit on retries."},]}\n\`\`\`\n`;
+  const revisingCut = `The plan needs work.\n\n\`\`\`${PLAN_CRITIQUE_INFO_STRING}\n{"verdict": "revise", "points": [{"id": "p1", "severity": "blocking", "text": "No lim`;
+  const sayingOk = `The plan is fine.\n\n\`\`\`${PLAN_CRITIQUE_INFO_STRING}\n${JSON.stringify({ verdict: "ok", points: [] })}\n\`\`\`\n`;
+  const readsAs = (text: string | undefined) => { const read = readPlanCritique(text ?? ""); return read.ok ? read.verdict : "unreadable"; };
+
+  it("a broken or cut block that visibly says revise is asked again, and a second answer that reads `ok` does not replace it: the broker is given the answer that said revise (which it cannot read, so it tells the person the plan was not checked)", async () => {
+    for (const first of [revisingButBroken, revisingCut]) {
+      const { asked, steps } = planner([first, sayingOk]);
+      const { uploaded } = await run(await realPi(steps), checking("Plan check."));
+      expect(asked, "asked once more").toHaveLength(2);
+      expect(uploaded).toEqual([first.trim()]);
+      expect(readsAs(uploaded[0]), "never an ok").not.toBe("ok");
+    }
+  });
+
+  it("a second answer that reads `revise` is the one uploaded, and a visible `revise` that the second does not repeat is kept over an unreadable second", async () => {
+    const again = planner([revisingButBroken, good]);
+    expect((await run(await realPi(again.steps), checking("Plan check."))).uploaded).toEqual([good.trim()]);
+    const unreadableAgain = planner([revisingButBroken, "Still fine."]);
+    expect((await run(await realPi(unreadableAgain.steps), checking("Plan check."))).uploaded).toEqual([revisingButBroken.trim()]);
+  });
+
+  it("an `ok` the first answer read is uploaded at once, and a first answer that said nothing about revise still takes the second (nothing changes for them)", async () => {
+    const readable = planner([sayingOk]);
+    expect((await run(await realPi(readable.steps), checking("Plan check."))).uploaded).toEqual([sayingOk.trim()]);
+    const quoted = planner([`Here is the shape: "verdict": "revise" is what I would write if the plan were wrong. It is not.\n\n\`\`\`${PLAN_CRITIQUE_INFO_STRING}\n{"verdict": "ok", "points": [`, sayingOk]);
+    expect((await run(await realPi(quoted.steps), checking("Plan check."))).uploaded).toEqual([sayingOk.trim()]);
   });
 
   it("changes nothing in the workspace and reports no check results", async () => {

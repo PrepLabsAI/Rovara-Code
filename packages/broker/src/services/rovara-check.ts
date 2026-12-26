@@ -14,6 +14,9 @@ import { growthOwedFor, mergeHostHoldOf, mergeNoCiOf, pullRequestMergeableOf, tr
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { log } from "../core/task-flow/support.js";
+import { TEST_REVIEW_CLAIM_STALE_MS, testReviewClaimKey } from "../core/build-step/test-review-run.js";
+import { taskHasEnded } from "../core/proof/review-owed.js";
+import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 
 export interface RovaraCheckSourceOptions {
   /** Where the Check's "Details" opens: the task's signed-in page (only an https address is used). Absent: the Check has no link. */
@@ -74,7 +77,22 @@ async function keepFinalProof(flow: TaskFlowDeps, task: NonNullable<Awaited<Retu
   const workflow = task.workflow;
   const taskWaits = task.closedAt === undefined && task.releasedAt === undefined && workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
   if (!finalProofOf(summary, { taskWaits })) return;
+  // OP-MUSTFIX 1225 (L1): a task with a pull request ended reads a review it never asked as "Couldn't check", and that review may be in flight right now: its answer is about to land, and a copy made now would keep saying
+  // "Couldn't check" for up to `STORED_PROOF_MAX_AGE_MS` after it does. The claim is read only here, when a copy is about to be made, and only for such a task: no read is added to the pass that reads a copy back.
+  if (workflow !== undefined && taskHasEnded(task, workflow) && await reviewCallInFlight(flow, task, keys.candidateDigest)) return;
   if (!await storeFinalProof(flow.store, { orgId: flow.companyId, taskId: task.taskId, ...keys, summary })) log(flow, { event: "merge_standing.proof_not_stored", taskId: task.taskId });
+}
+
+/** Whether a review claim stands for this code (a call in flight; one older than its own limit was left by an asker that stopped and does not count). A read that fails counts as one: nothing is kept blind. */
+async function reviewCallInFlight(flow: TaskFlowDeps, task: { workspaceId: string }, candidateDigest: string): Promise<boolean> {
+  try {
+    const prefix = testReviewClaimKey((await workspaceKeys(flow, task.workspaceId)).workspaceKey, candidateDigest, "");
+    const nowMs = (flow.now?.() ?? new Date()).getTime();
+    // A claim older than its own limit was left by an asker that stopped (the next asker takes it): it holds nothing, so it does not hold the copy back for as long as the store keeps it.
+    return (await flow.store.query({ pk: prefix.pk, sk: { op: "beginsWith", prefix: prefix.sk } })).items.some((claim) => typeof claim["claimedAt"] !== "number" || nowMs - claim["claimedAt"] < TEST_REVIEW_CLAIM_STALE_MS);
+  } catch {
+    return true;
+  }
 }
 
 /** The host's source with what the merge tracking service adds: the verdict (the description's words), unless the host gives its own. */
