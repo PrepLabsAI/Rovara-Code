@@ -378,4 +378,30 @@ describe("F2: a fix push that landed and whose record was refused", () => {
     await retryStep(f0.w);
     expect((await f0.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequestUpdateFailure: { cause: "HEAD_MOVED" }, pullRequests: [expect.objectContaining({ headSha: f0.first })] });
   });
+
+  it("two presses at once record the landed push once, and the earlier result repeated afterwards changes nothing (no newer run exists)", async () => {
+    const { w, fix, maintain, result } = await stopped();
+    const presses = await Promise.allSettled([retryStep(w), retryStep(w)]);
+    expect(presses.some((press) => press.status === "fulfilled")).toBe(true);
+    const recorded = (await w.current()).workflow!;
+    expect(recorded).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: [expect.objectContaining({ headSha: fix })] });
+    expect(await deliver(w, maintain, result)).toEqual({ duplicate: true });
+    expect((await w.current()).workflow!.revision).toBe(recorded.revision);
+  });
+
+  it("a pull request a person closed since is not taken as holding the fix, and neither is one when the task has a newer candidate", async () => {
+    const closed = await stopped();
+    closed.w.models.get("app")!.update(String((await closed.w.current()).workflow!.pullRequests![0]!.number), { state: "closed" });
+    await retryStep(closed.w);
+    expect((await closed.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequestUpdateFailure: { cause: "HEAD_MOVED" }, pullRequests: [expect.objectContaining({ headSha: closed.first })] });
+    const newer = await stopped();
+    const task = await newer.w.current();
+    const model = newer.w.models.get("app")!;
+    model.branches.set("newer", newer.fix);
+    const commit = model.commit("newer", { "src/a.ts": "export const a = 7;\n" });
+    const candidate = createCandidateManifest([{ ...task.workflow!.candidate!.repositories[0]!, commitSha: commit, treeSha: model.revision(commit).tree }]);
+    await newer.w.h.store.put({ item: toDocument({ ...task, workflow: { ...task.workflow!, candidate, verification: { ...task.workflow!.verification!, candidateDigest: candidate.digest }, reviews: task.workflow!.reviews!.map((review) => ({ ...review, candidateDigest: candidate.digest })) } }) });
+    await retryStep(newer.w);
+    expect((await newer.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequests: [expect.objectContaining({ headSha: newer.first })] });
+  });
 });
