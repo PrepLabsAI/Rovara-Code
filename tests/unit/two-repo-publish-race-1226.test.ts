@@ -11,9 +11,11 @@ import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { toDocument, type OperationRecord, type WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
-import { updatePullRequest } from "../../packages/broker/src/core/build-step/maintain.js";
+import { recordMaintained, updatePullRequest } from "../../packages/broker/src/core/build-step/maintain.js";
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { closeRovaraPullRequests } from "../../packages/broker/src/core/task-flow/close-pull-requests.js";
+import { closeUntrackedDraft } from "../../packages/broker/src/core/build-step/untracked-drafts.js";
+import { codeHostForRecord } from "../../packages/broker/src/plugins/routing.js";
 import { makeDue } from "../support/merge-due.js";
 import { host, ORG } from "../support/service-host.js";
 
@@ -149,6 +151,18 @@ describe("the second repository's pull request while the merge sweep writes abou
     expect(await registered(w)).toEqual(["app", "ui"]);
   });
 
+  it("the callback repeated, with the sweep writing in between, answers the same pull request and opens no second one", async () => {
+    const w = await world();
+    await w.publishFirst();
+    const operation = (await w.operationOf("ui"))!;
+    const first = await openPullRequest(w.h.deps, operation, w.callbackOf(operation));
+    const race = beforeAuthorityTransaction(w, 3, () => sweepOnce(w));
+    try { expect(await openPullRequest(w.h.deps, operation, w.callbackOf(operation))).toMatchObject({ number: first.number, reconciled: true }); } finally { race.restore(); }
+    expect(race.fired()).toBe(1);
+    expect(w.models.get("ui")!.changeRequests.filter((entry) => entry.sourceBranch === operation.publication!.headBranch)).toHaveLength(1);
+    expect(await recordsOf(w, "ui")).toBe(1);
+  });
+
   it("a revision move by another writer between the worker's result and its registration is read again, not dropped", async () => {
     const w = await world();
     await w.publishFirst();
@@ -251,7 +265,10 @@ describe("a fix round's push to a pull request the sweep is tracking", () => {
     model.branches.set(headBranch, fix);
     const push = () => updatePullRequest(w.h.deps, maintain, { repository: "app", pullRequestNumber: opened.number, action: "append", headBranch, baseBranch: maintain.maintenance!.baseBranch, previousCommit: first, commit: fix });
     const headOnRecord = async () => (await w.h.store.get(pullRequestRecordKey(workspaceKey(ORG, w.task.workspaceId), "app", opened.number)))?.["expectedHeadCommit"];
-    return { w, push, headOnRecord, first, fix };
+    /** The worker's result for the push, as the broker is told it. */
+    const result = { status: "SUCCEEDED" as const, outcome: { kind: "published" as const, result: { action: "append", repository: "app", number: opened.number, url: opened.url, state: "open", headBranch, baseBranch: "main", previousCommit: first, commit: fix,
+      treeSha: model.revision(fix).tree, checks: [], codeBuildChecks: [], reconciled: false } } };
+    return { w, push, headOnRecord, first, fix, maintain, result };
   }
 
   it.each([1, 2])("is recorded when another writer's write lands before the update's authority transaction number %i", async (nth) => {
@@ -272,6 +289,205 @@ describe("a fix round's push to a pull request the sweep is tracking", () => {
     const race = beforeAuthorityTransaction(w, nth, async () => { await sweepOnce(w); await w.h.store.update({ key: taskKey(w.task.taskId), ops: [change.set(["closedAt"], "2026-12-26T07:05:40.000Z")] }); });
     try { await expect(push()).rejects.toMatchObject({ code: "STALE_FENCE" }); } finally { race.restore(); }
     expect(await headOnRecord()).toBe(first);
+  });
+
+  describe("the end of a fix's push is recorded on the task as it is", () => {
+    it("a revision move between the read and the commit is read again", async () => {
+      const { w, push, maintain, result, fix } = await fixRound();
+      await push();
+      const race = beforeTaskWrite(w, 1, () => moveRevision(w));
+      try { await recordMaintained(w.h.deps, await w.current(), maintain, result); } finally { race.restore(); }
+      expect(race.fired()).toBe(1);
+      expect((await w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+      expect((await prOf(w, "app"))!.headSha).toBe(fix);
+    });
+
+    it("one refused every time, and a failed push whose stop is refused, stop the task as a failed push does", async () => {
+      const { w, push, maintain, result } = await fixRound();
+      await push();
+      const race = beforeTaskWrite(w, 1, async () => { if (race.fired() <= 4) await moveRevision(w); }, true);
+      try { await recordMaintained(w.h.deps, await w.current(), maintain, result); } finally { race.restore(); }
+      expect((await w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", pullRequestUpdateFailure: { cause: "PUSH_REFUSED" } });
+      const failed = await fixRound();
+      failed.w.models.get("app")!.branches.set(failed.maintain.maintenance!.headBranch, failed.first);
+      const one = beforeTaskWrite(failed.w, 1, () => moveRevision(failed.w));
+      try { await recordMaintained(failed.w.h.deps, await failed.w.current(), failed.maintain, { status: "FAILED", error: "RUNTIME_UNAVAILABLE: lost" }); } finally { one.restore(); }
+      expect(one.fired()).toBe(1);
+      expect((await failed.w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED" });
+    });
+
+    it("what the sweep confirmed about another pull request of the task meanwhile, with no revision moved, is not written over", async () => {
+      const { w, push, maintain, result, fix } = await fixRound();
+      await push();
+      const own = await w.current();
+      const other = { ...own.workflow!.pullRequests![0]!, repositoryId: "ui", number: 9, state: "UNKNOWN" as const, candidateDigest: own.workflow!.candidate!.digest };
+      const listed = (state: "UNKNOWN" | "OPEN") => ({ ...own, workflow: { ...own.workflow!, pullRequests: [...own.workflow!.pullRequests!, { ...other, state }] } });
+      await w.h.store.put({ item: toDocument(listed("UNKNOWN")) });
+      const race = beforeTaskWrite(w, 1, async () => { await w.h.store.put({ item: toDocument(listed("OPEN")) }); });
+      try { await recordMaintained(w.h.deps, await w.current(), maintain, result); } finally { race.restore(); }
+      expect(race.fired()).toBe(1);
+      expect((await prOf(w, "ui"))!.state).toBe("OPEN");
+      expect((await prOf(w, "app"))!.headSha).toBe(fix);
+    });
+
+    it.each([1, 2])("a push whose run ended meanwhile records nothing (transaction %i), even when Retry pushes the same fix again", async (nth) => {
+      const { w, push, maintain, headOnRecord, first } = await fixRound();
+      const race = beforeAuthorityTransaction(w, nth, async () => { await w.h.store.put({ item: toDocument({ ...maintain, status: "INTERRUPTED" } as never) }); });
+      try { await expect(push()).rejects.toMatchObject({ code: "STALE_FENCE" }); } finally { race.restore(); }
+      expect(await headOnRecord()).toBe(first);
+    });
+
+    it("a result delivered again while the next pull request's push runs changes nothing", async () => {
+      const { w, push, maintain, result } = await fixRound();
+      await push();
+      await recordMaintained(w.h.deps, await w.current(), maintain, result);
+      const recorded = await w.current();
+      await w.h.store.put({ item: toDocument({ ...recorded, workflow: { ...recorded.workflow!, stage: "PULL_REQUEST", state: "RUNNING" } }) });
+      const before = JSON.stringify((await w.current()).workflow);
+      await recordMaintained(w.h.deps, await w.current(), maintain, result);
+      expect(JSON.stringify((await w.current()).workflow)).toBe(before);
+    });
+
+    it("a task closed meanwhile is left as it is, and a result delivered twice changes nothing", async () => {
+      const closed = await fixRound();
+      await closed.push();
+      const race = beforeTaskWrite(closed.w, 1, async () => { await closed.w.h.store.update({ key: taskKey(closed.w.task.taskId), ops: [change.set(["closedAt"], "2026-12-26T07:05:40.000Z")] }); });
+      try { await recordMaintained(closed.w.h.deps, await closed.w.current(), closed.maintain, closed.result); } finally { race.restore(); }
+      expect((await closed.w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "RUNNING" });
+      const twice = await fixRound();
+      await twice.push();
+      const task = await twice.w.current();
+      await recordMaintained(twice.w.h.deps, task, twice.maintain, twice.result);
+      const before = JSON.stringify((await twice.w.current()).workflow);
+      await recordMaintained(twice.w.h.deps, task, twice.maintain, twice.result);
+      await recordMaintained(twice.w.h.deps, await twice.w.current(), twice.maintain, twice.result);
+      expect(JSON.stringify((await twice.w.current()).workflow)).toBe(before);
+    });
+  });
+});
+
+/**
+ * Runs `action` just before the `nth` (and, with `every`, each later) transaction that WRITES the task record: the point where another writer lands between the read a result is recorded from and its commit.
+ */
+function beforeTaskWrite(w: World, nth: number, action: () => Promise<void>, every = false): { fired: () => number; restore: () => void } {
+  const transact = w.h.store.transact.bind(w.h.store);
+  let seen = 0; let fired = 0; let inside = false;
+  const spy = vi.spyOn(w.h.store, "transact").mockImplementation(async (items) => {
+    if (!inside && items.some((item) => item.kind === "update" && item.key.pk === taskKey(w.task.taskId).pk && item.key.sk === taskKey(w.task.taskId).sk)) {
+      seen += 1;
+      if (seen === nth || (every && seen > nth)) { inside = true; fired += 1; try { await action(); } finally { inside = false; } }
+    }
+    return transact(items);
+  });
+  return { fired: () => fired, restore: () => spy.mockRestore() };
+}
+
+/** What merge tracking does when the first repository's pull request ends on the host: the workflow's revision moves, its stage does not. */
+const moveRevision = async (w: World): Promise<void> => { await w.h.store.update({ key: taskKey(w.task.taskId), ops: [change.set(["workflow", "revision"], (await w.current()).workflow!.revision + 1)] }); };
+const prOf = async (w: World, repository: string) => (await w.current()).workflow!.pullRequests!.find((entry) => entry.repositoryId === repository);
+
+describe("a publication's result is never lost in silence", () => {
+  /** The second repository's pull request opened and recorded; its worker's result is what comes next. */
+  async function opened() {
+    const w = await world();
+    await w.publishFirst();
+    const operation = (await w.operationOf("ui"))!;
+    const pullRequest = await openPullRequest(w.h.deps, operation, w.callbackOf(operation));
+    await w.freeWorkspace(operation);
+    return { w, operation, result: w.ended(operation, pullRequest), draft: () => w.models.get("ui")!.changeRequests.find((entry) => entry.id === String(pullRequest.number))! };
+  }
+
+  it("a registration refused every time stops the task with Retry, and Retry closes the draft it left before opening another", async () => {
+    const { w, operation, result, draft } = await opened();
+    const race = beforeTaskWrite(w, 1, async () => { if (race.fired() <= 3) await moveRevision(w); }, true);
+    try { await recordPublished(w.h.deps, await w.current(), operation, result); } finally { race.restore(); }
+    expect(race.fired()).toBe(4);
+    expect(await registered(w)).toEqual(["app"]);
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "BLOCKED" });
+    expect(await startPublication(w.h.deps, { taskId: w.task.taskId, workflowRevision: (await w.current()).workflow!.revision }, { ownerRetry: true })).toBe("STARTED");
+    expect(draft().state).toBe("closed");
+  });
+
+  it("Retry leaves that recorded draft open when a person commented on it", async () => {
+    const { w, operation, result, draft } = await opened();
+    const race = beforeTaskWrite(w, 1, async () => { if (race.fired() <= 3) await moveRevision(w); }, true);
+    try { await recordPublished(w.h.deps, await w.current(), operation, result); } finally { race.restore(); }
+    w.models.get("ui")!.addDiscussionComment(draft().id, "priya", "Please keep this one open.");
+    expect(await startPublication(w.h.deps, { taskId: w.task.taskId, workflowRevision: (await w.current()).workflow!.revision }, { ownerRetry: true })).toBe("STARTED");
+    expect(draft().state).toBe("open");
+  });
+
+  it("the stop itself is written on a fresh copy when it loses the race too, for a registration and for a failed run", async () => {
+    const lost = await opened();
+    const race = beforeTaskWrite(lost.w, 1, async () => { if (race.fired() <= 4) await moveRevision(lost.w); }, true);
+    try { await recordPublished(lost.w.h.deps, await lost.w.current(), lost.operation, lost.result); } finally { race.restore(); }
+    expect((await lost.w.current()).workflow!.state).toBe("BLOCKED");
+    const failed = await opened();
+    const one = beforeTaskWrite(failed.w, 1, () => moveRevision(failed.w));
+    try { await recordPublished(failed.w.h.deps, await failed.w.current(), failed.operation, { status: "FAILED", error: "RUNTIME_UNAVAILABLE: lost" }); } finally { one.restore(); }
+    expect(one.fired()).toBe(1);
+    expect((await failed.w.current()).workflow!.state).toBe("BLOCKED");
+  });
+
+  it("a task that was closed, or moved on, while its registration was refused is left as it is", async () => {
+    for (const [field, value] of [[["closedAt"], "2026-12-26T07:05:40.000Z"], [["workflow", "stage"], "IMPLEMENT"]] as const) {
+      const { w, operation, result } = await opened();
+      const race = beforeTaskWrite(w, 1, async () => { await moveRevision(w); if (race.fired() === 3) await w.h.store.update({ key: taskKey(w.task.taskId), ops: [change.set([...field], value)] }); }, true);
+      try { await recordPublished(w.h.deps, await w.current(), operation, result); } finally { race.restore(); }
+      expect(race.fired()).toBe(3);
+      expect((await w.current()).workflow!.state).toBe("READY");
+      expect(await registered(w)).toEqual(["app"]);
+    }
+  });
+
+  it("the same result delivered twice, one after the other or both at once, registers once and never stops the task", async () => {
+    const w = await world();
+    const operation = await w.start();
+    const pullRequest = await openPullRequest(w.h.deps, operation, w.callbackOf(operation));
+    await w.freeWorkspace(operation);
+    const task = await w.current();
+    const result = w.ended(operation, pullRequest);
+    const race = beforeTaskWrite(w, 1, () => recordPublished(w.h.deps, task, operation, result));
+    try { await recordPublished(w.h.deps, task, operation, result); } finally { race.restore(); }
+    expect(race.fired()).toBe(1);
+    await recordPublished(w.h.deps, await w.current(), operation, result);
+    expect(await registered(w)).toEqual(["app"]);
+    expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+  });
+
+  it("what the sweep recorded about the first pull request while the second is registered is kept: open, merged by a person, closed by a person", async () => {
+    for (const [ending, state] of [[undefined, "OPEN"], ["merged", "MERGED"], ["closed", "CLOSED"]] as const) {
+      const { w, operation, result } = await opened();
+      const race = beforeTaskWrite(w, 1, async () => {
+        const model = w.models.get("app")!; const number = String((await prOf(w, "app"))!.number);
+        if (ending === "merged") model.markReady(number);
+        if (ending === "merged") model.merge(number, { revision: model.headRevisionOf(model.getChangeRequest(number)), method: "squash" }, "priya"); else if (ending === "closed") model.update(number, { state: "closed" });
+        await sweepOnce(w);
+        expect((await prOf(w, "app"))!.state).toBe(state);
+      });
+      try { await recordPublished(w.h.deps, await w.current(), operation, result); } finally { race.restore(); }
+      expect(race.fired()).toBe(1);
+      expect((await prOf(w, "app"))!.state).toBe(state);
+      expect(await registered(w)).toEqual(["app", "ui"]);
+    }
+  });
+});
+
+describe("a run that ended writes nothing more, even when the owner's Retry runs another for the same code", () => {
+  it.each([1, 2, 3])("its late callback is refused before authority transaction %i", async (nth) => {
+    const w = await world();
+    await w.publishFirst();
+    const operation = (await w.operationOf("ui"))!;
+    const race = beforeAuthorityTransaction(w, nth, async () => {
+      await w.h.store.put({ item: toDocument({ ...operation, status: "INTERRUPTED" } as never) });
+      await w.h.store.put({ item: toDocument({ ...(await readWorkspace(w.h.deps, w.task.workspaceId))!, status: "READY", activeOperationId: null }) });
+      await recordPublished(w.h.deps, await w.current(), operation, { status: "INTERRUPTED" });
+      expect(await startPublication(w.h.deps, { taskId: w.task.taskId, workflowRevision: (await w.current()).workflow!.revision }, { ownerRetry: true })).toBe("STARTED");
+      expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+    });
+    try { await expect(openPullRequest(w.h.deps, operation, w.callbackOf(operation))).rejects.toMatchObject({ code: "STALE_FENCE" }); } finally { race.restore(); }
+    expect(race.fired()).toBe(1);
+    expect(await recordsOf(w, "ui")).toBe(0);
   });
 });
 
@@ -312,6 +528,10 @@ describe("a draft the host opened for a publication whose result was never recor
     "a person marked it ready": (_w, model, _branch, id) => { model.markReady(id); },
     "a person reviewed it": (_w, model, _branch, id) => { model.addReview(id, { login: "reviewer", state: "COMMENTED" }); },
     "a person pushed to its branch": (_w, model, branch) => { model.commit(branch, { "src/extra.ts": "export const extra = 1;\n" }); },
+    "a person commented on it": (_w, model, _branch, id) => { model.addDiscussionComment(id, "priya", "Please keep this one open."); },
+    "a person changed its title": (_w, model, _branch, id) => { model.update(id, { title: "Mine now" }); },
+    "a person changed its description": (_w, model, _branch, id) => { model.update(id, { body: "Mine now" }); },
+    "a person asked for a review": (_w, model, _branch, id) => { model.changeRequests.find((entry) => entry.id === id)!.requestedReviewers.push("priya"); },
     "a person already closed it": (_w, model, _branch, id) => { model.update(id, { state: "closed" }); },
   };
   for (const [name, apply] of Object.entries(leftAlone)) it(`${name}: Retry leaves it as it is and still opens the new one`, async () => {
@@ -321,6 +541,33 @@ describe("a draft the host opened for a publication whose result was never recor
     expect(await retry()).toBe("STARTED");
     expect(JSON.stringify({ state: draft().state, draft: draft().draft, head: model.headOf(headBranch) })).toBe(before);
     if (name !== "a person already closed it") expect(draft().state).toBe("open");
+  });
+
+  it("a person's own draft opened from Rovara's branch, after Rovara's was closed, is not closed", async () => {
+    const { model, draft, retry, headBranch } = await unrecordedDraft();
+    model.update(draft().id, { state: "closed" });
+    const own = model.reconcile({ sourceBranch: headBranch, targetBranch: "main", title: "My take", body: "By hand", draft: true }, "priya").cr;
+    expect(await retry()).toBe("STARTED");
+    expect(model.changeRequests.find((entry) => entry.id === own.id)!.state).toBe("open");
+  });
+
+  it("a host that cannot answer about it leaves it open; one with no comment list is asked for its feedback", async () => {
+    const { w, operation, model, draft } = await unrecordedDraft();
+    const host = codeHostForRecord(w.h.deps.codeHosts!, {});
+    const withRead = (read: string, value: unknown) => new Proxy(host, { get: (target, key) => key === read ? value : Reflect.get(target, key) as unknown });
+    const close = (over: typeof host) => closeUntrackedDraft(w.h.deps, w.task, over, operation);
+    for (const read of ["openChangeRequestOf", "changeRequestStatus", "tree", "commitParents", "getChangeRequest", "comments"]) {
+      expect(await close(withRead(read, async () => { throw new Error("the host is away"); })), read).toBe("none");
+      expect(draft().state, read).toBe("open");
+    }
+    // A conversation longer than what is read is a person's; an automation's comment is not.
+    expect(await close(withRead("comments", async () => ({ comments: [], nextPage: 2 })))).toBe("left");
+    model.setAccount("preview-bot", "read", "bot");
+    model.addDiscussionComment(draft().id, "preview-bot", "Preview ready.");
+    expect(await close(withRead("comments", undefined))).toBe("left");
+    expect(draft().state).toBe("open");
+    expect(await close(host)).toBe("closed");
+    expect(draft().state).toBe("closed");
   });
 
   it("closing the task with its pull requests closes it too, under the same conditions", async () => {

@@ -100,6 +100,11 @@ export function publicationTaskCheck(task: TaskRecord): TransactItem {
   return { kind: "check", key: taskKey(task.taskId), condition: when.and(when.notExists("closedAt"), when.notExists("closeOperationId"), task.workflow === undefined ? when.notExists("workflow") : when.eq("workflow", toDocument(task.workflow)), when.eq("companyId", task.companyId), when.eq("workspaceId", task.workspaceId)) };
 }
 
+/** A run that ended (its worker was lost, it failed, it was stopped) writes nothing more: the owner's Retry may already run another for the same code. Held beside the task check of a publication's callback. */
+export function runNotEndedCheck(key: { pk: string; sk: string }, fence: number): TransactItem {
+  return { kind: "check", key, condition: when.and(when.eq("fence", fence), when.not(when.or(...["SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"].map((status) => when.eq("status", status))))) };
+}
+
 /** How many times a callback's transaction is tried on the task as it is each time: enough to pass the writes that land during one try (a sweep writes a few times a second at most), few enough to end. */
 export const PUBLICATION_HOLD_ATTEMPTS = 3;
 

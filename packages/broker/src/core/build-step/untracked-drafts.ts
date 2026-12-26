@@ -1,8 +1,9 @@
 // A draft pull request the host opened for a publication whose result was never recorded (the callback was refused or lost after the host answered) has no PULL_REQUEST row: nothing in the store names it, so
 // neither the owner's Retry (`closeOrphanedDrafts`) nor closing the task (`closeRovaraPullRequests`) could find it, and it stayed open for good beside the one a Retry opened. The failed operation's publication
 // still names the branch it was opened from, so the host is asked for the open pull request of that branch (a read) and it is closed under the SAME conditions a recorded orphan is: it must still be a draft, open,
-// with no reviews, and exactly the checked code (the tree the publication was started for, on its pinned base, and for a committed head the very commit). Anything else is a person's now and is left as it is.
-import type { ChangeRequestRef, CodeHost, HostScope } from "@agentx/contracts";
+// with no reviews, and exactly the checked code (the tree the publication was started for, on its pinned base, and for a committed head the very commit). As no row says Rovara opened it, it must also carry the very
+// title and description Rovara opens it with, and no person's comment or requested review. Anything else is a person's now and is left as it is.
+import type { ChangeRequestDetails, ChangeRequestRef, CodeHost, HostScope } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { log } from "../task-flow/support.js";
 import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
@@ -26,6 +27,32 @@ export async function onPinnedBase(host: CodeHost, repositoryUrl: string, commit
     }
   }
   return false;
+}
+
+/** The pages of a draft's conversation read for a person's comment; a longer one is taken as a person's. */
+const COMMENT_PAGES_MAX = 3;
+
+/** Whether anyone but an automation commented on it. A host that does not tell the two apart is asked for its feedback, and any comment there counts. */
+async function commentedOn(host: CodeHost, ref: ChangeRequestRef, scope: HostScope): Promise<boolean> {
+  if (typeof host.comments !== "function") return (await host.feedback(ref, scope)).comments.length > 0;
+  let page: number | undefined = 1;
+  for (let read = 0; page !== undefined && read < COMMENT_PAGES_MAX; read += 1) {
+    const listed: Awaited<ReturnType<NonNullable<CodeHost["comments"]>>> = await host.comments(ref, { page }, scope);
+    if (listed.comments.some((comment) => !comment.author.isBot)) return true;
+    page = listed.nextPage;
+  }
+  return page !== undefined;
+}
+
+const sameText = (left: string, right: string): boolean => left.replaceAll("\r\n", "\n").trim() === right.replaceAll("\r\n", "\n").trim();
+
+/** Why an open draft is a person's, or undefined: it does not carry the title and description Rovara opened it with (a person's own pull request from the same branch does not either), or a person was asked or spoke on it. */
+export async function takenUp(host: CodeHost, expected: Pick<NonNullable<OperationRecord["publication"]>, "headBranch" | "baseBranch" | "title" | "body">, ref: ChangeRequestRef, requestedReviewers: number, scope: HostScope): Promise<string | undefined> {
+  const details: ChangeRequestDetails = await host.getChangeRequest(ref, scope);
+  if (details.sourceBranch !== expected.headBranch || details.targetBranch !== expected.baseBranch) return "its branch changed";
+  if (!sameText(details.title, expected.title) || !sameText(details.body, expected.body)) return "its title or description is not Rovara's";
+  if (requestedReviewers > 0) return "a review was requested";
+  return await commentedOn(host, ref, scope) ? "it has comments" : undefined;
 }
 
 export type UntrackedDraft = "none" | "closed" | "left";
@@ -53,7 +80,8 @@ export async function closeUntrackedDraft(deps: Pick<TaskFlowDeps, "companyId" |
   try {
     const ref: ChangeRequestRef | undefined = await host.openChangeRequestOf({ url: expected.repositoryUrl }, expected.headBranch, expected.baseBranch, scope);
     if (ref === undefined) return "none";
-    const why = await movedFromChecked(host, operation, await host.changeRequestStatus(ref, scope), deps);
+    const status = await host.changeRequestStatus(ref, scope);
+    const why = await movedFromChecked(host, operation, status, deps) ?? await takenUp(host, expected, ref, status.requestedReviewers, scope);
     if (why !== undefined) {
       log(deps, { event: "build_step.untracked_draft_left", taskId: task.taskId, operationId: operation.id, number: Number(ref.id), why });
       return "left";

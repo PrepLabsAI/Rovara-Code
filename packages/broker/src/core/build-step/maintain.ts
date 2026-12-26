@@ -1,4 +1,4 @@
-import { currentPublicationFence, publicationFenceBinding, assertCurrentPublicationFence, publicationTaskCheck, holdCurrentPublication, type PublicationFenceBinding } from "../e2e/publication-fence.js";
+import { currentPublicationFence, publicationFenceBinding, assertCurrentPublicationFence, publicationTaskCheck, holdCurrentPublication, runNotEndedCheck, PUBLICATION_HOLD_ATTEMPTS, type PublicationFenceBinding } from "../e2e/publication-fence.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L10, the build step: changes to a pull request Rovara already opened. Two moves, both a `maintain` operation on the task's own branch, onto the head the workflow recorded:
 //  - APPEND: the fix of a round (failing CI, a conflict) whose checks and reviews passed is pushed as exactly the reviewed tree on the task's pinned base (Cloud's
@@ -29,6 +29,8 @@ import { dispatchRowItem, resolveRowItem } from "../task-flow/dispatch-rows.js";
 import type { MaintenanceExpectation, OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { acceptStep, commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
+import { pullRequestsAre } from "../task-flow/flow-guard.js";
+import { readTask } from "../task-flow/reads.js";
 import { announceTaskEnd, completedByMerge } from "../task-flow/task-end.js";
 import { closeAfterMerge } from "../task-flow/close.js";
 import { jsonOf, locate, settled, type Located, type RowRef } from "./start.js";
@@ -165,13 +167,14 @@ export async function lockfilesToRegenerate(deps: TaskFlowDeps, task: TaskRecord
 // ---- the worker's update callback
 
 /** The checks an append is held to, on the task as it is now: still this publication and its complete authority. */
-async function appendItems(deps: TaskFlowDeps, expected: MaintenanceExpectation & PublicationFenceBinding, commit: string, task: TaskRecord | undefined): Promise<TransactItem[]> {
+async function appendItems(deps: TaskFlowDeps, operation: OperationRecord, expected: MaintenanceExpectation & PublicationFenceBinding, commit: string, task: TaskRecord | undefined): Promise<TransactItem[]> {
   const workflow = task?.workflow;
   const candidate = workflow?.candidate;
   const repository = candidate?.repositories.find((entry) => entry.repositoryId === expected.repository);
   if (task === undefined || workflow === undefined || task.closedAt !== undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "RUNNING"
     || candidate?.digest !== expected.workflowCandidate?.candidateDigest || repository?.treeSha !== expected.workflowCandidate?.treeSha) throw agentXError("STALE_FENCE", "the update is no longer the current publication");
-  return [publicationTaskCheck({ ...task, workflow }), ...await assertCurrentPublicationFence(deps, { ...task, workflow }, expected, expected.repository, commit)];
+  return [publicationTaskCheck({ ...task, workflow }), ...await assertCurrentPublicationFence(deps, { ...task, workflow }, expected, expected.repository, commit),
+    runNotEndedCheck((await workspaceKeys(deps, operation.workspaceId)).operationKey(operation.id), operation.fence)];
 }
 
 /**
@@ -180,7 +183,7 @@ async function appendItems(deps: TaskFlowDeps, expected: MaintenanceExpectation 
  */
 async function holdAppend(deps: TaskFlowDeps, operation: OperationRecord, expected: MaintenanceExpectation & PublicationFenceBinding, commit: string, write: readonly TransactItem[] = []): Promise<boolean> {
   if (expected.action !== "append") return write.length === 0 || (await deps.store.transact([...write])).applied;
-  await holdCurrentPublication(() => taskOfOperation(deps, operation), (task) => appendItems(deps, expected, commit, task),
+  await holdCurrentPublication(() => taskOfOperation(deps, operation), (task) => appendItems(deps, operation, expected, commit, task),
     async (items) => (await deps.store.transact([...write, ...items])).applied, "publication authority moved before recording the update");
   return true;
 }
@@ -290,38 +293,68 @@ export async function recordMaintained(deps: TaskFlowDeps, task: TaskRecord, ope
     if (maintenance.action === "sync" && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "RUNNING" && workflow.branchSync !== undefined) await commitWorkflow(deps, task, endWorkflowBranchSync(workflow, iso(deps)));
     return;
   }
-  if (maintenance.action === "append") await recordAppended(deps, task, workflow, operation, ended);
+  if (maintenance.action === "append") await recordAppendedAsItIs(deps, task, operation, ended);
   else await recordSynced(deps, task, workflow, operation, ended);
 }
 
-async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<void> {
+/**
+ * The end of a fix's push, recorded on the task as it is: a write the workflow refused (merge tracking moves its revision when another pull request of the task merges or closes) is not dropped, because the
+ * run is over and nothing looks at a task left at PULL_REQUEST/RUNNING again. The task is read AGAIN and the whole recording runs on that copy, a bounded number of times; one still refused stops the task as a failed push does.
+ */
+async function recordAppendedAsItIs(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<void> {
+  const maintenance = operation.maintenance!;
+  let current = task;
+  // Once more round for the stop itself (`stop`), which may lose the same race.
+  for (let attempt = 1; attempt <= 2 * PUBLICATION_HOLD_ATTEMPTS; attempt += 1) {
+    const stop = attempt > PUBLICATION_HOLD_ATTEMPTS;
+    const workflow = current.workflow;
+    // A pull request that holds this candidate already was recorded by an earlier delivery of this result (the push of the next one may be running now).
+    if (workflow === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "RUNNING" || workflow.candidate?.digest !== maintenance.workflowCandidate?.candidateDigest
+      || workflow.pullRequests?.find((entry) => entry.repositoryId === maintenance.repository && entry.number === maintenance.pullRequestNumber)?.candidateDigest === workflow.candidate?.digest) return;
+    if (stop ? await commitWorkflow(deps, current, blockWorkflowPullRequestUpdate(workflow, { numbers: [maintenance.pullRequestNumber], cause: "PUSH_REFUSED", now: iso(deps) }))
+      : await recordAppended(deps, current, workflow, operation, ended) === "done") {
+      if (stop) log(deps, { event: "build_step.update_not_recorded", taskId: task.taskId, operationId: operation.id, attempts: PUBLICATION_HOLD_ATTEMPTS });
+      return;
+    }
+    const fresh = await readTask(deps, task.taskId);
+    if (fresh === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return;
+    current = fresh;
+  }
+  log(deps, { event: "build_step.update_not_stopped", taskId: task.taskId, operationId: operation.id });
+}
+
+/** "refused": the workflow moved since `task` was read, and nothing was written. */
+async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<"done" | "refused"> {
   const maintenance = operation.maintenance!;
   const binding = maintenance.workflowCandidate;
-  if (binding === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "RUNNING" || workflow.candidate?.digest !== binding.candidateDigest) return;
+  if (binding === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "RUNNING" || workflow.candidate?.digest !== binding.candidateDigest) return "done";
   const pullRequest = workflow.pullRequests?.find((entry) => entry.repositoryId === maintenance.repository && entry.number === maintenance.pullRequestNumber);
-  if (pullRequest === undefined) return;
+  if (pullRequest === undefined) return "done";
   const now = iso(deps);
-  const fail = async (cause?: WorkflowPullRequestUpdateCause): Promise<void> => {
-    await commitWorkflow(deps, task, blockWorkflowPullRequestUpdate(workflow, { numbers: [pullRequest.number], ...(cause === undefined ? {} : { cause }), now }));
+  const fail = async (cause?: WorkflowPullRequestUpdateCause): Promise<"done" | "refused"> => {
+    const stopped = await commitWorkflow(deps, task, blockWorkflowPullRequestUpdate(workflow, { numbers: [pullRequest.number], ...(cause === undefined ? {} : { cause }), now }));
+    // Refused: the caller reads the task again, and the record's head is still the one this run recorded.
+    if (!stopped) return "refused";
     await restoreRecordHead(deps, task, operation);
+    return "done";
   };
   // Why the push failed, by the worker's own error: it could not take a reviewed fix; the head moved or the push was not a fast-forward; or anything else on the way stopped it.
   const cause: WorkflowPullRequestUpdateCause = ended.status === "SUCCEEDED" ? "PUSH_REFUSED"
     : ended.error?.includes(WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED) === true ? "WORKER_OUTDATED"
       : ended.error?.includes(WORKFLOW_FIX_DROPS_BASE_CHANGES) === true ? "BASE_CHANGES_DROPPED"
       : ended.error?.startsWith("STALE_FENCE") === true ? "HEAD_MOVED" : "PUSH_REFUSED";
-  if (cause === "WORKER_OUTDATED") { await fail(cause); return; }
+  if (cause === "WORKER_OUTDATED") return fail(cause);
   let pushedCommit: string | undefined;
   const candidateRepository = workflow.candidate.repositories.find((entry) => entry.repositoryId === maintenance.repository);
   if (ended.status === "SUCCEEDED") {
     const pushed = PullRequestLifecycleResultSchema.safeParse(ended.outcome?.kind === "published" ? ended.outcome.result : undefined);
     if (!pushed.success || pushed.data.action !== "append" || pushed.data.repository !== maintenance.repository || pushed.data.number !== maintenance.pullRequestNumber
-      || pushed.data.treeSha !== binding.treeSha || candidateRepository?.treeSha !== binding.treeSha || !SHA.test(pushed.data.commit)) { await fail("PUSH_REFUSED"); return; }
+      || pushed.data.treeSha !== binding.treeSha || candidateRepository?.treeSha !== binding.treeSha || !SHA.test(pushed.data.commit)) return fail("PUSH_REFUSED");
     pushedCommit = pushed.data.commit;
   }
   const project = await deps.projects.revision(task.project, task.startingRevision);
   const definition = project?.definition.repositories.find((entry) => entry.name === maintenance.repository);
-  if (definition === undefined || deps.codeHosts === undefined) { if (pushedCommit === undefined) await fail(cause); return; }
+  if (definition === undefined || deps.codeHosts === undefined) return pushedCommit === undefined ? fail(cause) : "done";
   const host = codeHostForRecord(deps.codeHosts, definition);
   const scope = scopeOf(deps);
   const repositoryRef = { url: definition.url };
@@ -340,7 +373,7 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
     }
     headTree = await host.tree(repositoryRef, head, scope);
   } catch (error) {
-    if (pushedCommit === undefined) { await fail(cause); return; }
+    if (pushedCommit === undefined) return fail(cause);
     throw error;
   }
   const onReviewedTree = sourceBranch === maintenance.headBranch && headTree === binding.treeSha && head !== maintenance.expectedHeadCommit && SHA.test(head);
@@ -352,7 +385,7 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
   };
   const landed = onReviewedTree && (pushedCommit !== undefined ? head === pushedCommit && record?.expectedHeadCommit === head : record?.expectedHeadCommit === head || await parentsAreOurs())
     && (binding.mergeBaseCommit === undefined || await parentsAreOurs());
-  if (!landed || state === "closed") { await fail(pushedCommit === undefined ? cause : "HEAD_MOVED"); return; }
+  if (!landed || state === "closed") return fail(pushedCommit === undefined ? cause : "HEAD_MOVED");
   const updated = state === "merged"
     ? observeWorkflowPullRequestMergedWithFix(workflow, { repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: head, headTreeSha: binding.treeSha, observedAt: now }, now)
     : recordWorkflowPullRequestUpdate(workflow, { updates: [{ repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: head, headTreeSha: binding.treeSha }], now });
@@ -370,7 +403,8 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
     // More pull requests to go: the next push is due, as the first one was after the reviews.
     ...(next.stage === "PULL_REQUEST" && next.state === "READY" ? [dispatchRowItem(deps, task.taskId, next.revision, "PUBLISH", now)] : []),
   ];
-  if (!(await commitWorkflow(deps, task, next, items))) return;
+  // Written only over the pull requests this was built from (the merge sweep confirms one open without moving the revision).
+  if (!(await commitWorkflow(deps, task, next, items, [], pullRequestsAre(workflow)))) return "refused";
   await keepUpdatedDiff(deps, task, next, { host, repositoryUrl: definition.url, repositoryId: pullRequest.repositoryId, number: pullRequest.number, head, state });
   // The pushed fix was found merged and that completes the task: the host is told it ended, once (a later close does not tell it again).
   if (completedByMerge(workflow, next)) {
@@ -378,6 +412,7 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
     await closeAfterMerge(deps, task.taskId);
   }
   if (next.stage === "PULL_REQUEST" && next.state === "READY") await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PUBLISH" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "PUBLISH", error: error instanceof Error ? error.name : "unknown" }));
+  return "done";
 }
 
 /**

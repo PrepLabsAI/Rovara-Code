@@ -428,7 +428,7 @@ for (const update of [false, true]) for (const moved of [false, true]) it(`recor
   let number = 1, url = w.model.crUrl("1");
   if (update) await updatePullRequest(w.h.deps, operation!, { repository: "app", pullRequestNumber: 1, action: "append", headBranch: branch, baseBranch: "main", previousCommit: w.oldHead, commit: w.commit });
   else { const opened = await openPullRequest(w.h.deps, operation!, w.callback(operation!)); number = opened.number; url = opened.url; }
-  const task = (await readTask(w.h.deps, w.task.taskId))!; const before = canonicalJson(task.workflow);
+  const task = (await readTask(w.h.deps, w.task.taskId))!; const before = canonicalJson([task.workflow!.pullRequests, task.workflow!.candidate]);
   expect(task.workflow).toMatchObject({ stage: "PULL_REQUEST", state: update ? "RUNNING" : "READY" });
   if (update) {
     const key = linkedChangeRequestKey("github", "https://github.com/acme/app", String(number))!;
@@ -445,7 +445,8 @@ for (const update of [false, true]) for (const moved of [false, true]) it(`recor
     else await recordPublished(w.h.deps, task, operation!, { status: "SUCCEEDED", outcome: { kind: "published", result: { repository: "app", number, url, commit: w.commit, headBranch: branch, baseBranch: "main", checks: [], reconciled: false } } });
     expect(publicationRead).toHaveBeenCalled();
     const current = (await readTask(w.h.deps, task.taskId))!.workflow!;
-    if (moved) expect(canonicalJson(current)).toBe(before);
+    // Refused for good: nothing is registered (the same pull requests, the same candidate), and the task stops for its person instead of waiting for a run that is over.
+    if (moved) { expect(current).toMatchObject({ ...(update ? { stage: "WAIT_FOR_MERGE" } : { stage: "PULL_REQUEST" }), state: "BLOCKED" }); expect(canonicalJson([current.pullRequests, current.candidate])).toBe(before); }
     else expect(current).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: [expect.objectContaining({ headSha: w.commit })] });
   } finally { spy.mockRestore(); publicationRead.mockRestore(); }
 });

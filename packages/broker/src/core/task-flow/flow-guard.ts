@@ -9,6 +9,11 @@ export function flowIs(flow: WorkflowFlow | undefined): Condition {
   return flow === undefined ? when.notExists(["workflow", "flow"]) : when.eq(["workflow", "flow"], JSON.parse(JSON.stringify(flow)) as JsonValue);
 }
 
+/** The condition "the task's stored pull requests are the ones I read": the list is written whole, and merge tracking confirms one of them open without moving the revision. */
+export function pullRequestsAre(workflow: Pick<WorkflowSnapshot, "pullRequests">): Condition {
+  return workflow.pullRequests === undefined ? when.notExists(["workflow", "pullRequests"]) : when.eq(["workflow", "pullRequests"], JSON.parse(JSON.stringify(workflow.pullRequests)) as JsonValue);
+}
+
 const stable = (value: unknown): string => JSON.stringify(value, (_key, inner: unknown) => (inner !== null && typeof inner === "object" && !Array.isArray(inner)
   ? Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([left], [right]) => (left < right ? -1 : 1))) : inner));
 
