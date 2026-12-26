@@ -38,7 +38,7 @@ export function createPullRequestVerdictSource(deps: TaskFlowDeps): PullRequestV
       if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
       if (!isOpenPullRequestOfCode(workflow.pullRequests ?? [], input, candidate.digest)) return undefined;
       // One look at the verified row, handed on to the proof's reads (a failed look is no verdict: the list is unknown).
-      const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest);
+      const look = await lookAtVerifiedRow(deps, task.workspaceId, candidate.digest, workflow);
       if (look.state === "failed" || tooLongAList(look)) return undefined;
       const files = look.state === "found" ? look.row.read : undefined;
       const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, look);

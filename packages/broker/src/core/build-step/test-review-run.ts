@@ -307,7 +307,7 @@ export async function reviewsOwedState(deps: Pick<TaskFlowDeps, "store" | "compa
   const kinds = owedKindReviewIdsOf(proof, row);
   const testKeys = testKeyClaimsOf(proof, workflow, row);
   if (kinds.length === 0 && testKeys.length === 0) return NONE_OWED;
-  const seen = at.known ?? await lookAtVerifiedRow(deps, task.workspaceId, digest);
+  const seen = at.known ?? await lookAtVerifiedRow(deps, task.workspaceId, digest, workflow);
   if (seen.state === "failed") return { owed: allRequirementIdsOf(proof), neverAsked: [] };
   const look = wholeChangeLook(seen, workflow);
   const hold = holdOf(deps, workflow, digest, look);

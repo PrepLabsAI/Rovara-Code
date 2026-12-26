@@ -49,7 +49,7 @@ export const RISK_UNVERIFIED_REASON = "Rovara has not yet checked which files ch
 export const artifactRowKey = (workspace: { pk: string }, operationId: string, name: string) => ({ pk: workspace.pk, sk: `ARTIFACT#${operationId}#${name}` });
 export { verifiedFilesKey, verifiedChangedFiles } from "./verified-files.js";
 import { lookOfRow, verifiedFilesKey, verifiedReadOfRow, type VerifiedLook } from "./verified-files.js";
-import { everyChangedRepositoryHasPullRequest, isSeveralRepositories, verifiedReadCovers } from "./repository-coverage.js";
+import { changedRepositoriesWithoutFiles, changedRepositoryIdsOf, everyChangedRepositoryHasPullRequest, isSeveralRepositories, verifiedReadCovers } from "./repository-coverage.js";
 
 /** Where the diff of ONE pull request is kept at the moment it was published (`recordPublishedDiff`), for the code with this digest. */
 export const publishedDiffKey = (workspace: { pk: string }, candidateDigest: string, repositoryId: string) => ({ pk: workspace.pk, sk: `PUBLISHED_DIFF#${candidateDigest}#${repositoryId}` });
@@ -295,7 +295,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     return "unavailable";
   }
   // A host that lists no file for a pull request that holds a change has not finished reading it (a list can be empty for a moment after the pull request opens): never judge, or keep, an empty list.
-  if (all.length === 0) return unavailable(deps, task, "no_files");
+  // OP-ALLREPOS 1226: and a change in several repositories has files from EVERY repository it changed: the files of one never stand for another whose list the host has not given yet (it is read again by the next pass).
+  if (all.length === 0 || changedRepositoriesWithoutFiles(workflow, tierFiles).length > 0) return unavailable(deps, task, "no_files");
   // L4-SC (DEC 254z c): the coding agent never writes its own mock. A mock source the approved plan did not name is marked here, from the plan the broker read back by digest and the project's fakes, so the risk below is high.
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const read: ChangedFilesRead = { files: flagUnplannedMocks(all, mockFactsOf(project?.definition, plan?.setupChanges)), complete };
@@ -316,7 +317,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   if (!written.applied) return unavailable(deps, task, "workflow_moved");
   // Lane R: verified by the merge job, the reviews are the review pass's from the start (`testReviewsByPass`): no publication asks them, so the pass does not leave them a quiet time (`TEST_REVIEW_QUIET_MS`).
   const verifiedAt = iso(deps);
-  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt, files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never, ...repositoriesMark(workflow), ...reviewsByPassMark(pass) };
+  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt, files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never, ...repositoriesMark(workflow, tierFiles), ...reviewsByPassMark(pass) };
   await deps.store.put({ item: verifiedRow });
   // The row just written is what a read of it would find: handed on, so the description's proof does not read it again (OP-HOLD 1225).
   const justVerified: VerifiedLook = { state: "found", row: { read: { files: verifiedRow.files, complete }, verifiedAt: Date.parse(verifiedAt) } };
@@ -713,8 +714,8 @@ export async function reviewOwedTestsOfTask(deps: TaskFlowDeps, task: TaskRecord
   return await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest: pass.beforeRequest, pass });
 }
 
-/** OP-ALLREPOS 1226: the repositories a verified list was read from, kept on the row for a change in several (a change in one repository keeps nothing new). */
-const repositoriesMark = (workflow: WorkflowSnapshot): { repositories?: string[] } => (isSeveralRepositories(workflow) ? { repositories: (workflow.pullRequests ?? []).map((entry) => entry.repositoryId) } : {});
+/** OP-ALLREPOS 1226: the repositories a verified list has files of, kept on the row for a change in several (a change in one repository keeps nothing new). */
+const repositoriesMark = (workflow: WorkflowSnapshot, files: ReadonlyArray<{ repository?: string | undefined }>): { repositories?: string[] } => (isSeveralRepositories(workflow) ? { repositories: [...new Set(files.flatMap((file) => file.repository ?? []))] } : {});
 
 /** OP-ALLREPOS 1226: whether a kept verified row was read from only some of the repositories the change is in (never for a change in one repository). */
 function keptRowIsHalf(workflow: WorkflowSnapshot, row: Record<string, unknown>): boolean {
@@ -821,6 +822,20 @@ function headFileReader(deps: Pick<TaskFlowDeps, "companyId">, targets: Readonly
 }
 
 /**
+ * One pull request's files read from the host: `"empty"` for a repository the candidate itself says did not change and whose list is empty (nothing to read: OP-ALLREPOS 1226, only the candidate's own list decides, never the host's empty
+ * answer), undefined when it cannot be read now (not open, moved, no repository, or an EMPTY list for a repository the change is in: read again later).
+ */
+async function hostDiffOf(deps: TaskFlowDeps, task: TaskRecord, input: { project: Awaited<ReturnType<TaskFlowDeps["projects"]["revision"]>>; pullRequest: NonNullable<WorkflowSnapshot["pullRequests"]>[number]; beforeRequest: (() => void) | undefined }): Promise<{ files: ChangeRequestFile[]; complete: boolean } | "empty" | undefined> {
+  const { project, pullRequest, beforeRequest } = input;
+  const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
+  if (definition === undefined || deps.codeHosts === undefined) return undefined;
+  const raw = await pullRequestFilesOf(deps, { host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, pullRequest, kept: undefined, beforeRequest });
+  if (typeof raw === "string") return undefined;
+  if (raw.files.length > 0) return raw;
+  return changedRepositoryIdsOf(task.workflow ?? {}).includes(pullRequest.repositoryId) ? undefined : "empty";
+}
+
+/**
  * W9: the files of each pull request read from the host at the head Rovara recorded (`pullRequestFilesOf`), for a code whose diff was not kept (a follow-up push before its diff was recorded). Undefined when any cannot be read
  * now (a pull request not open or moved, a repository not in the project, the pass's allowance used up, a host that did not answer): a later sweep reads again. Throws only a code host's rate limit.
  */
@@ -830,11 +845,9 @@ async function hostDiffsOf(deps: TaskFlowDeps, task: TaskRecord, pullRequests: N
     const project = await deps.projects.revision(task.project, task.startingRevision);
     const read = new Map<string, { files: ChangeRequestFile[]; complete: boolean }>();
     for (const pullRequest of pullRequests) {
-      const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
-      if (definition === undefined) return undefined;
-      const raw = await pullRequestFilesOf(deps, { host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, pullRequest, kept: undefined, beforeRequest });
-      if (typeof raw === "string" || raw.files.length === 0) return undefined;
-      read.set(pullRequest.repositoryId, raw);
+      const diff = await hostDiffOf(deps, task, { project, pullRequest, beforeRequest });
+      if (diff === undefined) return undefined;
+      if (diff !== "empty") read.set(pullRequest.repositoryId, diff);
     }
     return read;
   } catch (error) {

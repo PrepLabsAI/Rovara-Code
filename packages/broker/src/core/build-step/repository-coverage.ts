@@ -35,3 +35,16 @@ export function verifiedReadCovers(read: Pick<VerifiedRead, "read" | "repositori
   const covered = coveredBy(read);
   return needed.every((id) => covered.has(id));
 }
+
+/**
+ * The repositories a change in SEVERAL repositories changed, that have a pull request, and whose files the host has given none of (a list can be empty for a moment after a pull request opens): the other repositories' files must never stand for them.
+ * Never inferred from the host's empty answer: a repository is "not changed" only when the candidate says so (it is then not in `changedRepositoryIdsOf`). Always none for a change in one repository.
+ */
+export function changedRepositoriesWithoutFiles(workflow: Changed, files: ReadonlyArray<{ repository?: string | undefined }>): string[] {
+  const needed = changedRepositoryIdsOf(workflow);
+  if (needed.length < 2) return [];
+  // Only a repository that has its pull request can have a list to wait for (one with none is held by `everyChangedRepositoryHasPullRequest`; a pass that reads only the registered ones still reads those).
+  const registered = new Set((workflow.pullRequests ?? []).map((pullRequest) => pullRequest.repositoryId));
+  const listed = new Set(files.map((file) => file.repository));
+  return needed.filter((id) => registered.has(id) && !listed.has(id));
+}

@@ -1,6 +1,7 @@
 // The list of changed files the code host gave for one code (`changed-files.ts` `verifyPublishedChanges` keeps it), and when it was verified. A leaf module: the proof readers (`test-review-run.ts` `proofWithKeptTestRules`)
 // and the writers (`changed-files.ts`) both read it, and neither may import the other without a cycle.
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
+import { verifiedReadCovers } from "./repository-coverage.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 
@@ -21,10 +22,14 @@ export interface VerifiedRead {
 export type VerifiedLook = { state: "found"; row: VerifiedRead } | { state: "missing" } | { state: "failed" };
 
 /** The verified row of the task's current code, or undefined when there is none or it holds no list. ONE read, whatever the caller needs from it. Throws when the read fails (`lookAtVerifiedRow` says so instead). */
-export async function verifiedRowOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined): Promise<VerifiedRead | undefined> {
+export async function verifiedRowOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined, whole?: WholeChange): Promise<VerifiedRead | undefined> {
   if (candidateDigest === undefined) return undefined;
-  return verifiedReadOfRow(await deps.store.get(verifiedFilesKey((await workspaceKeys(deps, workspaceId)).workspaceKey, candidateDigest)));
+  const read = verifiedReadOfRow(await deps.store.get(verifiedFilesKey((await workspaceKeys(deps, workspaceId)).workspaceKey, candidateDigest)));
+  // OP-ALLREPOS 1226: `whole` (the task's workflow) given: a list read from only some of a change's repositories (a row an earlier release kept) is no list: no reader counts, judges or shows files from it.
+  return read !== undefined && whole !== undefined && !verifiedReadCovers(read, whole) ? undefined : read;
 }
+/** The workflow's own record of the repositories the change is in and the pull requests registered (`repository-coverage.ts`). */
+export type WholeChange = Parameters<typeof verifiedReadCovers>[1];
 
 /** What a stored verified row says (pure): undefined when there is no row or it holds no list. */
 export function verifiedReadOfRow(row: Record<string, unknown> | undefined): VerifiedRead | undefined {
@@ -46,9 +51,9 @@ export function lookOfRow(row: Record<string, unknown> | undefined): VerifiedLoo
 }
 
 /** `verifiedRowOf` as a look: the one read, its answer named (never throws). */
-export async function lookAtVerifiedRow(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined): Promise<VerifiedLook> {
+export async function lookAtVerifiedRow(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined, whole?: WholeChange): Promise<VerifiedLook> {
   try {
-    const row = await verifiedRowOf(deps, workspaceId, candidateDigest);
+    const row = await verifiedRowOf(deps, workspaceId, candidateDigest, whole);
     return row === undefined ? { state: "missing" } : { state: "found", row };
   } catch {
     return { state: "failed" };
@@ -56,6 +61,6 @@ export async function lookAtVerifiedRow(deps: Pick<TaskFlowDeps, "store" | "comp
 }
 
 /** The list read from the code host for the task's current code, when one was. */
-export async function verifiedChangedFiles(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined): Promise<ChangedFilesRead | undefined> {
-  return (await verifiedRowOf(deps, workspaceId, candidateDigest))?.read;
+export async function verifiedChangedFiles(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined, whole?: WholeChange): Promise<ChangedFilesRead | undefined> {
+  return (await verifiedRowOf(deps, workspaceId, candidateDigest, whole))?.read;
 }

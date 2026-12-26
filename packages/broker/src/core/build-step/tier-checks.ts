@@ -34,6 +34,7 @@ import { textReaderOf } from "./plan-input.js";
 import { pathsIn, planFiles } from "../decisions/plan-facts.js";
 import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
+import { changedRepositoriesWithoutFiles } from "./repository-coverage.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
 import { DEFERRED, checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall, roleReviewKeep } from "./tier-review-budget.js";
@@ -155,6 +156,24 @@ export function withRecordedUnseen(tier: ChangeTier, recorded: Pick<ChangeTier, 
 /** The deps the reviewer-call count and the kept answers are written through (`runTierChecks`' `paidStore`). */
 const payingDeps = (deps: TaskFlowDeps, paidStore: TaskFlowDeps["store"] | undefined): TaskFlowDeps => (paidStore === undefined ? deps : { ...deps, store: paidStore });
 
+/** The change requests the tier is read from, each with the head the host shows now and the project's own base branch: or why this pass owes nothing ("not_owed": one is not open) or could not read them ("unavailable", logged). */
+async function tierTargetsOf(deps: TaskFlowDeps, task: TaskRecord, input: { open: ReadonlyArray<{ repositoryId: string; number: number }>; project: Awaited<ReturnType<TaskFlowDeps["projects"]["revision"]>>; scope: HostScope; where: TierWhere; beforeRequest?: (() => void) | undefined }): Promise<Array<TierReadTarget & { headSha: string; baseBranch?: string }> | "not_owed" | "unavailable"> {
+  const { open, project, scope, where, beforeRequest } = input;
+  const targets: Array<TierReadTarget & { headSha: string; baseBranch?: string }> = [];
+  for (const entry of open) {
+    const definition = project?.definition.repositories.find((repository) => repository.name === entry.repositoryId);
+    if (definition === undefined) return logTierStop(deps, task, where, { kind: "no_repository", message: "the project's saved version does not name the pull request's repository" });
+    const host = codeHostForRecord(deps.codeHosts!, definition);
+    beforeRequest?.();
+    const remote = await host.getChangeRequest(changeRequestRef(definition.url, entry.number), scope);
+    if (remote.state !== "open") return "not_owed";
+    // The base branch's history counts as seen only for the project's own base branch: a pull request retargeted at another branch does not make that branch's commits seen.
+    const baseBranch = definition.defaultBranch !== undefined && remote.targetBranch === definition.defaultBranch ? definition.defaultBranch : undefined;
+    targets.push({ host, repositoryId: entry.repositoryId, repositoryUrl: definition.url, number: entry.number, headSha: remote.headRevision, ...(baseBranch === undefined ? {} : { baseBranch }) });
+  }
+  return targets;
+}
+
 /** One pass of the lighter flow's checks for a task. Never throws for a host or a model that cannot answer: the record then stays as it was (the merge gate refuses what is owed). */
 export function runTierChecks(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, paidStore?: TaskFlowDeps["store"], endsAt?: number): Promise<TierChecksOutcome> {
   return tierReviewTask.run({ taskId: task.taskId }, () => tierChecksOf(deps, task, beforeRequest, paidStore, endsAt));
@@ -184,18 +203,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
   try {
     where.phase = "read_host";
     const project = await deps.projects.revision(task.project, task.startingRevision);
-    const targets: Array<TierReadTarget & { headSha: string; baseBranch?: string }> = [];
-    for (const entry of open) {
-      const definition = project?.definition.repositories.find((repository) => repository.name === entry.repositoryId);
-      if (definition === undefined) return logTierStop(deps, task, where, { kind: "no_repository", message: "the project's saved version does not name the pull request's repository" });
-      const host = codeHostForRecord(deps.codeHosts!, definition);
-      beforeRequest?.();
-      const remote = await host.getChangeRequest(changeRequestRef(definition.url, entry.number), scope);
-      if (remote.state !== "open") return "not_owed";
-      // The base branch's history counts as seen only for the project's own base branch: a pull request retargeted at another branch does not make that branch's commits seen.
-      const baseBranch = definition.defaultBranch !== undefined && remote.targetBranch === definition.defaultBranch ? definition.defaultBranch : undefined;
-      targets.push({ host, repositoryId: entry.repositoryId, repositoryUrl: definition.url, number: entry.number, headSha: remote.headRevision, ...(baseBranch === undefined ? {} : { baseBranch }) });
-    }
+    const targets = await tierTargetsOf(deps, task, { open, project, scope, where, beforeRequest });
+    if (typeof targets === "string") return targets;
     // L4-EVP: the project's confirmed prompt locations, at the revision the task started on.
     const promptLocations = promptLocationsOf(project?.definition.promptLocations);
     const bound = boundCommits(targets.map((target) => ({ repositoryId: target.repositoryId, headSha: target.headSha, baseCommitSha: workflow.reviewBase?.find((base) => base.repositoryId === target.repositoryId)?.baseCommitSha })));
@@ -207,6 +216,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     if (!lighter && owedLevel !== undefined && tierReviewRecorded(workflow.flow, owedLevel, head)) return "not_owed";
     // The gate's own read of the change at the pinned heads, once: the reviewer is given exactly its patch (the form `readReviewInput` gives), and the tier reads the head facts the same read returned.
     const read = await readTierInput(targets, scope, beforeRequest);
+    // OP-ALLREPOS 1226: a change in several repositories is reviewed only with files from every repository it changed (a list the host has not given yet is read again by the next pass): the tier and its reviews are bound to every head, so they must be of every repository's code.
+    if (changedRepositoriesWithoutFiles(workflow, read.diff.files).length > 0) return logTierStop(deps, task, where, { kind: "no_files", message: "the code host has listed no file for a repository the change is in" });
     const input = { ...reviewTextOf(read.diff), diff: read.diff };
     // A head the record has no tier for (a person's push, or one the post-push writer could not read) is tiered here, from the same files.
     const flow = workflow.flow;
