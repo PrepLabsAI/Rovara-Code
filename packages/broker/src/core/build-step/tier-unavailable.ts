@@ -46,7 +46,7 @@ function runsSoFar(flow: WorkflowFlow | undefined, level: TierLevel, head: strin
 export const unavailableAttempt = (level: TierLevel, head: string, runs: number, phase: TierPhase): string => `${reviewAttempt(level, head)} 0 findings, 0 must be fixed; did not run (unavailable); runs=${String(runs)}; why=${phase}`;
 
 /** A pass that answered "unavailable" WITHOUT throwing (a repository the project does not name, no head to bind, a head that moved while it was read, a record another writer kept changing): the same line, with a fixed kind and words. */
-export function logTierStop(deps: TaskFlowDeps, task: TaskRecord, where: TierWhere, stop: { kind: "no_repository" | "no_head" | "head_moved" | "record_busy"; message: string }): "unavailable" {
+export function logTierStop(deps: TaskFlowDeps, task: TaskRecord, where: TierWhere, stop: { kind: "no_repository" | "no_head" | "head_moved" | "record_busy" | "no_files"; message: string }): "unavailable" {
   log(deps, { event: "tier_checks.unavailable", taskId: task.taskId, error: "none", kind: stop.kind, phase: where.phase, message: stop.message });
   return "unavailable";
 }

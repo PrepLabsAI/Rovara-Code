@@ -33,13 +33,14 @@ import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnsw
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
 import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
-import { REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, reviewContextOf, type HeadFileReader, type ReviewContext, type ReviewContextFile } from "./test-review-context.js";
+import { REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, fileHeadOf, reviewContextOf, severalRepositoriesIn, type HeadFileReader, type ReviewContext, type ReviewContextFile } from "./test-review-context.js";
 import { proofWithVisionAt } from "./vision-review.js";
 import { kindReviewRequirementsOf } from "./kind-review.js";
 import { kindReviewKeyFor } from "../proof/row-kind.js";
 import { taskHasEnded } from "../proof/review-owed.js";
 import { watchedReads } from "./watched-reads.js";
 import { lookAtVerifiedRow, type VerifiedLook } from "./verified-files.js";
+import { everyChangedRepositoryHasPullRequest, isSeveralRepositories, verifiedReadCovers } from "./repository-coverage.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -306,17 +307,21 @@ export async function reviewsOwedState(deps: Pick<TaskFlowDeps, "store" | "compa
   const kinds = owedKindReviewIdsOf(proof, row);
   const testKeys = testKeyClaimsOf(proof, workflow, row);
   if (kinds.length === 0 && testKeys.length === 0) return NONE_OWED;
-  const look = at.known ?? await lookAtVerifiedRow(deps, task.workspaceId, digest);
-  if (look.state === "failed") return { owed: allRequirementIdsOf(proof), neverAsked: [] };
+  const seen = at.known ?? await lookAtVerifiedRow(deps, task.workspaceId, digest, workflow);
+  if (seen.state === "failed") return { owed: allRequirementIdsOf(proof), neverAsked: [] };
+  const look = wholeChangeLook(seen, workflow);
   const hold = holdOf(deps, workflow, digest, look);
   if (hold === "ended") return NONE_OWED;
   // The pull request holds this code and its files are verified: the asker's own reading. Otherwise what is known without them.
   const pullRequests = workflow.pullRequests ?? [];
   const found = look.state === "found" ? look.row : undefined;
-  const askable = found !== undefined && pullRequests.length > 0 && pullRequests.every((entry) => entry.candidateDigest === digest);
+  const askable = found !== undefined && pullRequests.length > 0 && pullRequests.every((entry) => entry.candidateDigest === digest) && everyChangedRepositoryHasPullRequest(workflow);
   const tests = !askable ? testKeys : owedTestReviewIdsOf(proof, workflow as WorkflowSnapshot, found.read, row);
   return owedStateOf(hold, { tests, kinds, late: lateChecksAfterEnd(workflow, digest, found?.verifiedAt ?? Number.NaN) });
 }
+
+/** OP-ALLREPOS 1226: a list read from only some of a change's repositories is no list: the hold is counted as if none was verified (bounded by the checks' own time, then "Couldn't check"). Any other look is as it was. */
+const wholeChangeLook = (look: VerifiedLook, workflow: Parameters<typeof verifiedReadCovers>[1]): VerifiedLook => (look.state === "found" && !verifiedReadCovers(look.row, workflow) ? { state: "missing" } : look);
 
 /** The state the hold leaves the owed reviews in: held (`owed`), or never asked past the bound. Late checks after the earlier clock ended (`lateChecksAfterEnd`) restart the test reviews only, and hold no row that reads Proven. */
 function owedStateOf(hold: "held" | "unasked", at: { tests: readonly string[]; kinds: readonly string[]; late: boolean }): ReviewsOwedState {
@@ -392,7 +397,7 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // EMULATOR 1213: the test services of the run that checked this code (the review is told which ones Rovara provides; the pull request names them).
     const served = await withKeptTestServices({ store: guarded.store, artifacts: deps.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured);
     // Each kept answer is read only for the words its requirement still has (`requirementTextDigest`). The whole row is read ONCE: its answers ride on the context, and the set of owed reviews is read from the same row below.
-    const row = await readKeptRow(guarded, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan));
+    const row = await answersOfWholeChange(guarded, task, workflow, known, await readKeptRow(guarded, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
     const reviewed = withTestRules(served, row?.rules);
     // BV (wiring item 5): the independent reviews of the plan's measure checks kept for this code, with the models that may never be their reviewer.
     const withMeasures = await withKeptPageMeasureReviews(guarded, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
@@ -408,6 +413,18 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // The proof's own reads failed (the kept reviews, the test proof, the pictures): what the reviews say is not known, so no requirement reads as proven, and the next good read says what is owed.
     return withOwedReviews(given, ended ? [] : allRequirementIdsOf(given), ended, !ended);
   }
+}
+
+/**
+ * OP-ALLREPOS 1226: the answers kept for a change in SEVERAL repositories are read only while the list they were judged on covers every one of them. A row kept by an earlier release from the first repository's pull request alone is
+ * not read (its answers were final for a half), so its requirements are asked again once the whole change is verified (`verifyPublishedChanges`). A change in one repository reads its row as it always did, with no extra read.
+ */
+async function answersOfWholeChange(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: AskedTask, workflow: Partial<WorkflowSnapshot> & Pick<WorkflowSnapshot, "candidate">, known: { verified?: VerifiedLook | undefined } | undefined, row: KeptRow | undefined): Promise<KeptRow | undefined> {
+  if (row === undefined || !isSeveralRepositories(workflow) || workflow.candidate === undefined) return row;
+  const look = known?.verified ?? await lookAtVerifiedRow(deps, task.workspaceId, workflow.candidate.digest, workflow);
+  // "Missing" (no row, or a list of some of the repositories: a reader that looked with the workflow reads that as missing) and a half list both mean the answers were judged on part of the change: none is read as final.
+  // Not "no row": with a proof that has no rules stamp, no row reads as the time before the review rules (Proven with no review). An empty STALE row reads as asked again, as `readKeptRow` leaves one.
+  return look.state === "found" && verifiedReadCovers(look.row, workflow) ? row : { rules: { ...row.rules, reviews: {} }, attempts: {}, stale: true };
 }
 
 /**
@@ -650,17 +667,20 @@ const keptTestFileOf = (testId: string): string | undefined => {
  * C3a: the source of the test files the kept tests are in, read at the head Rovara checked (P1 keeps only tests in files the change did not touch, so they read the same at the base), bounded as the review's other context is
  * (`test-review-context.ts`: per file, in all, and in files). Best effort and never a gate: a file the host does not give, or a read that fails, is left out, and the reviewer judges the test by its id (and fails question 1 if it cannot tell).
  */
-export async function keptTestFilesOf(testIds: readonly string[], read: HeadFileReader | undefined, repository: string | undefined): Promise<ReviewContextFile[]> {
+export async function keptTestFilesOf(testIds: readonly string[], read: HeadFileReader | undefined, repository: string | undefined, repositories?: readonly string[]): Promise<ReviewContextFile[]> {
   if (read === undefined) return [];
   const files: ReviewContextFile[] = [];
   let budget = REVIEW_CONTEXT_MAX_CHARS;
-  for (const path of [...new Set(testIds.flatMap((testId) => keptTestFileOf(testId) ?? []))]) {
+  // OP-ALLREPOS 1226: a test id names a file but not its repository; in a change in several repositories the file is looked for in each of them (never only the first's) and each one found is named with its repository.
+  const places = repositories ?? [repository];
+  const wanted = [...new Set(testIds.flatMap((testId) => keptTestFileOf(testId) ?? []))].flatMap((path) => places.map((place) => ({ path, place })));
+  for (const { path, place } of wanted) {
     if (files.length >= REVIEW_CONTEXT_FILES_MAX || budget <= 0) break;
-    const text = await read(repository, path).catch(() => undefined);
+    const text = await read(place, path).catch(() => undefined);
     if (text === undefined || text.includes("\u0000")) continue;
     const kept = text.slice(0, Math.min(REVIEW_CONTEXT_FILE_MAX_CHARS, budget));
     budget -= kept.length;
-    files.push({ path, text: kept });
+    files.push(repositories === undefined || place === undefined ? { path, text: kept } : { repository: place, path, text: kept });
   }
   return files;
 }
@@ -724,10 +744,12 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   const paying: TaskFlowDeps = input.paidStore === undefined ? deps : { ...deps, store: input.paidStore };
   const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
   const call = deps.tierReviewCall;
-  const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
+  // OP-ALLREPOS 1226: a change in several repositories names each file's repository (the same path can be two files); a change in one is shown exactly as it always was.
+  const several = severalRepositoriesIn(input.files);
+  const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `${fileHeadOf(file, several)}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
   // Read once for every review of this pass, and only when one is owed.
   const context = await reviewContextOf(input.files.filter((file) => isTestPath(file.path) && file.status !== "removed"), input.readHeadFile);
-  const ask: OneReviewInput = { othersOwed: input.othersOwed === true || [...owed.values()].some((review) => cutBeforeOf(kept, review.checkId, review.requirements).size < review.requirements.length), proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, giveUp: input.giveUp, context, read: input.readHeadFile, repository: input.files[0]?.repository, testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
+  const ask: OneReviewInput = { othersOwed: input.othersOwed === true || [...owed.values()].some((review) => cutBeforeOf(kept, review.checkId, review.requirements).size < review.requirements.length), proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, giveUp: input.giveUp, context, read: input.readHeadFile, repository: input.files[0]?.repository, ...(several ? { repositories: [...new Set(input.files.flatMap((file) => file.repository ?? []))] } : {}), testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
   // A stale row is cleared before the owed keys are noted (its answers, counts and owed keys judged another measurement and none of them is read): cleared after, in `keepReview`, it would drop the keys this pass just noted,
   // and a pass that stopped part-way would leave a row that reads "settled" with a requirement never answered.
   if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
@@ -745,7 +767,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   return done;
 }
 
-interface OneReviewInput { /** OP-FIVE: something besides a re-ask after a cut answer is owed for this code (another requirement or check, or `TestReviewRunInput.othersOwed`). */ othersOwed: boolean; giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; repository?: string | undefined; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
+interface OneReviewInput { /** OP-FIVE: something besides a re-ask after a cut answer is owed for this code (another requirement or check, or `TestReviewRunInput.othersOwed`). */ othersOwed: boolean; giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; repository?: string | undefined; /** OP-ALLREPOS 1226: every repository of a change in several (the kept tests are looked for in each). */ repositories?: readonly string[]; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
 
 /** Why a review cannot be asked now, or undefined when it can: given up on (D2, W9) first, then no reviewer, no meter, no model. */
 const reviewStopOf = (deps: Pick<TaskFlowDeps, "tierReviewMeter">, input: Pick<OneReviewInput, "giveUp" | "call" | "checking">): TestReviewOutcome | undefined =>
@@ -808,12 +830,12 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   // D2 (W9): a review given up on is kept as such first, before anything is read or asked (`reviewStopOf`).
   const stopped = reviewStopOf(deps, input);
   // C3a: the kept tests' own files, read only for a review that will be asked (never when it was given up on or cannot be asked).
-  const keptTestFiles = owedReview.keptTests === undefined || stopped !== undefined ? [] : await keptTestFilesOf(owedReview.keptTests, input.read, input.repository);
+  const keptTestFiles = owedReview.keptTests === undefined || stopped !== undefined ? [] : await keptTestFilesOf(owedReview.keptTests, input.read, input.repository, input.repositories);
   const nowMs = (deps.now?.() ?? new Date()).getTime();
   const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - nowMs - TEST_REVIEW_COMMIT_MARGIN_MS);
   if (stopped === undefined && callMs !== undefined && callMs < TEST_REVIEW_CALL_MIN_MS) return undefined;
   if (stopped !== undefined || call === undefined || checking === undefined) return Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]));
-  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
+  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), ...(input.repositories === undefined ? {} : { severalRepositories: true as const }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
   // Batch TR: a call the time left cannot cover (its estimate from the prompt it would send) is not started: nothing is metered, held or paid, and the next pass asks it (the first claim at its start).
   if (!callFitsPass(review, endsAt, nowMs)) return undefined;
   const promptChars = testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0);

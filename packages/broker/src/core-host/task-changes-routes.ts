@@ -94,7 +94,7 @@ async function sourcesOf(context: TaskScreenContext, task: TaskRecord, cache: Pa
   const pullRequestPage = pageReader(context, task, cache);
   return {
     ...(pullRequestPage === undefined ? {} : { pullRequestPage }),
-    verified: () => verifiedChangedFiles(flow.deps, task.workspaceId, task.workflow?.candidate?.digest),
+    verified: () => verifiedChangedFiles(flow.deps, task.workspaceId, task.workflow?.candidate?.digest, task.workflow),
     reported: () => reportedChangedFiles(flow.deps, task.workspaceId),
     plan: await planOf(context, task),
   };

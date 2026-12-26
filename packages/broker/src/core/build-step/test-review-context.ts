@@ -14,7 +14,13 @@ export const REVIEW_CONTEXT_READS_MAX = 48;
 /** How many levels of "imports or reads" are followed from a test file. */
 const CONTEXT_DEPTH = 2;
 
-export interface ReviewContextFile { path: string; text: string }
+/** `repository`: set only for a change in several repositories, where the same path can be two files (OP-ALLREPOS 1226). */
+export interface ReviewContextFile { repository?: string | undefined; path: string; text: string }
+
+/** OP-ALLREPOS 1226: whether the files are in more than one repository: only then is a file named with its repository wherever a reviewer is shown it (a change in one repository is shown exactly as it always was). */
+export const severalRepositoriesIn = (files: ReadonlyArray<{ repository?: string | undefined }>): boolean => new Set(files.flatMap((file) => file.repository ?? [])).size > 1;
+/** The line that heads a file's text in a diff shown to a reviewer: `--- path`, and with several repositories `--- [repository] path`. */
+export const fileHeadOf = (file: { repository?: string | undefined; path: string }, several: boolean): string => (several && file.repository !== undefined ? `--- [${file.repository}] ${file.path}` : `--- ${file.path}`);
 export interface ReviewContext {
   /** The whole text of each changed test file, at the head. */
   testFiles: ReviewContextFile[];
@@ -131,13 +137,13 @@ async function firstGiven(file: ContextFile, candidates: readonly string[], take
 }
 
 /** One level of the walk: what the files of the frontier import or read and the host gives; the files that can name more are the next frontier. */
-async function walkLevel(frontier: readonly ContextFile[], taker: ReturnType<typeof boundedTaker>, readFiles: ReviewContextFile[]): Promise<ContextFile[]> {
+async function walkLevel(frontier: readonly ContextFile[], taker: ReturnType<typeof boundedTaker>, readFiles: ReviewContextFile[], several: boolean): Promise<ContextFile[]> {
   const next: ContextFile[] = [];
   for (const file of frontier) {
     for (const candidates of referencedPathsOf(file.path, file.text)) {
       const given = await firstGiven(file, candidates, taker);
       if (given === undefined) continue;
-      readFiles.push(given);
+      readFiles.push(several && file.repository !== undefined ? { repository: file.repository, ...given } : given);
       // A data file reads nothing further.
       if (!DATA_EXTENSIONS.test(given.path)) next.push({ repository: file.repository, ...given });
     }
@@ -152,13 +158,14 @@ export async function reviewContextOf(tests: ReadonlyArray<{ repository?: string
   if (read === undefined || tests.length === 0) return EMPTY_REVIEW_CONTEXT;
   const context: ReviewContext = { testFiles: [], readFiles: [] };
   const taker = boundedTaker(read);
+  const several = severalRepositoriesIn(tests);
   let frontier: ContextFile[] = [];
   for (const test of tests) {
     const text = await taker.take(test.repository, test.path);
     if (text === undefined) continue;
-    context.testFiles.push({ path: test.path, text });
+    context.testFiles.push(several && test.repository !== undefined ? { repository: test.repository, path: test.path, text } : { path: test.path, text });
     frontier.push({ repository: test.repository, path: test.path, text });
   }
-  for (let level = 0; level < CONTEXT_DEPTH && frontier.length > 0; level += 1) frontier = await walkLevel(frontier, taker, context.readFiles);
+  for (let level = 0; level < CONTEXT_DEPTH && frontier.length > 0; level += 1) frontier = await walkLevel(frontier, taker, context.readFiles, several);
   return context;
 }

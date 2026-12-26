@@ -60,6 +60,7 @@ import {
   canonicalPatchText, needsReviewerFloor, patchDigestOf, planningLevelOf, skippedPlanning, raiseTier, recordGrowth, recordTier, reviewerFloorRecorded, tierFromDiff, tierGrew, tierGrowthSentence, tierRank, tierReviewRecorded, type TierLevel,
 } from "../decisions/change-tier.js";
 import { scopeHoldOf } from "../build-step/scope-question.js";
+import { fileListsOf } from "../build-step/repository-coverage.js";
 import { inertLine } from "../proof/inert-text.js";
 import { MERGE_APPROVAL_WAIVED_AUDIT, SOLO_OWNER_BASIS, SOLO_OWNER_WORDS, hostHoldOf, waiverFact, withSoloOwnerWaiver, type HostHold, type SoloOwnerReader } from "./solo-owner.js";
 import { flowIs } from "../task-flow/flow-guard.js";
@@ -878,6 +879,7 @@ export async function tierGate(
   let input: Awaited<ReturnType<typeof readTierInput>>;
   try {
     input = await readTierInput(targets, scope);
+    await requireListed(task.workflow, input.diff.files, targets, scope);
   } catch (error) {
     if (isHostRateLimit(error)) throw error;
     deps.host.log?.("merge.tier_unreadable", { taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
@@ -934,6 +936,14 @@ export async function tierGate(
   }
   if (verdict === "grew" || verdict === "owed") throw agentXError("MERGE_NOT_READY", growthRefusal(raised, fresh));
   if (verdict === "floor") throw agentXError("MERGE_NOT_READY", FLOOR_OWED);
+}
+
+/**
+ * OP-ALLREPOS 1226: a repository this press still merges, whose file list the host has not given and whose head is not shown to hold its base's tree (`fileListsOf`), is not known: the tier of the others is not the tier of the change. It
+ * throws (the gate then refuses as for any list that cannot be read, and records nothing); a repository confirmed truly empty, and one already merged (not among `targets`), do not hold it.
+ */
+async function requireListed(workflow: WorkflowSnapshot, files: Parameters<typeof fileListsOf>[1], targets: Parameters<typeof fileListsOf>[2], scope: HostScope): Promise<void> {
+  if ((await fileListsOf(workflow, files, targets, scope)).unknown.length > 0) throw new Error("FilesNotListed");
 }
 
 /** The words a refusal for growth is given in: this head's own reasons while its diff is still at the level, and "grew earlier" once a send-back brought the change back down (the level never goes down, so the old reasons are not about this head). */
