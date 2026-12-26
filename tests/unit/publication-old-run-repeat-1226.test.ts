@@ -404,4 +404,30 @@ describe("F2: a fix push that landed and whose record was refused", () => {
     await retryStep(newer.w);
     expect((await newer.w.current()).workflow).toMatchObject({ state: "BLOCKED", pullRequests: [expect.objectContaining({ headSha: newer.first })] });
   });
+
+  it("one a person merged since ends the task as merged, and the press is not answered with an error", async () => {
+    const { w } = await stopped();
+    const model = w.models.get("app")!;
+    const number = String((await w.current()).workflow!.pullRequests![0]!.number);
+    model.markReady(number);
+    model.merge(number, { revision: model.headRevisionOf(model.getChangeRequest(number)), method: "squash" }, "priya");
+    await retryStep(w);
+    expect((await w.current()).workflow).toMatchObject({ stage: "MERGED", state: "COMPLETE" });
+  });
+
+  it("one a person merged since stays merged when the close that follows it fails", async () => {
+    const { w } = await stopped();
+    const model = w.models.get("app")!;
+    const number = String((await w.current()).workflow!.pullRequests![0]!.number);
+    model.markReady(number);
+    model.merge(number, { revision: model.headRevisionOf(model.getChangeRequest(number)), method: "squash" }, "priya");
+    const transact = w.h.store.transact.bind(w.h.store);
+    const spy = vi.spyOn(w.h.store, "transact").mockImplementation(async (items) => {
+      if (items.some((item) => item.kind === "update" && item.ops.some((op) => op.path[0] === "closedAt" || op.path[0] === "closeOperationId"))) throw new Error("the store is away");
+      return transact(items);
+    });
+    try { await retryStep(w).catch(() => undefined); } finally { spy.mockRestore(); }
+    expect((await w.current()).closedAt).toBeUndefined();
+    expect((await w.current()).workflow).toMatchObject({ stage: "MERGED", state: "COMPLETE" });
+  });
 });
