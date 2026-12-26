@@ -172,6 +172,8 @@ export interface GitHubCodeHostProvider {
   installationForRepository(owner: string, name: string, options?: { fresh?: boolean }): Promise<{ installationId: number } | undefined>;
   readCodeOwners(repositoryUrl: string, branch: string, scope: GitHubTokenScope): Promise<string | undefined>;
   reconcilePullRequest(input: GitHubPullRequestInput, scope: GitHubTokenScope): Promise<GitHubPullRequestResult>;
+  /** Optional, read-only: the pull request open now from this head branch into this base, or undefined (never opens one). */
+  findOpenPullRequestOfBranch?(repositoryUrl: string, headBranch: string, baseBranch: string, scope: GitHubTokenScope): Promise<{ number: number; url: string } | undefined>;
   getPullRequest(repositoryUrl: string, number: number, scope: GitHubTokenScope): Promise<GitHubPullRequestDetails>;
   updatePullRequest(repositoryUrl: string, number: number, update: GitHubPullRequestUpdate, scope: GitHubTokenScope): Promise<GitHubPullRequestDetails>;
   getPullRequestStatus(repositoryUrl: string, number: number, scope: GitHubTokenScope, budget?: ReadBudget): Promise<PullRequestStatus>;

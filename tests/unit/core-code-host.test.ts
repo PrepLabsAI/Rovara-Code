@@ -137,6 +137,8 @@ function scopedCalls(provider: GitHubCodeHostProvider, url: string, scope: unkno
     ["getPullRequestMergeObservation", () => provider.getPullRequestMergeObservation(url, 1, { maxRequests: 5 } as never, s)],
     ["readCodeOwners", () => provider.readCodeOwners(url, "main", s)],
     ["reconcilePullRequest", () => provider.reconcilePullRequest({ repositoryUrl: url, headBranch: WORKING_BRANCH(1), baseBranch: "main", title: "t" }, s)],
+    // The read of the open pull request of a branch (a lost opening call leaves one nothing recorded): scoped like every other.
+    ["findOpenPullRequestOfBranch", () => provider.findOpenPullRequestOfBranch!(url, WORKING_BRANCH(1), "main", s)],
     ["getPullRequest", () => provider.getPullRequest(url, 1, s)],
     ["updatePullRequest", () => provider.updatePullRequest(url, 1, { state: "closed" }, s)],
     ["getPullRequestStatus", () => provider.getPullRequestStatus(url, 1, s)],

@@ -6,6 +6,8 @@
 import { change, when, type ChangeRequestRef, type TaskClosePullRequest } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { pullRequestRecordKey, type PullRequestRecord } from "../build-step/records.js";
+import { closeUntrackedDraft } from "../build-step/untracked-drafts.js";
+import { workspaceOperations } from "./reads.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { fromDocument, type TaskRecord } from "./records.js";
 import { iso, log } from "./support.js";
@@ -52,14 +54,15 @@ export interface ClosedPullRequests { closed: number; left: number; failed: numb
  */
 export async function closeRovaraPullRequests(deps: TaskFlowDeps, task: TaskRecord): Promise<ClosedPullRequests> {
   const result: ClosedPullRequests = { closed: 0, left: 0, failed: 0 };
-  let rows: PullRequestRecord[];
+  let all: PullRequestRecord[];
   try {
-    rows = (await pullRequestRows(deps, task)).filter((record) => rovaraOwns(record) && listable(record));
+    all = await pullRequestRows(deps, task);
   } catch (error) {
     log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "read_rows", error: error instanceof Error ? error.name : "unknown" });
     return { ...result, failed: 1 };
   }
-  if (rows.length === 0 || deps.codeHosts === undefined) {
+  const rows = all.filter((record) => rovaraOwns(record) && listable(record));
+  if (deps.codeHosts === undefined) {
     if (rows.length > 0) log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "no_code_host", error: "no_code_host" });
     return rows.length > 0 ? { ...result, failed: rows.length } : result;
   }
@@ -74,7 +77,29 @@ export async function closeRovaraPullRequests(deps: TaskFlowDeps, task: TaskReco
       log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, number: record.number, step: "close", error: error instanceof Error ? error.name : "unknown" });
     }
   }
+  await closeUntrackedDrafts(deps, task, project, new Set(all.map((record) => record.createdByOperationId)), result);
   return result;
+}
+
+/**
+ * The draft pull requests a publication that ended without a recorded result left on the host (no row names them): found by the branch the failed operation opened them from and closed only while they are still
+ * exactly the checked draft (`closeUntrackedDraft`: the same conditions as a recorded orphan). Never throws.
+ */
+async function closeUntrackedDrafts(deps: TaskFlowDeps, task: TaskRecord, project: Awaited<ReturnType<TaskFlowDeps["projects"]["revision"]>> | undefined, recorded: ReadonlySet<string>, result: ClosedPullRequests): Promise<void> {
+  try {
+    const operations = (await workspaceOperations(deps, task.workspaceId)).filter((operation) => operation.kind === "publish" && ["FAILED", "INTERRUPTED", "CANCELLED"].includes(operation.status)
+      && operation.publication !== undefined && !recorded.has(operation.id));
+    for (const operation of operations) {
+      const definition = project?.definition.repositories.find((entry) => entry.name === operation.publication!.repository && entry.url === operation.publication!.repositoryUrl);
+      if (definition === undefined) continue;
+      const done = await closeUntrackedDraft(deps, task, codeHostForRecord(deps.codeHosts!, definition), operation);
+      if (done === "closed") result.closed += 1;
+      else if (done === "left") result.left += 1;
+      else if (done === "failed") result.failed += 1;
+    }
+  } catch (error) {
+    log(deps, { event: "task_flow.close_pull_request_failed", taskId: task.taskId, step: "untracked", error: error instanceof Error ? error.name : "unknown" });
+  }
 }
 
 /** One pull request: closed, or left as a person's. Throws on a host failure (the caller logs it and goes on to the next). */

@@ -678,6 +678,11 @@ export interface CodeHost {
   /** Idempotent create or update: the same source and target branches never make two change requests. */
   reconcileChangeRequest(input: ChangeRequestInput, scope: HostScope): Promise<ChangeRequestReconciled>;
   getChangeRequest(ref: ChangeRequestRef, scope: HostScope): Promise<ChangeRequestDetails>;
+  /**
+   * Optional (add-only, read-only): the change request that is OPEN now from this source branch into this target branch, or undefined. A change request is found by the branch it was opened from, for the one whose
+   * number nobody recorded (the opening call was lost). Writes nothing and never opens one. A host that cannot answer leaves this out or THROWS.
+   */
+  openChangeRequestOf?(repository: RepositoryRef, sourceBranch: string, targetBranch: string, scope: HostScope): Promise<ChangeRequestRef | undefined>;
   updateChangeRequest(ref: ChangeRequestRef, update: ChangeRequestUpdate, scope: HostScope): Promise<void>;
   /**
    * P6: a bounded, stable read of one change request's merge state (what it merged as and when). Every request counts against `budget`. A host that has told Rovara to slow down

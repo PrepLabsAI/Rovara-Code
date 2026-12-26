@@ -341,6 +341,22 @@ const ownChecks: readonly ContractCheck<CodeHostWorld>[] = [
     },
   },
   {
+    // Optional read (a host that offers it): a change request is found by the branch it was opened from, never opened or changed by the asking.
+    name: "finds the open change request of a branch without opening or changing anything (where the host offers the read)",
+    async run(world) {
+      const { host, model, repository, scope, branch } = world;
+      if (host.openChangeRequestOf === undefined) return;
+      expect(await host.openChangeRequestOf(repository, branch(1), model.defaultBranch, scope)).toBeUndefined();
+      expect(model.changeRequests).toHaveLength(0);
+      const { ref, branch: opened } = await openChangeRequest(world);
+      expect((await host.openChangeRequestOf(repository, opened, model.defaultBranch, scope))?.id).toBe(ref.id);
+      expect(await host.openChangeRequestOf(repository, opened, "release", scope)).toBeUndefined();
+      await host.updateChangeRequest(ref, { state: "closed" }, scope);
+      expect(await host.openChangeRequestOf(repository, opened, model.defaultBranch, scope)).toBeUndefined();
+      expect(model.changeRequests).toHaveLength(1);
+    },
+  },
+  {
     name: "refuses to open a change request from a branch that does not exist",
     async run({ host, model, repository, scope, branch }) {
       expect(await rejection(() => host.reconcileChangeRequest({ repository, sourceBranch: branch(9), targetBranch: model.defaultBranch, title: "x" }, scope))).toBeDefined();

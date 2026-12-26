@@ -1,4 +1,4 @@
-import { assertCurrentPublicationFence, publicationTaskCheck } from "../core/e2e/publication-fence.js";
+import { assertCurrentPublicationFence, holdCurrentPublication, publicationTaskCheck } from "../core/e2e/publication-fence.js";
 import { feedbackCallback } from "../core/pr-feedback/callbacks.js";
 import { publicationGateCallback } from "../core/build-step/publication-gates.js";
 import { locateWorkspace, workspaceKeys } from "../core/task-flow/workspace-location.js";
@@ -403,16 +403,18 @@ export async function readOutcome(deps: CallbackDeps, operation: OperationRecord
 
 async function assertPushAuthority(deps: CallbackDeps, operation: OperationRecord, access: "clone" | "push"): Promise<void> {
   if (access !== "push" || (operation.publication === undefined && operation.maintenance === undefined)) return;
-  {
+  const expected = operation.publication ?? operation.maintenance!;
+  // On the task as it is when the transaction runs: a write that landed since it was read (the merge sweep's) is read again, a changed authority is refused (`holdCurrentPublication`).
+  await holdCurrentPublication(async () => {
     const pointer = fromDocument<TaskPointerRecord>(await deps.flow.store.get((await workspaceKeys(deps.flow, operation.workspaceId)).taskPointerKey()));
-    const task = pointer === undefined ? undefined : await readTask(deps.flow, pointer.taskId);
-    const expected = operation.publication ?? operation.maintenance!;
+    return pointer === undefined ? undefined : await readTask(deps.flow, pointer.taskId);
+  }, async (task) => {
     if (task === undefined || task.companyId !== deps.flow.companyId || task.workspaceId !== operation.workspaceId
       || (task.workflow === undefined && (operation.publication === undefined || operation.publication.candidateDigest !== undefined))
       || (operation.publication !== undefined && operation.publication.candidateDigest === undefined && task.workflow !== undefined)) throw agentXError("STALE_FENCE", "the publication task is unavailable");
     const items = task.workflow === undefined ? [] : await assertCurrentPublicationFence(deps.flow, { ...task, workflow: task.workflow }, expected, expected.repository);
-    if (!(await deps.flow.store.transact([...items, publicationTaskCheck(task)])).applied) throw agentXError("STALE_FENCE", "publication authority changed before credential release");
-  }
+    return [...items, publicationTaskCheck(task)];
+  }, async (items) => (await deps.flow.store.transact([...items])).applied, "publication authority changed before credential release");
 }
 
 /**

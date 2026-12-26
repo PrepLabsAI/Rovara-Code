@@ -68,6 +68,18 @@ function baseBranchStateOf(provider: GitHubCodeHostProvider): Pick<CodeHost, "ba
   return { async baseBranchState(repository: RepositoryRef, branch: string, scope: HostScope, budget?: ReadBudget): Promise<BaseBranchState> { return read(repository.url, branch, checkedScope(scope), budget); } };
 }
 
+/** The read of the open pull request of a branch, offered only when the client has it. */
+function branchLookupOf(provider: GitHubCodeHostProvider): Pick<CodeHost, "openChangeRequestOf"> {
+  const find = provider.findOpenPullRequestOfBranch?.bind(provider);
+  if (find === undefined) return {};
+  return {
+    async openChangeRequestOf(repository: RepositoryRef, sourceBranch: string, targetBranch: string, scope: HostScope): Promise<ChangeRequestRef | undefined> {
+      const found = await find(repository.url, sourceBranch, targetBranch, checkedScope(scope));
+      return found === undefined ? undefined : refOf(repository.url, found.number, found.url);
+    },
+  };
+}
+
 /** Ask's code_find text search (paths only), only where the provider has it; a rate limit keeps its retry time like the other file-details reads. */
 function codeSearchOf(provider: GitHubCodeHostProvider): Pick<CodeHost, "searchCode"> {
   const search = typeof provider.searchCodePaths === "function" ? provider.searchCodePaths.bind(provider) : undefined;
@@ -244,6 +256,8 @@ export function githubCodeHost(provider: GitHubCodeHostProvider, options: GitHub
       }, checkedScope(scope));
       return { ref: refOf(parsed.repository.url, result.number, result.url), reconciled: result.reconciled, ...(result.draftRefused === true ? { draftRefused: true as const } : {}) };
     },
+
+    ...branchLookupOf(provider),
 
     async getChangeRequest(ref: ChangeRequestRef, scope: HostScope): Promise<ChangeRequestDetails> {
       return detailsOf(ref.repository.url, await provider.getPullRequest(ref.repository.url, pullRequestNumber(ref), checkedScope(scope)));

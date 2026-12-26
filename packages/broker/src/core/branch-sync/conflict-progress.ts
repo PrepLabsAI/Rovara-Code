@@ -121,6 +121,15 @@ export async function appendConflictRun(store: Store, taskId: string, input: { r
 }
 
 /**
+ * A round that was kept but whose commit was refused is taken back out, so the next try (on the task read again) keeps it once, not twice: only the very run `appendConflictRun` made (same pull request, head and
+ * time). A run that cannot be taken out stays, which counts toward the stop (fail closed). Best effort.
+ */
+export async function removeConflictRun(store: Store, taskId: string, input: { repositoryId: string; number: number; head: string; at: number }): Promise<boolean> {
+  const same = (run: ConflictRun): boolean => run.repositoryId === input.repositoryId && run.number === input.number && run.head === input.head && run.at === input.at;
+  return (await changeRuns(store, taskId, (runs) => { const index = runs.findLastIndex(same); return index < 0 ? undefined : runs.filter((_run, at) => at !== index); })) !== undefined;
+}
+
+/**
  * Rovara's fix of the conflict failed the project's checks: the round in flight (the task's latest run: only one fix runs at a time) counts one more failure. Returns that run, or undefined when no run is kept (or the
  * store failed): the caller then leaves the block as it was, for a person's Retry.
  */

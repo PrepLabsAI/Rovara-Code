@@ -99,3 +99,28 @@ export async function assertCurrentPublicationFence(deps: PublicationDeps, task:
 export function publicationTaskCheck(task: TaskRecord): TransactItem {
   return { kind: "check", key: taskKey(task.taskId), condition: when.and(when.notExists("closedAt"), when.notExists("closeOperationId"), task.workflow === undefined ? when.notExists("workflow") : when.eq("workflow", toDocument(task.workflow)), when.eq("companyId", task.companyId), when.eq("workspaceId", task.workspaceId)) };
 }
+
+/** A run that ended (its worker was lost, it failed, it was stopped) writes nothing more: the owner's Retry may already run another for the same code. Held beside the task check of a publication's callback. */
+export function runNotEndedCheck(key: { pk: string; sk: string }, fence: number): TransactItem {
+  return { kind: "check", key, condition: when.and(when.eq("fence", fence), when.not(when.or(...["SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"].map((status) => when.eq("status", status))))) };
+}
+
+/** How many times a callback's transaction is tried on the task as it is each time: enough to pass the writes that land during one try (a sweep writes a few times a second at most), few enough to end. */
+export const PUBLICATION_HOLD_ATTEMPTS = 3;
+
+/**
+ * Holds a publication's authority in one transaction, on the task as it is when the transaction runs. `publicationTaskCheck` needs the task's WHOLE workflow to equal the copy it was built from, and the
+ * merge sweep (and the owed reviews, the risk judging) legitimately write the workflow without moving what the publication stands on. So a transaction that is refused is not the answer: the task is read
+ * AGAIN, `build` runs the complete current checks on that copy (a closed, moved-on or changed task, candidate, tree, plan, fence, company or workspace throws there, exactly as it did on the first copy), and
+ * the transaction is tried again, a bounded number of times. A transaction that is still refused after the last try is refused as it always was. Nothing here compares less than before.
+ */
+export async function holdCurrentPublication(read: () => Promise<TaskRecord | undefined>, build: (task: TaskRecord | undefined) => Promise<readonly TransactItem[]>,
+  commit: (items: readonly TransactItem[], task: TaskRecord) => Promise<boolean>, refusal: string): Promise<TaskRecord> {
+  for (let attempt = 1; ; attempt += 1) {
+    const task = await read();
+    const items = await build(task);
+    if (task === undefined) throw agentXError("STALE_FENCE", refusal);
+    if (await commit(items, task)) return task;
+    if (attempt >= PUBLICATION_HOLD_ATTEMPTS) throw agentXError("STALE_FENCE", refusal);
+  }
+}
