@@ -27,33 +27,51 @@ const errorNameOf = (error: unknown): string => (error instanceof Error ? error.
 /** Names failed reads in a reason: the call and the kind of error, at most three, never a message (a message may hold a name or a path). */
 export const inputFailureReason = (failures: ReadonlyArray<InputFailure>): string => [...new Set(failures.map((failure) => `${failure.path}:${failure.error}`))].slice(0, 3).join(",");
 
+/** The dependencies a watched view was made of (`watchedInputs`), for the one read whose failure may be no hold (`promptChecksInput`). */
+const unwatched = new WeakMap<TaskFlowDeps, TaskFlowDeps>();
+
+/** A view of the dependencies in which every call that fails is added to `failures`. */
+export function watchedInputs(deps: TaskFlowDeps, failures: InputFailure[]): TaskFlowDeps {
+  const watched = watchedReads(deps, (path, error) => { failures.push({ path, error: errorNameOf(error) }); });
+  unwatched.set(watched, deps);
+  return watched;
+}
+
 /**
  * Runs `run` on a view of the dependencies in which every call that fails is reported, and under the watch of `readUnavailable` (a reader that keeps its own `catch` and says so). `failures` is filled as the reads go, so `run` can
  * hand it on (`proofOfTaskInputs`). A part that is simply absent (the call answers `undefined`) is never a failure.
  */
 export async function watchedProofInputs<T>(deps: TaskFlowDeps, run: (watched: TaskFlowDeps, failures: InputFailure[]) => Promise<T>): Promise<{ value: T; failures: InputFailure[] }> {
   const failures: InputFailure[] = [];
-  const watched = watchedReads(deps, (path, error) => { failures.push({ path, error: errorNameOf(error) }); });
+  const watched = watchedInputs(deps, failures);
   const value = await watchUnavailable((source) => { failures.push({ path: source, error: "unavailable" }); }, () => run(watched, failures));
   return { value, failures };
 }
 
 /**
- * Which inputs the approved plan gives an answer a use. A read whose answer nothing would use is not made, so it can neither cost time nor hold a task (a plan that names no prompt check and a change that touched no AI code never needs the prompt checks'
- * saved artifact: the dispatch carried none). Only a plan that is READ can say so: with no plan every input is read, as before.
+ * Which inputs the approved plan gives an answer a use. A read whose answer nothing would use is not made, so it can neither cost time nor hold a task. Only a plan that is READ can say so: with no plan every input is read, as before.
  */
-export function inputsUsedBy(plan: ApprovedPlan | undefined, workflow: WorkflowSnapshot): { promptChecks: boolean; page: boolean; measures: boolean; baseRuns: boolean } {
+export function inputsUsedBy(plan: ApprovedPlan | undefined): { page: boolean; measures: boolean; baseRuns: boolean } {
   const structured = plan?.structured;
-  if (structured === undefined) return { promptChecks: plan !== undefined && promptChecksExpected(plan, workflow), page: true, measures: true, baseRuns: true };
+  if (structured === undefined) return { page: true, measures: true, baseRuns: true };
   const measures = planPageMeasuresOf(structured).length > 0;
-  return { promptChecks: promptChecksExpected(plan, workflow), page: (structured.pageChecks ?? []).length > 0 || measures, measures, baseRuns: (structured.checks?.proposed ?? []).length > 0 };
+  return { page: (structured.pageChecks ?? []).length > 0 || measures, measures, baseRuns: (structured.checks?.proposed ?? []).length > 0 };
+}
+
+/**
+ * The saved prompt checks are always read, and always shown when there are any: the warning they carry ("the plan had no prompt checks") must not go when a later tier no longer names AI code. Only what a FAILED read does depends on the task: it
+ * holds when a dispatch can have carried prompt checks (`promptChecksExpected`), and is "none", as it always was, for a task that never needed them (a slow list of operations must not hold it).
+ */
+async function promptChecksInput(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, of: { digest: string; plan: ApprovedPlan | undefined }): ReturnType<typeof promptChecksOfTask> {
+  if (promptChecksExpected(of.plan, workflow)) return promptChecksOfTask(deps, task, of.digest);
+  return watchUnavailable(() => undefined, () => promptChecksOfTask(unwatched.get(deps) ?? deps, task, of.digest));
 }
 
 /** The proof context of the task's current code before the kept answers are put on it: the design review's, with what the plan, the browser run and the plan's dry run kept for exactly this code. The one gather every reader uses. */
 export async function proofContextOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, plan: ApprovedPlan | undefined): Promise<ProofContext | undefined> {
-  const used = inputsUsedBy(plan, workflow);
+  const used = inputsUsedBy(plan);
   return proofContextWithBaseRuns(used.baseRuns ? deps.artifacts : undefined, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan), await signedInRowsOfTask(deps, task, candidateDigest, plan),
-    used.promptChecks ? await promptChecksOfTask(deps, task, candidateDigest) : undefined, used.page ? await browserNotRunOfTask(deps, task, candidateDigest) : undefined, await browserPicturesOfTask(deps, task, candidateDigest), await proofLedgerOfTask(deps, task, candidateDigest, plan), await pageMeasureRunOfTask(deps, task, candidateDigest, plan),
+    await promptChecksInput(deps, task, workflow, { digest: candidateDigest, plan }), used.page ? await browserNotRunOfTask(deps, task, candidateDigest) : undefined, await browserPicturesOfTask(deps, task, candidateDigest), await proofLedgerOfTask(deps, task, candidateDigest, plan), await pageMeasureRunOfTask(deps, task, candidateDigest, plan),
     await signedInMeasureRowsOfTask(deps, task, candidateDigest, plan), used.measures ? await statePicturesOfTask(deps, task, candidateDigest) : undefined);
 }
 

@@ -315,7 +315,7 @@ function slowOperations(w: W, ms: number) {
 
 describe("9. an input is read only when the plan gives its answer a use", () => {
   // Kills: the prompt checks read in the gather of a plan that names none (round 2: a read over 1.5 s counted as failed, and held the text, the Check, the counts and the record of a task that never needed it).
-  it("a plan with no prompt checks, the operations slow to list: nothing is held, and the operations are not asked", async () => {
+  it("a plan with no prompt checks, the operations slow to list: nothing is held", async () => {
     const w = world({ host: true }); w.vision.answer = DISAGREES; const l = await live(w);
     const { wf } = await hostedPlan(w, l);
     slowOperations(w, 1700);
@@ -337,6 +337,48 @@ describe("9. an input is read only when the plan gives its answer a use", () => 
     expect(slow.queries).toBeGreaterThan(0);
     expect(got?.readsFailed).toBe(true);
   }, 30_000);
+
+  /** A CHECKS run's saved answer that AI code changed and the plan named no prompt checks (a "detect" dispatch). */
+  async function savedUnplanned(w: W, l: Awaited<ReturnType<typeof live>>) {
+    const artifact = { schemaVersion: 1, candidateDigest: FOLLOW_UP.digest, checksDigest: "c".repeat(64), pass: 1, outcome: "unplanned", unplanned: "no_guards", changes: ["model_setting"], cases: [], usage: { calls: 0, costMicros: 0 } };
+    const objectKey = "private/o/ws-1/op-ai/prompt-checks.json";
+    await w.store.put({ item: { pk: l.workspace.pk, sk: `${OPERATION_SK_PREFIX}op-ai`, id: "op-ai", createdAt: "2026-12-26T10:00:00.000Z", dispatch: { payload: { promptChecks: { mode: "detect", pass: 1 } } } } });
+    await w.store.put({ item: { pk: l.workspace.pk, sk: "ARTIFACT#op-ai#prompt-checks.json", objectKey } });
+    const real = D(w)["artifacts"] as unknown as { get(key: string, max: number): Promise<Uint8Array | undefined> };
+    D(w)["artifacts"] = { ...real, get: async (key: string, max: number) => (key === objectKey ? new TextEncoder().encode(JSON.stringify(artifact)) : real.get(key, max)) } as never;
+  }
+  const withFlow = (wf: WorkflowSnapshot, flow: unknown): WorkflowSnapshot => ({ ...wf, flow } as unknown as WorkflowSnapshot);
+  const AI = { reasons: [{ code: "eval_hint" }] };
+  const PLAIN = { reasons: [{ code: "default" }] };
+
+  // Kills: the saved artifact looked for only when the CURRENT tier names AI code: the first tier of the real change replaces the forecast one, and the warning "the plan had no prompt checks" went with it (review of 289c0e8f2). The history is trimmed to fit its record, so it must not decide what is shown either.
+  it.each([
+    ["the forecast named AI code, the tier of the real change does not", { tier: PLAIN, tierHistory: [AI] }],
+    ["and the earlier tiers were trimmed", { tier: PLAIN }],
+    ["no tier at all", undefined],
+  ])("the warning of an unplanned AI change stays: %s", async (_label, flow) => {
+    const w = world({ host: true }); const l = await live(w);
+    const { wf } = await hostedPlan(w, l);
+    await savedUnplanned(w, l);
+    const proof = await inputsOf(w, withFlow(wf, flow));
+    expect(proof?.readsFailed).toBeUndefined();
+    expect(proof?.promptChecks).toMatchObject({ outcome: "unplanned", changes: ["model_setting"] });
+  });
+
+  // Kills: a failed read taken for "none" where an earlier tier named AI code (a dispatch before it was replaced may have saved a warning), and a failed read holding a task that never needed it, in the gather or in the record.
+  it("the operations cannot be read: held when an earlier tier named AI code, not held when none did", async () => {
+    const w = world({ host: true }); const l = await live(w);
+    const { wf } = await hostedPlan(w, l);
+    const store = w.store as unknown as { query(q: { sk?: { prefix?: string } }): Promise<unknown> };
+    const query = store.query.bind(w.store);
+    store.query = async (q) => { if (q.sk?.prefix === OPERATION_SK_PREFIX) throw new Error("throttled"); return query(q); };
+    const early = withFlow(wf, { tier: PLAIN, tierHistory: [AI] });
+    expect((await inputsOf(w, early))?.readsFailed).toBe(true);
+    expect(await readProofOfTask(w.deps, w.task, early)).toMatchObject({ kind: "unread", reason: expect.stringContaining("store.query") as string });
+    const never = withFlow(wf, { tier: PLAIN, tierHistory: [PLAIN] });
+    expect((await inputsOf(w, never))?.readsFailed).toBeUndefined();
+    expect((await readProofOfTask(w.deps, w.task, wf)).kind, "the record of a task with no tier").toBe("read");
+  });
 
   // Kills: the browser's "not run" reason and the pictures after a visit's steps read for a plan with no page check and no measure check (neither is used), and the dry run's record read for a plan with no proposed check.
   it.each([

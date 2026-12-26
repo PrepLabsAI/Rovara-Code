@@ -16,8 +16,7 @@ import { lookAtVerifiedRow } from "./verified-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
 import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
 import { runPackOf } from "../proof/evidence-lines.js";
-import { planOfTask, proofOfTaskInputs, watchedProofInputs } from "./proof-inputs.js";
-import { watchedReads } from "./watched-reads.js";
+import { planOfTask, proofOfTaskInputs, watchedInputs, watchedProofInputs } from "./proof-inputs.js";
 import { watchUnavailable } from "../read-unavailable.js";
 import { createHash } from "node:crypto";
 import { log } from "../task-flow/support.js";
@@ -171,7 +170,7 @@ export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, work
   const candidate = workflow?.candidate;
   if (workflow === undefined || !taskHasProofRecord(workflow) || candidate === undefined) return { kind: "absent" };
   const failures: Array<{ path: string; error: string }> = [];
-  const watched = watchedReads(deps, (path, error) => { failures.push({ path, error: errorNameOf(error) }); });
+  const watched = watchedInputs(deps, failures);
   // A reader that keeps its own `catch` still says when it could not READ a part (`readUnavailable`): that is a failure of the read too.
   return await watchUnavailable((source) => { failures.push({ path: source, error: "unavailable" }); }, async () => {
   try {
