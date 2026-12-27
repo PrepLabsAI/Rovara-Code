@@ -606,7 +606,7 @@ async function unlessAllOpen(deps: TaskFlowDeps, task: TaskRecord, input: { work
 /** OP-MUSTFIX 1225 (L2): every pull request is open again (a closed one was reopened), so the once-only mark of the rewrite an end makes (`rewriteTextsOfMixedTask`) is cleared: the next end is marked and its texts rewritten again. Best effort; no read (the row is the one in hand). */
 async function clearEndMark(deps: TaskFlowDeps, input: { key: ReturnType<typeof verifiedFilesKey>; kept: Record<string, unknown> }): Promise<void> {
   if (input.kept["descriptionEndMarked"] !== true) return;
-  await deps.store.update({ key: input.key, ops: [change.remove("descriptionEndMarked")], condition: when.present() }).catch(() => undefined);
+  await deps.store.update({ key: input.key, ops: [change.remove("descriptionEndMarked"), change.remove("descriptionEndRule")], condition: when.present() }).catch(() => undefined);
 }
 
 /**
@@ -624,7 +624,7 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
     const key = verifiedFilesKey(location.workspaceKey, candidate.digest);
     const row = await deps.store.get(key);
     if (row === undefined) return "not_applicable";
-    const kept = row["descriptionEndMarked"] === true ? row : await markEndTexts(deps, task, { workflow, candidate, row, key, numbers: open.map((entry) => entry.number) });
+    const kept = endMarkIsCurrent(row) ? row : await markEndTexts(deps, task, { workflow, candidate, row, key, numbers: open.map((entry) => entry.number) });
     if (kept !== undefined) await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
@@ -636,14 +636,26 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
 /** Whether a row's verdict is one the end of the task made final: a test review never asked, a browser check's review never asked, a picture check that did not run (`review-owed.ts` `withEndedReviews`). OP-SMOKEFIX 1227: the last two read like the first. */
 const endedReadOf = (verdict: ProofRow["ruleVerdict"]): boolean => verdict !== undefined && ((verdict.kind === "test" && verdict.reason === "review_not_checked") || ((verdict.kind === "page" || verdict.kind === "signed_in") && verdict.reason === "review_gave_up") || verdict.reason === VISION_NOT_RUN_REASON);
 
-/** The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept. */
+/**
+ * OP-FIX-PROOFWORDS 1227: the reading of an end that a mark was made for (`descriptionEndRule`): 2 is the one that covers a test review, a browser check's review and a picture check (`endedReadOf`). A row marked by the first release (the mark
+ * and no rule) was made for the test review alone and owed nothing for the others, so it is read once more: no model is asked, and the host is asked only when a text is owed.
+ */
+export const END_TEXT_RULE = 2;
+/** Whether the row's mark was made for the reading this build gives an end. */
+const endMarkIsCurrent = (row: Record<string, unknown>): boolean => row["descriptionEndMarked"] === true && row["descriptionEndRule"] === END_TEXT_RULE;
+
+/**
+ * The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept.
+ * OP-FIX-PROOFWORDS 1227: a reading that could not be made (a record of the proof or of a line of the text could not be read) says nothing of what is owed, so it is no mark: the next pass reads again.
+ */
 async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; row: Record<string, unknown>; key: ReturnType<typeof verifiedFilesKey>; numbers: readonly number[] }): Promise<Record<string, unknown> | undefined> {
   const { workflow, candidate, row, key, numbers } = input;
   const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(row, workflow));
+  if (inputs.proof?.readsFailed === true || inputs.linesFailed) return undefined;
   const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => endedReadOf(entry.ruleVerdict)) === true;
   const owed = unasked ? { descriptionPending: [...numbers], descriptionTries: 0 } : {};
-  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
-  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: true } : undefined;
+  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), change.set("descriptionEndRule", END_TEXT_RULE), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
+  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: true, descriptionEndRule: END_TEXT_RULE } : undefined;
 }
 
 /** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */
