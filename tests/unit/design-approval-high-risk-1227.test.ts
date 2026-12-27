@@ -26,11 +26,18 @@ describe("the one rule on a typed reason when a design is approved", () => {
     expect(designApprovalProofLine(0, "Reviewed the auth change with the security lead.")).toBeUndefined();
   });
 
-  it("high risk, no blocker: the fixed web words are no reason (the gate takes a design without one, as it takes a high risk plan); a reason too long for one line is refused", () => {
+  it("high risk, no blocker: the fixed web words are no reason (the gate takes a design without one, as it takes a high risk plan); an empty one is refused", () => {
     expect(designApprovalReason({ openBlockers: 0, risk: "high", blockerReason: WEB_APPROVAL_REASON })).toEqual({ ok: true });
     expect(designApprovalReason({ openBlockers: 0, risk: "high" })).toEqual({ ok: true });
-    expect(designApprovalReason({ openBlockers: 0, risk: "high", blockerReason: "x".repeat(201) })).toEqual({ ok: false, code: "reason_required" });
     expect(designApprovalReason({ openBlockers: 0, risk: "high", blockerReason: "" })).toEqual({ ok: false, code: "reason_required" });
+  });
+
+  it("high risk, no blocker: whatever the form takes is taken (500 characters, several lines), kept as one line; a blocker's line stays within its 200", () => {
+    expect(designApprovalReason({ openBlockers: 0, risk: "high", blockerReason: "x".repeat(500) })).toEqual({ ok: true, approvalReason: "x".repeat(500) });
+    expect(designApprovalReason({ openBlockers: 0, risk: "high", blockerReason: " Read it twice.\r\n\nThe lead\u2028agrees.\u200b " })).toEqual({ ok: true, approvalReason: "Read it twice. The lead agrees." });
+    expect(designApprovalReason({ openBlockers: 0, risk: "high", blockerReason: "x".repeat(501) })).toEqual({ ok: false, code: "reason_required" });
+    expect(designApprovalReason({ openBlockers: 0, risk: "high", blockerReason: "\n\u200b" })).toEqual({ ok: false, code: "reason_required" });
+    expect(designApprovalReason({ openBlockers: 1, risk: "high", blockerReason: "x".repeat(201) })).toEqual({ ok: false, code: "reason_required" });
   });
 
   it("low or medium risk (or a risk nobody gave), no blocker: a typed reason is still refused, so nothing is smuggled onto a clean approval", () => {
@@ -157,8 +164,19 @@ describe("a high risk design with no open blocker, on the web", () => {
     expect(await decide(await cleanDesign(["auth"]), undefined)).toMatchObject({ status: "decided" });
     expect(await decide(await cleanDesign(["new_api"]), "Checked with the owner.")).toMatchObject({ status: "refused", reason: "invalid", detail: expect.stringContaining(DESIGN_REASON_NOT_ALLOWED_MESSAGE) as string });
     expect(await decide(await cleanDesign(["new_api"]), undefined)).toMatchObject({ status: "decided" });
-    // A reason too long for one line is refused for a high risk design (the line goes on a record people read).
-    expect(await decide(await cleanDesign(["auth"]), "y".repeat(300))).toMatchObject({ status: "refused", reason: "invalid" });
+    expect(await decide(await cleanDesign(["auth"]), "")).toMatchObject({ status: "refused", reason: "invalid" });
+  });
+
+  it("the longest reason the form takes, on several lines, is taken by the server too (the page's box is a text area of 500 characters)", async () => {
+    const w = await cleanDesign(["auth"]);
+    const d = await doorOf(w);
+    const described = await describeAction(d.env, caller(w), { actionId: "plan.approve", taskId: w.taskId, binding: pressOf(w, d).binding });
+    if (described.status !== "ok") throw new Error(`not offered: ${JSON.stringify(described)}`);
+    const field = described.spec.fields.find((entry) => entry.id === "reason") as { max?: number };
+    const reason = `First line.\n${"y".repeat(field.max! - 12)}`;
+    expect(reason).toHaveLength(500);
+    expect(await performRegistryAction(d.env, caller(w), pressOf(w, d, { confirmDigest: described.confirmDigest, values: { reason } }))).toMatchObject({ status: "started" });
+    expect((await approvalRecord(w, d.digest))!["approvalReason"]).toBe(reason.replace("\n", " "));
   });
 
   it("a blocker open at high risk: one line serves both (the Proof line's blocker words and the approval's reason), the form asks for one line only", async () => {

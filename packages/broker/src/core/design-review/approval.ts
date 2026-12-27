@@ -15,6 +15,17 @@ export function blockerReasonLine(raw: string | undefined): string | undefined {
   return text;
 }
 
+/** The most characters of a high risk design's own reason: what the web's form takes and what a high risk plan's reason may have. */
+export const APPROVAL_REASON_MAX = 500;
+/**
+ * A high risk design's own line on why (no blocker open): what the person typed as one plain line (the form is a text area, so line breaks become spaces and hidden characters go), 1 to 500 characters, or undefined. It is kept on the approval's
+ * record only, so it is not held to the Proof line's 200: everything the form takes is taken here.
+ */
+export function approvalReasonLine(raw: string): string | undefined {
+  const text = raw.normalize("NFC").replace(/[\s\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\p{Cf}/gu, "").trim();
+  return text === "" || [...text].length > APPROVAL_REASON_MAX ? undefined : text;
+}
+
 export const DESIGN_REASON_REQUIRED_MESSAGE = "Say in one line why you approve with an open blocker.";
 export const DESIGN_REASON_NOT_ALLOWED_MESSAGE = "A reason is taken only when a blocker is open.";
 /** A high risk design with no blocker open takes its line on why as the approval's own reason (never as a blocker's). */
@@ -41,7 +52,7 @@ export function designApprovalReason(input: { openBlockers: number; risk?: Decis
   if (input.openBlockers <= 0) {
     if (typed === undefined) return { ok: true };
     if (input.risk !== "high") return { ok: false, code: "reason_not_allowed" };
-    const line = blockerReasonLine(typed);
+    const line = approvalReasonLine(typed);
     return line === undefined ? { ok: false, code: "reason_required" } : { ok: true, approvalReason: line };
   }
   const line = blockerReasonLine(typed);
