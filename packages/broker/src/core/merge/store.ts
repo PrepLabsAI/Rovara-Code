@@ -59,6 +59,37 @@ export function trackingItemOf(stored: Record<string, unknown> | undefined, orgI
   return parsed.success ? parsed.data : undefined;
 }
 
+/**
+ * An item stored under this org and task that the schema cannot read (a value an older or newer build wrote, a field cut short): what is still safe to say about it. `trackingItemOf` reads it as nothing, so a
+ * pass wrote a create (`when.absent()`) that never applied and the pull request stayed stuck. The pass now replaces it (`trackingWriteItem`'s `replacing`), keeping what the schema still reads of the parts only
+ * other writers change: the merge claim (the guard against a second merge), the review nudges and the day's branch syncs. A merge claim that is stored but cannot be read is never dropped: `claimUnreadable`
+ * says the item is left as it is (the pass fails and says why). An item of another org or task, and a readable item, are not this (undefined).
+ */
+export interface UnreadableTracking {
+  /** The version as stored (the replacing write is conditioned on exactly this; undefined: the item has none). */
+  version: unknown;
+  /** The version the replacing item takes: one above the stored one when that is a count, else 1. */
+  nextVersion: number;
+  nudges?: MergeTrackingItem["nudges"];
+  syncs?: MergeTrackingItem["syncs"];
+  mergeClaim?: MergeTrackingItem["mergeClaim"];
+  claimUnreadable: boolean;
+}
+
+export function unreadableTrackingOf(stored: Record<string, unknown> | undefined, orgId: OrgId, taskId: string): UnreadableTracking | undefined {
+  if (stored === undefined || stored["orgId"] !== orgId || stored["taskId"] !== taskId || trackingItemOf(stored, orgId, taskId) !== undefined) return undefined;
+  const nudges = MergeTrackingItemSchema.shape.nudges.safeParse(stored["nudges"]);
+  const syncs = MergeTrackingItemSchema.shape.syncs.safeParse(stored["syncs"]);
+  const claim = MergeTrackingItemSchema.shape.mergeClaim.safeParse(stored["mergeClaim"]);
+  const version = stored["version"];
+  return {
+    version, nextVersion: typeof version === "number" && Number.isSafeInteger(version) && version >= 0 ? version + 1 : 1,
+    ...(nudges.success ? { nudges: nudges.data } : {}), ...(syncs.success ? { syncs: syncs.data } : {}),
+    ...(claim.success && claim.data !== undefined ? { mergeClaim: claim.data } : {}),
+    claimUnreadable: stored["mergeClaim"] !== undefined && !claim.success,
+  };
+}
+
 export async function readTrackingItem(store: Pick<DocumentStore, "get">, taskId: string, repositoryId: string, number: number): Promise<Record<string, unknown> | undefined> {
   return store.get(mergeTrackingKey(taskId, repositoryId, number));
 }
@@ -81,10 +112,18 @@ export function publicTrackingItem(item: MergeTrackingItem): Omit<MergeTrackingI
 
 const OPTIONAL_FIELDS = ["hostHold", "ciNoneReason", "approval", "lastRovaraPushAt", "readyAt", "readyHold", "reviewersRequestedAt", "ciUnreadableSince", "ciMissingChecks", "ciMissingSince", "ciMarked", "ciMarkedSince", "ciEval", "ciEvalSince"] as const;
 
-/** The write of the next tracking item: a create when there is no readable prior one, else an update conditioned on the version read. It never removes `mergeClaim`. */
-export function trackingWriteItem(prior: MergeTrackingItem | undefined, written: MergeTrackingItem): TransactItem {
+/**
+ * The write of the next tracking item: a create when there is no stored one, else an update conditioned on the version read. It never removes `mergeClaim`. `replacing` is the stored item the schema cannot read
+ * (`unreadableTrackingOf`): it is replaced whole, only if it is still exactly the version read (a writer that got there first is not overwritten) and still this org's and task's; the caller has put the claim it
+ * carried into `written`.
+ */
+export function trackingWriteItem(prior: MergeTrackingItem | undefined, written: MergeTrackingItem, replacing?: Pick<UnreadableTracking, "version">): TransactItem {
   const next = written.readyHold === undefined ? written : { ...written, readyHold: storedHold(written.readyHold) };
   const key = mergeTrackingKey(next.taskId, next.repositoryId, next.number);
+  if (prior === undefined && replacing !== undefined) {
+    const version = replacing.version === undefined ? when.notExists("version") : when.eq("version", replacing.version as never);
+    return { kind: "put", item: plain({ ...key, entityType: "MERGE_TRACKING", ...next }), condition: when.and(when.eq("orgId", next.orgId), when.eq("taskId", next.taskId), version) };
+  }
   if (prior === undefined) return { kind: "put", item: plain({ ...key, entityType: "MERGE_TRACKING", ...next }), condition: when.absent() };
   const ops = [];
   for (const field of TRACKING_FIELDS) {

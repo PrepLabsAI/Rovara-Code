@@ -72,7 +72,7 @@ import { evalCiPass, writeEvalDescription } from "../ci-evidence/eval-ci.js";
 import { syncNoCiLine } from "./no-ci-line.js";
 import type { CodeMilestones, CodeSettingsReader, HumanEditSink, LinkedChangeRequestFinder, MergePassHooks, MergeTask, SessionTimeline } from "./seams.js";
 import type { MergePeople } from "./people.js";
-import { prHeadItems, publicTrackingItem, readMergeTracking, readTrackingItem, recoveryRowKey, trackingItemOf, trackingWriteItem, workflowUpdateItem } from "./store.js";
+import { prHeadItems, publicTrackingItem, readMergeTracking, readTrackingItem, recoveryRowKey, trackingItemOf, trackingWriteItem, unreadableTrackingOf, workflowUpdateItem, type UnreadableTracking } from "./store.js";
 
 /** The customer's own eval line for a ready milestone: as `evalCiLine` says it, without its address when the whole text would be over the milestone's limit; nothing when the check has not answered. */
 export function readyEvalLine(result: EvalCiResult | undefined, readyText: string): string | undefined {
@@ -1055,7 +1055,8 @@ async function trackOne(
   const status = withoutOwnRovaraCheck(rawStatus, ownSource);
   if (status.id !== String(pullRequest.number)) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub answered for another pull request");
   seen.requestedReviewerIds = status.requestedReviewerIds ?? [];
-  const prior = trackingItemOf(await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number), task.orgId, task.taskId);
+  const priorStored = await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number);
+  const prior = trackingItemOf(priorStored, task.orgId, task.taskId);
   // One lookup for each person a pass asks about, whoever asks (the reviews, or the rule for a feedback round): the answer carries the permission and, where GitHub says it, the kind of account.
   const standingOn = async (repositoryId: string, login: string): Promise<RepositoryStanding> => {
     // The repository of this pull request is known; another repository of the task is looked up as the task's project pins it.
@@ -1255,19 +1256,24 @@ async function trackOne(
   };
 
   for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt += 1) {
-    const current = attempt === 0 ? prior : trackingItemOf(await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number), task.orgId, task.taskId);
+    const stored = attempt === 0 ? priorStored : await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number);
+    const current = attempt === 0 ? prior : trackingItemOf(stored, task.orgId, task.taskId);
+    // An item that is stored and cannot be read is replaced (with what is still readable of it kept), never left to stick the pull request; one that holds a merge claim that cannot be read is not touched.
+    const replacing: UnreadableTracking | undefined = current === undefined ? unreadableTrackingOf(stored, task.orgId, task.taskId) : undefined;
+    if (replacing?.claimUnreadable === true) throw agentXError("RUNTIME_UNAVAILABLE", "the tracking item holds a merge claim that cannot be read");
     const stamp = new Date(now).toISOString();
     // TE-E0 option A: the results this attempt will tell are the ones the item it read does not already hold as told (a racing pass may have told them first).
     const told = pipeline?.toTell(current) ?? [];
     const base = { ...fields, ...(readyToSay && current?.readyAt === undefined ? { readyAt: stamp } : current?.readyAt === undefined ? {} : { readyAt: current.readyAt }) };
     const nextFields = asked && base.reviewersRequestedAt === undefined ? { ...base, reviewersRequestedAt: stamp } : base;
     // What the item says about the parts only other tasks' writes change is whatever is stored now.
-    const merged = { ...nextFields, nudges: current?.nudges ?? nextFields.nudges, syncs: current?.syncs ?? nextFields.syncs, ...(current?.mergeClaim === undefined ? {} : { mergeClaim: current.mergeClaim }) };
+    const kept = current ?? replacing;
+    const merged = { ...nextFields, nudges: kept?.nudges ?? nextFields.nudges, syncs: kept?.syncs ?? nextFields.syncs, ...(kept?.mergeClaim === undefined ? {} : { mergeClaim: kept.mergeClaim }) };
     const digested = withDigest(merged);
     const justReady = readyToSay && current?.readyAt === undefined;
     const flipped = current !== undefined && current.headByRovara !== merged.headByRovara;
     const unchanged = current !== undefined && current.decisionDigest === digested.decisionDigest && !justReady;
-    const nextItem: MergeTrackingItem = { ...digested, version: (current?.version ?? 0) + 1, observedAt: stamp };
+    const nextItem: MergeTrackingItem = { ...digested, version: current === undefined ? replacing?.nextVersion ?? 1 : current.version + 1, observedAt: stamp };
     seen.item = unchanged && current !== undefined ? current : nextItem;
     const items: TransactItem[] = [];
     let action: MergeActionRequest | undefined;
@@ -1320,7 +1326,7 @@ async function trackOne(
     // An action that uses the day's count of merges of the base (Plan 6 Task 17) keeps it on this item, in this transaction: the item is written even when nothing GitHub said changed.
     const written: MergeTrackingItem = action?.syncs === undefined ? nextItem : { ...withDigest({ ...merged, syncs: action.syncs }), version: nextItem.version, observedAt: stamp };
     if (!unchanged || action?.syncs !== undefined) {
-      items.push(trackingWriteItem(current, written));
+      items.push(trackingWriteItem(current, written, replacing));
       // The index a check or status event finds the task by: kept up to date whenever the item is, for a head that is Rovara's.
       if (merged.headByRovara) items.push(...prHeadItems({ orgId: task.orgId, repositoryKey, headSha: status.headRevision, taskId: task.taskId, repositoryId: pullRequest.repositoryId, number: pullRequest.number }, now, deps.store.ttlAttribute).slice(0, 1));
     }
