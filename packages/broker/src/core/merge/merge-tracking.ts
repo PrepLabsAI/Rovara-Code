@@ -582,6 +582,18 @@ function pushRecordedLateAt(prior: MergeTrackingItem | undefined, head: string, 
   return Math.min(missingSinceOf(prior, head) ?? now, now);
 }
 
+/**
+ * A pull request that was closed and is open again on the SAME head (a person reopened it): its checks may only start now (a reopening starts them again where the workflow runs on it), so every wait for them starts over
+ * from this read, never from its first life. Without this the clocks of that life (Rovara's push, or a person's head's first sighting) carried over, and a reopened pull request whose checks had not started yet read "No CI ran"
+ * at once. Only the clocks are dropped (the push clock of a head Rovara pushed is set to this read), and not for a head whose row already settled "no CI" (`settledNoCiOf`: that answer stands until a check shows, with no flip back to waiting); everything else on the row is kept, and a later start can only make an
+ * answer come later, never earlier. The stored item is not touched: it is what the write is conditioned on.
+ */
+export function afterReopening(prior: MergeTrackingItem | undefined, status: Pick<ChangeRequestStatus, "state" | "headRevision">, now: number): MergeTrackingItem | undefined {
+  if (prior === undefined || prior.state !== "closed" || status.state !== "open" || prior.headSha !== status.headRevision || settledNoCiOf(prior, status.headRevision)) return prior;
+  const { ciMissingSince: _missing, ciMarkedSince: _marked, ciEvalSince: _eval, ciUnreadableSince: _unreadable, ...rest } = prior; // eslint-disable-line @typescript-eslint/no-unused-vars -- the clocks start over on purpose
+  return { ...rest, ...(prior.headByRovara ? { lastRovaraPushAt: new Date(now).toISOString() } : {}) };
+}
+
 /** The push clock the row holds, when it holds one. */
 const priorPushAt = (prior: MergeTrackingItem | undefined): number | undefined => (prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt));
 
@@ -1056,7 +1068,7 @@ async function trackOne(
   if (status.id !== String(pullRequest.number)) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub answered for another pull request");
   seen.requestedReviewerIds = status.requestedReviewerIds ?? [];
   const priorStored = await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number);
-  const prior = trackingItemOf(priorStored, task.orgId, task.taskId);
+  const priorRead = trackingItemOf(priorStored, task.orgId, task.taskId);
   // One lookup for each person a pass asks about, whoever asks (the reviews, or the rule for a feedback round): the answer carries the permission and, where GitHub says it, the kind of account.
   const standingOn = async (repositoryId: string, login: string): Promise<RepositoryStanding> => {
     // The repository of this pull request is known; another repository of the task is looked up as the task's project pins it.
@@ -1074,6 +1086,8 @@ async function trackOne(
   const permission = async (login: string): Promise<"admin" | "write" | "read" | "none"> => (await standing(login)).permission;
   const recordedHead = await deps.recordedHead?.(task.workspaceId, pullRequest.repositoryId, pullRequest.number);
   const now = deps.now();
+  // What this pass reads its CI waits and the item's other facts from: the stored item, with the waits of an earlier life started over when the pull request was opened again (`afterReopening`).
+  const prior = afterReopening(priorRead, status, now);
   // Owner decision D1 (branch writers): a head that is NOT one of the commits Rovara itself recorded pushing makes the branch a person's, for good. The fact is strict (the workflow's recorded head or the
   // pull request record's), never `headByRovara`, which reads "mine" while a Rovara push is pending. It is written before anything else is decided from the pass, and a failure to write it fails the
   // pass (it is tried again): a branch whose person-push was not recorded could be force-pushed over later.
@@ -1257,7 +1271,7 @@ async function trackOne(
 
   for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt += 1) {
     const stored = attempt === 0 ? priorStored : await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number);
-    const current = attempt === 0 ? prior : trackingItemOf(stored, task.orgId, task.taskId);
+    const current = attempt === 0 ? priorRead : trackingItemOf(stored, task.orgId, task.taskId);
     // An item that is stored and cannot be read is replaced (with what is still readable of it kept), never left to stick the pull request; one that holds a merge claim that cannot be read is not touched.
     const replacing: UnreadableTracking | undefined = current === undefined ? unreadableTrackingOf(stored, task.orgId, task.taskId) : undefined;
     if (replacing?.claimUnreadable === true) throw agentXError("RUNTIME_UNAVAILABLE", "the tracking item holds a merge claim that cannot be read");
