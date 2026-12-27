@@ -8,16 +8,19 @@ import { PROMPT_CHECK_LIMITS, promptChecksDigestOf } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { promptChecksPassOf } from "../proof/prompt-checks-reader.js";
-import { approvedCodingPlan } from "./plan-input.js";
+import { approvedCodingPlan, type ApprovedPlan } from "./plan-input.js";
 import { evalRequestForChecks } from "../proof/eval-round-reader.js";
 
 const AI_REASONS: ReadonlySet<string> = new Set(["eval_hint", "ai_code_touched"]);
 
-/** Whether the change tier says AI code is touched (`eval_hint` or `ai_code_touched`). */
-function aiTouchedOf(workflow: WorkflowSnapshot): boolean {
-  const reasons = workflow.flow?.tier?.reasons;
+/** Whether one tier says AI code is touched. */
+function aiTier(tier: NonNullable<WorkflowSnapshot["flow"]>["tier"]): boolean {
+  const reasons = tier?.reasons;
   return Array.isArray(reasons) && reasons.some((reason) => typeof reason?.code === "string" && AI_REASONS.has(reason.code));
 }
+
+/** Whether the change tier says AI code is touched (`eval_hint` or `ai_code_touched`). */
+const aiTouchedOf = (workflow: WorkflowSnapshot): boolean => aiTier(workflow.flow?.tier);
 
 /** The project's AI source for this check, learned through the one seam, or the fixed reason it is not there (never throws). */
 async function accessOf(deps: Pick<TaskFlowDeps, "promptChecksAccess">, task: TaskRecord, digest: string, spentMicros: number): Promise<{ access: PromptChecksPayload["access"]; notRun: "no_ai_key" | "not_connected" | undefined }> {
@@ -42,13 +45,23 @@ async function runPart(deps: Pick<TaskFlowDeps, "artifacts" | "companyId" | "sto
   return { mode: "run", pass, digest, checks: plan.promptChecks, runner: plan.promptRunner, ...(only === undefined ? {} : { only }), ...(access === undefined ? {} : { access }), ...(stop === undefined ? {} : { notRun: stop }), ...spent };
 }
 
+/** The plan names prompt checks to run (and a runner to run them with). */
+const plannedChecksOf = (plan: ApprovedPlan["structured"] | undefined): boolean => plan?.promptChecks !== undefined && plan.promptChecks.length > 0 && plan.promptRunner !== undefined;
+
+/**
+ * Whether a CHECKS dispatch of this task can have carried AI behaviour checks: a "run" of the plan's own, or a "detect" of a change some tier of the task said touched AI code. The earlier tiers count (`flow.tierHistory`): the first tier of the
+ * real change replaces the forecast one, and a dispatch before it saved its artifact all the same. `promptChecksPart` itself sends them by the current tier only.
+ */
+export const promptChecksExpected = (approved: { structured?: ApprovedPlan["structured"] | undefined } | undefined, workflow: WorkflowSnapshot): boolean =>
+  approved !== undefined && (plannedChecksOf(approved.structured) || [workflow.flow?.tier, ...(workflow.flow?.tierHistory ?? [])].some(aiTier));
+
 export async function promptChecksPart(deps: Pick<TaskFlowDeps, "artifacts" | "companyId" | "store" | "promptChecksAccess">, task: TaskRecord, workflow: WorkflowSnapshot): Promise<PromptChecksPayload | undefined> {
   const approved = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const plan = approved?.structured;
   if (approved === undefined) return undefined;
-  const planned = plan?.promptChecks !== undefined && plan.promptChecks.length > 0 && plan.promptRunner !== undefined;
+  const planned = plannedChecksOf(plan);
   if (!planned && !aiTouchedOf(workflow)) return undefined;
-  const digest = planned ? promptChecksDigestOf(plan.promptChecks!, plan.promptRunner) : approved.sha256;
+  const digest = planned ? promptChecksDigestOf(plan!.promptChecks!, plan!.promptRunner) : approved.sha256;
   if (!planned) {
     const { access } = await accessOf(deps, task, digest, 0);
     return { mode: "detect", pass: 1, ...(access === undefined ? {} : { access }) };

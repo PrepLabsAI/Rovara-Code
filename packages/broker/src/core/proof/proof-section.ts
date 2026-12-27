@@ -84,6 +84,8 @@ export interface ProofContext {
   testReviewNeverAsked?: readonly string[] | undefined;
   /** OP-HOLD 1225 (second review, rule B): a read of the proof's own records failed, so this context holds every requirement for the moment: it says nothing about what is owed, and no description is written from it. Set on every read; absent: none failed. */
   readsFailed?: true | undefined;
+  /** OP-EVIDENCE-HOLD 1226: the cause of `readsFailed` was an INPUT of the proof that could not be read (the browser run's pictures, the page and measure verdicts, the plan's dry run); a read of the same context again keeps it (the inputs are not read again). */
+  inputsFailed?: true | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
   checkBaseRuns?: ProofTableInput["checkBaseRuns"];
   /** The test proof read for this code; the table ignores it unless it is bound to the workflow's candidate digest. */

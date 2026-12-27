@@ -39,9 +39,8 @@ import { pullRequestsAre } from "../task-flow/flow-guard.js";
 import { setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
 import { setupContextOf } from "../prepare/outcome.js";
 import { startPullRequestUpdate } from "./maintain.js";
-import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { runPackOfTask, withRunPack } from "./run-pack.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
+import { planOfTask, proofContextOfTask, watchedProofInputs } from "./proof-inputs.js";
 import { pullRequestRecordKey, taskOfOperation, type PullRequestRecord } from "./records.js";
 import { closeUntrackedDrafts, onPinnedBase, takenUp } from "./untracked-drafts.js";
 import { hasNewerRun } from "./newer-run.js";
@@ -103,14 +102,19 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   const host = codeHostForRecord(deps.codeHosts, definition); // an unknown host is refused here, before anything is claimed, with the router's sentence
   if (ownerRetry && failedOperations.length + unregistered.length > 0) await closeOrphanedDrafts(deps, task, workflow, host, definition.url, [...failedOperations, ...unregistered], repository.repositoryId);
   const receivedAt = iso(deps);
-  const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const rovaraV2 = workflow.definitionVersion === "1.1.0";
   // The risk is judged again for this code and recorded with it, without moving the revision (it is derived from the very code this write is conditioned on). The changed files are read from the code host
   // AFTER the push (`verifyPublishedChanges`), never from what the worker reports, so until then the level is high and says why.
   const judged = rovaraV2 ? riskFromFiles(workflow, undefined) : workflow;
   const title = pullRequestTitle(task.title, rovaraV2);
   // FX4 item 4: the evidence pack of this code rides on the context (the one loader `runPackOfTask`, as for every other read of the proof), so the run-inclusion rule reads the worker's per-test report here too; none: "no report".
-  const proof = withRunPack(await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan), await pageMeasureRunOfTask(deps, task, candidate.digest, plan), await signedInMeasureRowsOfTask(deps, task, candidate.digest, plan), await statePicturesOfTask(deps, task, candidate.digest)), await runPackOfTask(deps, task, candidate.digest).catch(() => undefined));
+  // OP-EVIDENCE-HOLD 1226: the inputs are read under the one watch (`proof-inputs.ts`); a read that failed is no table in this first text (the verify writes it from the settled state), never one that may have lost a lowering.
+  const gathered = await watchedProofInputs(deps, async (watched, failures) => {
+    const read = await planOfTask(watched, workflow, failures);
+    return { plan: read.plan, context: await proofContextOfTask(watched, task, workflow, candidate.digest, read.plan) };
+  });
+  const plan = gathered.value.plan;
+  const proof = gathered.failures.length > 0 ? undefined : withRunPack(gathered.value.context, await runPackOfTask(deps, task, candidate.digest).catch(() => undefined));
   const secondLines = deps.secondReview?.prLines(task, candidate.digest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidate.digest, workflow.acceptedFindings);
   const lessonsUsed = await lessonsUsedOf(deps, task, repository.repositoryId);
   const modelLines = modelPickLinesOf(await picksOfTask(deps, task));

@@ -99,12 +99,15 @@ describe("guards no other test reaches", () => {
     await failing(w, "TEST_REVIEWS#", async () => { expect([...((await w.surfaces()).proof?.testReviewOwed ?? [])].sort()).toEqual(["1", "1.1", "1.2"]); });
     expect((await w.surfaces()).proof?.testReviewOwed).toBeUndefined();
   });
-  // Kills: a failed read bringing "being reviewed" back on a task that has ended.
-  it("a merged task whose kept answers cannot be read is not held", async () => {
+  // Kills: a failed read bringing "being reviewed" back on a task that has ended (OP-EVIDENCE-HOLD 1226: and a failed read leaving a row of it Proven: it is held, in the words of an ended task, for that read only).
+  it("a merged task whose kept answers cannot be read reads \"couldn't check\" for that read only, never \"being reviewed\"", async () => {
     const w = await pageProved(answersFine);
     await w.pass();
     w.ended("merged");
-    await failing(w, "TEST_REVIEWS#", async () => { const s = await w.surfaces(); expect(s.proof?.testReviewOwed).toBeUndefined(); expect(s.held).toBe(0); });
+    await failing(w, "TEST_REVIEWS#", async () => { const s = await w.surfaces(); expect(s.proof?.readsFailed).toBe(true); expect(s.proof?.taskEnded).toBe(true); expect([...(s.proof?.testReviewOwed ?? [])].sort()).toEqual(["1", "1.1", "1.2"]); expect(s.held, "no row is 'being reviewed'").toBe(0); });
+    const after = await w.surfaces();
+    expect(after.proof?.testReviewOwed).toBeUndefined();
+    expect(after.proof?.readsFailed).toBeUndefined();
   });
   // Kills: a code with no recorded checks and no verified row held with no end.
   it("no checks recorded and never verified: not held for good", async () => {

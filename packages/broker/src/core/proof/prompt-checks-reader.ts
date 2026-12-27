@@ -5,6 +5,7 @@ import { OPERATION_SK_PREFIX } from "../task-flow/keys.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
+import { readUnavailable } from "../read-unavailable.js";
 import { PROOF_READ_MAX_MS, withinTime } from "./proof-keep.js";
 
 const OPERATIONS_MAX = 10_000;
@@ -58,7 +59,8 @@ async function savedArtifacts(deps: ReaderDeps, task: ReaderTask, stopAt: (artif
   const keys = workspaceKeys(deps, task.workspaceId);
   const result = await withinTime(PROOF_READ_MAX_MS, async () => {
     const found = await promptOperations(deps, keys);
-    if (found === undefined) return [];
+    // OP-EVIDENCE-HOLD 1226: too many operations to read is a read that could not be made, not "no artifact" (a reader of the proof says so; any other caller sees what it saw).
+    if (found === undefined) { readUnavailable("prompt_checks"); return []; }
     const out: PromptChecksArtifact[] = [];
     for (const operation of found) {
       const parsed = await operationArtifact(deps, artifacts, keys, task, operation.id);
@@ -68,6 +70,8 @@ async function savedArtifacts(deps: ReaderDeps, task: ReaderTask, stopAt: (artif
     }
     return out;
   });
+  // `withinTime` answers "not done" for a read that was too slow or that failed: neither is "no artifact", and a reader of the proof must be told (`readUnavailable`).
+  if (!result.done) readUnavailable("prompt_checks");
   return result.done ? result.value : [];
 }
 

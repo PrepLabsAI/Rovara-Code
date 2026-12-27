@@ -151,7 +151,7 @@
     "packages/broker/src/core/build-step/changed-files.ts": 13,
     "packages/broker/src/core/build-step/head-check.ts": 7,
     "packages/broker/src/core/build-step/maintain.ts": 89,
-    "packages/broker/src/core/build-step/publish.ts": 45,
+    "packages/broker/src/core/build-step/publish.ts": 36,
     "packages/broker/src/core/build-step/results.ts": 166,
     "packages/broker/src/core/build-step/scope-question.ts": 31,
     "packages/broker/src/core/build-step/start.ts": 57,

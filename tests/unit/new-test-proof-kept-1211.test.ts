@@ -12,6 +12,7 @@ import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { keptTestProofOf } from "../../packages/broker/src/core/proof/kept-test-proof.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import { proofOfTaskInputs, watchedProofInputs } from "../../packages/broker/src/core/build-step/proof-inputs.js";
 import { proofWithKeptTestRules, runTestReviews } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
@@ -182,5 +183,45 @@ describe("a planner-written check with a character no one can see is refused", (
       expect(proposedCheckTextIssues({ checks: [{ label: "Items route", kind: "file-contains", cwd, path: "README.md", text: `x${hidden}y` }] }).join("\n"), JSON.stringify(hidden)).toContain("invisible characters");
     }
     for (const plain of ["## Contributing", "Café, naïve résumé", "Pull requests are welcome."]) expect(hasHiddenCharacter(plain), plain).toBe(false);
+  });
+});
+
+// OP-EVIDENCE-HOLD 1226 (round 3): the object of the kept test proof is an input of the proof. One that could not be READ holds every requirement (nothing reads Proven, and no text or Check says "nothing extra to check"); a proof never made holds nothing.
+describe("the kept test proof's object that cannot be read", () => {
+  const unreadable = async (): Promise<Uint8Array | undefined> => { throw new Error("object store 503"); };
+  const summaryOf = (proof: ProofContext | undefined) => requirementSummaryOf(proofParts(workflowOf(), proof, FILES))!;
+
+  // Kills: `inputsFailed` worked out before the kept readers ran, and the artifacts they read through not watched: an object that failed to read was "no test proof", a Check that said nothing was extra to check.
+  it.each(["the review pass's own deps", "the one gather of every surface"] as const)("%s: held, never Proven", async (way) => {
+    const { deps, task } = await world([{ operationId: BUILD_OP, content: MEASURED, createdAt: "2026-12-12T02:10:50.000Z" }]);
+    (deps as { artifacts: unknown }).artifacts = { get: unreadable };
+    (deps as { designReview?: unknown }).designReview = { proofContext: async () => PROOF };
+    const proof = way === "the review pass's own deps"
+      ? await proofWithKeptTestRules(deps, task, workflowOf(), PROOF)
+      : (await watchedProofInputs(deps, (watched, failures) => proofOfTaskInputs(watched, task, workflowOf(), CODE.digest, { plan: undefined, failures }))).value;
+    expect(proof?.readsFailed).toBe(true);
+    expect(proof?.testProof).toBeUndefined();
+    expect(summaryOf(proof).proven).toBe(0);
+    expect(proof?.testReviewOwed?.length ?? 0, "every requirement is held").toBeGreaterThan(0);
+  });
+
+  it("the read that works again lets go", async () => {
+    const { deps, task } = await world([{ operationId: BUILD_OP, content: MEASURED, createdAt: "2026-12-12T02:10:50.000Z" }]);
+    const good = (deps as { artifacts: unknown }).artifacts;
+    (deps as { artifacts: unknown }).artifacts = { get: unreadable };
+    expect((await proofWithKeptTestRules(deps, task, workflowOf(), PROOF))?.readsFailed).toBe(true);
+    (deps as { artifacts: unknown }).artifacts = good;
+    const proof = await proofWithKeptTestRules(deps, task, workflowOf(), PROOF);
+    expect(proof?.readsFailed).toBeUndefined();
+    expect(proof?.testProof).toBeDefined();
+  });
+
+  // Kills: a test proof never made holding the task for ever (every hold must end).
+  it("a test proof that was never made holds nothing", async () => {
+    const { deps, task } = await world([]);
+    (deps as { artifacts: unknown }).artifacts = { get: unreadable };
+    const proof = await proofWithKeptTestRules(deps, task, workflowOf(), PROOF);
+    expect(proof?.readsFailed).toBeUndefined();
+    expect(proof?.testProof).toBeUndefined();
   });
 });
