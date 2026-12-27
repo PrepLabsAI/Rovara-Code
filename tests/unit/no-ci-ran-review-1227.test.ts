@@ -2,9 +2,9 @@
 // request that was stuck long before the rule existed.
 import { describe, expect, it } from "vitest";
 import type { ChangeRequestStatus, CodeHost } from "../../packages/contracts/src/index.js";
-import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, trackPullRequest, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/index.js";
+import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, prepareMerge, trackPullRequest, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/index.js";
 import type { FakeHostModel } from "@agentx/broker/fakes";
-import { CLOCK, TASK_ID, githubShapedHost, mergeWorld } from "../support/merge-world.js";
+import { CLOCK, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner } from "../support/merge-world.js";
 
 const WAIT = CI_REQUIRED_MISSING_AFTER_MS;
 const host = (definesChecks: boolean) => (model: FakeHostModel): CodeHost => {
@@ -93,5 +93,48 @@ describe("a draft that was already stuck on pending when this rule arrived", () 
     expect(await row()).toMatchObject({ ci: "none", ciNoneReason: "nothing_ran", draft: true, readyHold: { reason: "autonomy_suggest" } });
     expect(pr.model.getChangeRequest(String(pr.number)).draft).toBe(true);
     expect(ready()).toBe(0);
+  });
+});
+
+// Kills: a later push timed from the workflow's record of the EARLIER push (tracking read the new head before the workflow recorded it): "no CI ran" seconds after the push, out of draft, and a person's press merged it.
+describe("a second push read before the workflow records it", () => {
+  it.each([[true, WAIT], [false, NO_CI_GRACE_MS]] as const)("workflow files %s: waits its own whole time, stays a draft and cannot be merged before", async (definesChecks, wait) => {
+    const { w, pr, row } = await worldOf(definesChecks);
+    const id = String(pr.number);
+    const at = (head: string): MergeTrackingDependencies => ({ ...w.tracking, recordedHead: async () => head });
+    await trackPullRequest(w.tracking, TASK_ID);
+    let head = pr.head;
+    let pushedAt = CLOCK;
+    for (const [value, start] of [[2, CLOCK + 60_000], [3, CLOCK + 2 * 60 * 60_000]] as const) {
+      pushedAt = start;
+      w.now.value = start;
+      await w.setWorkflow({ stage: "PULL_REQUEST", state: "RUNNING" });
+      const next = pr.model.commit(pr.model.getChangeRequest(id).sourceBranch, { "src/a.ts": `export const a = ${String(value)};\n` });
+      pr.model.setChecks(next, []);
+      w.now.value = start + 1_000;
+      await trackPullRequest(at(head), TASK_ID);
+      const entry = (await w.task()).workflow.pullRequests![0]!;
+      await w.setWorkflow({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequestUpdatedAt: new Date(start + 5_000).toISOString(), pullRequests: [{ ...entry, headSha: next }] });
+      head = next;
+      w.now.value = start + 6_000;
+      await trackPullRequest(at(head), TASK_ID);
+      expect(await row(), `push ${String(value)}`).toMatchObject({ headSha: next, ci: "pending", draft: true });
+      expect(Date.parse(String((await row())["lastRovaraPushAt"]))).toBeGreaterThanOrEqual(start);
+    }
+    // Everything else a merge needs is there: an approval, and Rovara's own checks and reviews passed on this code.
+    pr.model.addReview(id, { login: "priya", state: "APPROVED" });
+    const digest = "c".repeat(64);
+    await w.setWorkflow({ candidate: { digest, repositories: [] }, verification: { candidateDigest: digest, results: [], reviewOnly: true }, reviews: [] });
+    w.now.value = pushedAt + wait - 1_000;
+    await trackPullRequest(at(head), TASK_ID);
+    expect(await row()).toMatchObject({ ci: "pending", draft: true });
+    expect(pr.model.getChangeRequest(id).draft).toBe(true);
+    const deps = { ...w.deps, requirePassingCi: true };
+    const press = async () => pressAsOwner(deps, await prepareMerge(deps, { taskId: TASK_ID, requestId: w.requestId() }));
+    await expect(press()).rejects.toThrow();
+    expect(pr.model.getChangeRequest(id).state).not.toBe("merged");
+    w.now.value = pushedAt + wait + 10_000;
+    await trackPullRequest(at(head), TASK_ID);
+    expect(await row()).toMatchObject({ ci: "none", draft: false });
   });
 });
