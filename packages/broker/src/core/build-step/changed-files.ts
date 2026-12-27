@@ -1,6 +1,6 @@
 import { prepareLinesOf, setupFailureOf, setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
 import { modelPickContext, picksOfTask } from "../task-flow/model-picks.js";
-import { modelPickLines as modelPickLinesOf } from "@agentx/contracts";
+import { VISION_NOT_RUN_REASON, modelPickLines as modelPickLinesOf } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L12: the files the checked code changes, for the pull request's description and the risk it shows.
 //
@@ -19,7 +19,8 @@ import { recordGrowth, recordTier, tierFromDiff, type DocumentFacts, type HeadFa
 import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-files.js";
 import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
-import { pullRequestEnded } from "../proof/review-owed.js";
+import type { ProofRow } from "../proof/proof-table.js";
+import { pullRequestEnded, taskHasEnded } from "../proof/review-owed.js";
 import { proofParts } from "../proof/proof-section.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
 import { overrideContext, readOverrideLines } from "../task-flow/overrides.js";
@@ -630,11 +631,14 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
   return "not_applicable";
 }
 
+/** Whether a row's verdict is one the end of the task made final: a test review never asked, a browser check's review never asked, a picture check that did not run (`review-owed.ts` `withEndedReviews`). OP-SMOKEFIX 1227: the last two read like the first. */
+const endedReadOf = (verdict: ProofRow["ruleVerdict"]): boolean => verdict !== undefined && ((verdict.kind === "test" && verdict.reason === "review_not_checked") || ((verdict.kind === "page" || verdict.kind === "signed_in") && verdict.reason === "review_gave_up") || verdict.reason === VISION_NOT_RUN_REASON);
+
 /** The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept. */
 async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; row: Record<string, unknown>; key: ReturnType<typeof verifiedFilesKey>; numbers: readonly number[] }): Promise<Record<string, unknown> | undefined> {
   const { workflow, candidate, row, key, numbers } = input;
   const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(row, workflow));
-  const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => entry.ruleVerdict?.kind === "test" && entry.ruleVerdict.reason === "review_not_checked") === true;
+  const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => endedReadOf(entry.ruleVerdict)) === true;
   const owed = unasked ? { descriptionPending: [...numbers], descriptionTries: 0 } : {};
   const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
   return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: true } : undefined;
@@ -781,6 +785,8 @@ function publishedAndOpen(deps: Pick<TaskFlowDeps, "codeHosts">, task: TaskRecor
   const workflow = task.workflow;
   const pullRequests = workflow?.pullRequests ?? [];
   if (workflow?.definitionVersion !== "1.1.0" || deps.codeHosts === undefined || task.closedAt !== undefined || pullRequests.length === 0) return false;
+  // OP-SMOKEFIX 1227: a task that has ended (`taskHasEnded`: also released, or a stage already merged or closed) is asked nothing: the proof reads its holds as final by that same test (`withEndedReviews`), so the pass never changes what they read.
+  if (taskHasEnded(task, workflow)) return false;
   // OP-ALLREPOS 1226: and the change's every repository has its pull request (see `unlessAllOpen`).
   return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && !pullRequestEnded(entry)) && everyChangedRepositoryHasPullRequest(workflow);
 }

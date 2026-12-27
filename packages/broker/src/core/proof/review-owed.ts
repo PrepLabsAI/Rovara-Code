@@ -7,7 +7,7 @@
 //            the answer owed can still take its Proven away (a kind answer turns a detail into behaviour that decides its parent; a second check can fail). It never raises a row, never holds a failed one, never hides a review that ran and
 //            failed on the row itself, and a part finally not proven keeps today's parent rule (only a row that reads Proven is held).
 // THE END    It ends when the key settles (an answer, a final failure, the attempts used) or at the sweep's own end (`TEST_REVIEW_GIVE_UP_MS`): the set is then empty (`reviewsStillOwed`).
-import { TEST_REQUIREMENT_WORDS, type PlanClaim, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { PAGE_MEASURE_PROOF_WORDS, TEST_REQUIREMENT_WORDS, VISION_HELD_REASON, VISION_NOT_RUN_REASON, VISION_NOT_RUN_WORDS, type PlanClaim, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import type { ProofRow, ProofTable } from "./proof-table.js";
 
 /** The row held as "being reviewed": checked, not proven yet, with the rule's own reason for it. `below`: held for a review of a part (not its own). */
@@ -66,13 +66,32 @@ export function taskHasEnded(task: { closedAt?: string | undefined; releasedAt?:
   return (workflow.pullRequests ?? []).some(pullRequestEnded);
 }
 
+/** A row the end of the task reads as final: the test review never asked, a measure check's review never asked, and a row held for its picture check. */
+const endsWith = (row: ProofRow): ProofRow => {
+  const verdict = row.ruleVerdict;
+  if (verdict === undefined) return row;
+  if (verdict.kind === "test" && verdict.reason === "review_not_asked") return { ...row, ruleVerdict: { ...verdict, reason: "review_not_checked" as const, words: TEST_REQUIREMENT_WORDS.review_not_checked } };
+  // A browser (measure) check's review, signed out or signed in: the existing final reason of a review that ended with no answer (BV9W), never the pending one.
+  if ((verdict.kind === "page" || verdict.kind === "signed_in") && verdict.reason === "review_not_asked") return { ...row, ruleVerdict: { ...verdict, reason: "review_gave_up" as const, words: PAGE_MEASURE_PROOF_WORDS.review_gave_up } };
+  if (verdict.reason === VISION_HELD_REASON) return { ...row, ruleVerdict: { ...verdict, reason: VISION_NOT_RUN_REASON, words: VISION_NOT_RUN_WORDS } };
+  return row;
+};
+const heldForEnd = (row: ProofRow, taskEnded: boolean, testsEnded: boolean): boolean => {
+  const verdict = row.ruleVerdict;
+  if (verdict === undefined) return false;
+  if (verdict.kind === "test" && verdict.reason === "review_not_asked") return testsEnded;
+  return taskEnded && ((verdict.reason === "review_not_asked" && (verdict.kind === "page" || verdict.kind === "signed_in")) || verdict.reason === VISION_HELD_REASON);
+};
+
 /**
  * OP-HOLD 1225 (hole 5): on an ended task a test review that was never asked (or only some of a requirement's checks were) reads as the existing fixed "Couldn't check: Rovara's test could not be reviewed", never "being reviewed":
  * it is no pending review (the merge gate's flag reads the reason), never Proven (the row's result is untouched) and no hold. A settled row keeps its own words (only the reason `review_not_asked` of the test rule is read).
- * Returns the same table when no row reads it.
+ * OP-SMOKEFIX 1227: the same rule for the two other holds, which no pass will end on an ended task either (`changed-files.ts` `publishedAndOpen` asks nothing once `taskHasEnded`): a row held for its picture check reads
+ * "Couldn't check: the picture check did not run" (`VISION_NOT_RUN_REASON`; never Proven: it was already lowered from Proven when held), and a browser check waiting on its review reads the browser review's own final "could not be reviewed"
+ * (`review_gave_up`). A row whose picture check or review DID run is no hold and keeps its own result. `taskEnded`: the task itself has ended (merged, closed, released); `testsEnded` is also true for a code whose test reviews were never asked and
+ * will not be (`testReviewNeverAsked`, the open task's own rule A), which says nothing of the other two: a picture check owed to an open task is still held. Returns the same table when no row reads it.
  */
-export function withEndedReviews(table: ProofTable, ended: boolean): ProofTable {
-  if (!ended || !table.rows.some((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked")) return table;
-  return { ...table, rows: table.rows.map((row) => (row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked"
-    ? { ...row, ruleVerdict: { ...row.ruleVerdict, reason: "review_not_checked" as const, words: TEST_REQUIREMENT_WORDS.review_not_checked } } : row)) };
+export function withEndedReviews(table: ProofTable, testsEnded: boolean, taskEnded = testsEnded): ProofTable {
+  if (!(testsEnded || taskEnded) || !table.rows.some((row) => heldForEnd(row, taskEnded, testsEnded))) return table;
+  return { ...table, rows: table.rows.map((row) => (heldForEnd(row, taskEnded, testsEnded) ? endsWith(row) : row)) };
 }
