@@ -7,7 +7,7 @@
 //   4. the full suite is still running                                 -> in_progress
 //   5. the full suite could not run                                    -> neutral
 //   6. the merge standing of the proof (owner 2026-12-14; the SAME standing the merge card and the door read, `mergeProofStateOf`):
-//        every behaviour proven (a task whose only unproven rows are implementation details counts), no failing rerun, and no CI problem -> success ("Proven 6 of 6 by Rovara's checks", plus "; no CI on this repository" with no CI)
+//        every behaviour proven (a task whose only unproven rows are implementation details counts), no failing rerun, and no CI problem -> success ("Proven 6 of 6 by Rovara's checks", plus "; no CI on this repository" with no CI, or "; no CI ran on this pull request" where the repository has workflow files and nothing reported)
 //        a test review still pending (the standing is "checking": the card says "Checking", not final) -> in_progress ("Rovara is still checking the tests"; past ROVARA_CHECK_STALE_MS, neutral "could not finish in time")
 //        the pull request is not ready as the card reads it right now (a conflict, a change requested, a draft, a review still asked), or the code host's own merge rules hold the pull request (the card says "GitHub is holding this"), or anything else (unproven, couldn't check, a requirement or check failed, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
 //   7. nothing judged yet (Rovara is still working on the head)        -> in_progress
@@ -22,6 +22,7 @@
 // neutral refusal that echoes nothing, never a throw and never a guess.
 import { z } from "zod";
 import { MERGE_PROOF_STATES, mergeProofStateOf } from "./merge-ask.js";
+import { NO_CI_REASONS } from "./merge-messages.js";
 import { MERGE_PENDING_KINDS, mergePendingTitleOf, pendingKindsOf, type MergePendingKind } from "./merge-proof-rules.js";
 import type { ProofSummary } from "./proof-record.js";
 import type { ChangeRequestStatus } from "./plugins/code-host.js";
@@ -57,6 +58,8 @@ const RovaraCheckInputSchema = z.object({
   ]),
   problem: z.enum(ROVARA_CHECK_PROBLEMS).optional(),
   ci: z.enum(CI_STATES),
+  /** Why `ci` is `none`, when it is "CI never ran on this pull request" and not "no CI on this repository" (the tracking item's `ciNoneReason`). Absent: as before. */
+  noCiReason: z.enum(NO_CI_REASONS).optional(),
   ciMode: z.enum(CI_MODES),
   fullSuite: z.enum(ROVARA_CHECK_FULL_SUITE),
   /** When Rovara first saw this head (the Check's clock for "could not finish"). */
@@ -177,14 +180,14 @@ const CI_NOT_PASSING_TAIL: Readonly<Partial<Record<(typeof CI_STATES)[number], s
  * The result for a head whose proof was judged: the merge standing decides (green only where the card reads Ready to merge). A rerun of the builder's own tests that failed is never a green "Ready", even where the customer's CI passed
  * (a warning: neutral; the customer's branch rule decides what blocks). With no CI (or a project checked in Rovara's sandbox by its own choice) Rovara's checks are the only testing, and the title says so.
  */
-function standingResult(proof: Standing, input: { ci: (typeof CI_STATES)[number]; ciMode: (typeof CI_MODES)[number]; rerun: "failed" | "partly" | undefined }): { conclusion: RovaraCheckConclusion; title: string } {
+function standingResult(proof: Standing, input: { ci: (typeof CI_STATES)[number]; noCiReason?: (typeof NO_CI_REASONS)[number] | undefined; ciMode: (typeof CI_MODES)[number]; rerun: "failed" | "partly" | undefined }): { conclusion: RovaraCheckConclusion; title: string } {
   const words = standingWords(proof);
   if (proof.state !== "proven" || proof.counts === undefined) return { conclusion: "neutral", title: words };
   if (input.rerun !== undefined) return { conclusion: "neutral", title: `${AGENT_RERUN_CHECK_WORDS[input.rerun]} (it does not block the merge)` };
   const notPassing = CI_NOT_PASSING_TAIL[input.ci];
   if (notPassing !== undefined) return { conclusion: "neutral", title: `${words}, but ${notPassing} (it does not block the merge)` };
   if (proof.notReady === true) return { conclusion: "neutral", title: `${words}, but ${NOT_READY_TAIL} (it does not block the merge)` };
-  const only = input.ci === "none" ? "; no CI on this repository" : input.ciMode === "sandbox_only" ? "; checked in Rovara's sandbox only" : "";
+  const only = input.ci === "none" ? (input.noCiReason === "nothing_ran" ? "; no CI ran on this pull request" : "; no CI on this repository") : input.ciMode === "sandbox_only" ? "; checked in Rovara's sandbox only" : "";
   return { conclusion: "success", title: `${words}${only}` };
 }
 
@@ -259,7 +262,7 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
     // W9: a test review still pending is not a result: the Check is in progress exactly while the card says "Checking" (card final <=> Check completed). It ends like every in-progress Check: past `ROVARA_CHECK_STALE_MS`
     // it is neutral "could not finish in time", and the card then says "couldn't finish" (`personMergeView`).
     if (input.proof.state === "checking") return running(checkingTitleOf(input.proof.counts));
-    const result = standingResult(input.proof, { ci: input.ci, ciMode: input.ciMode, rerun: input.agentRerun });
+    const result = standingResult(input.proof, { ci: input.ci, noCiReason: input.noCiReason, ciMode: input.ciMode, rerun: input.agentRerun });
     return done(result.conclusion, result.title);
   }
   return running("Rovara is checking this change");

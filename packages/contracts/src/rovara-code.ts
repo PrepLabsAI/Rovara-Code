@@ -13,9 +13,10 @@ import { redactText } from "./redaction.js";
 import { MutationCheckSettingSchema } from "./mutation-auto.js";
 import { CI_EVIDENCE_BLOCK_PREFIXES, CI_EVIDENCE_LIMITS } from "./ci-evidence.js";
 import { SetupApplyBodySchema, SetupProposalSchema, SetupReviewEntrySchema } from "./setup-proposal.js";
-import { CI_STATE_WORDS, NO_CI_OWN_CHECKS_WORDS, MAY_DO_WHERE, MERGE_NOT_READY_MESSAGES, READY_HOLD_REASONS } from "./merge-messages.js";
+import { CI_STATE_WORDS, CI_NOTHING_RAN_WORDS, NO_CI_OWN_CHECKS_WORDS, NO_CI_REASONS, ciNoneWords, noCiOwnChecksWords, MAY_DO_WHERE, MERGE_NOT_READY_MESSAGES, READY_HOLD_REASONS } from "./merge-messages.js";
 // Moved to merge-messages.ts (no imports) so the browser graph does not reach this file; re-exported so every import of them from here keeps working.
-export { CI_STATE_WORDS, NO_CI_OWN_CHECKS_WORDS, MAY_DO_WHERE, MERGE_NOT_READY_MESSAGES };
+export { CI_STATE_WORDS, CI_NOTHING_RAN_WORDS, NO_CI_OWN_CHECKS_WORDS, NO_CI_REASONS, ciNoneWords, noCiOwnChecksWords, MAY_DO_WHERE, MERGE_NOT_READY_MESSAGES };
+export type { NoCiReason } from "./merge-messages.js";
 
 // ---- limits (placeholder values, exact names)
 
@@ -557,6 +558,8 @@ export const MergeTrackingItemSchema = z
     ci: z.enum(["none", "pending", "passing", "failing", "unreadable", "required_missing"]),
     ciBasis: z.enum(["required", "all_checks"]),
     checksEverSeen: z.boolean(),
+    /** Owner 2026-12-27: why `ci` is `none` when it is not "the repository has no workflow files": `nothing_ran` (the head has workflow files, or they could not be read, and nothing reported for a whole wait). Absent on every row written before and wherever `ci` is not `none`: it reads as "no CI on this repository". */
+    ciNoneReason: z.enum(NO_CI_REASONS).optional(),
     /** TE-B2: since when the head's checks could not be read (cleared when they read, or the head moves). Absent on every row written before: it reads as "not unreadable". */
     ciUnreadableSince: InstantSchema.optional(),
     /** TE-B5: the required checks no app has reported on this head (at most ten, plain, as the base branch's settings name them), while `ci` is `required_missing`. Absent on every row written before. */

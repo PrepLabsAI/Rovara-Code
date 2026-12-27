@@ -159,12 +159,13 @@ export async function mergeStandingOf(store: Pick<DocumentStore, "query">, orgId
   return { mergeStanding: { kind: view.kind, ask: view.ask.ask, headline: view.ask.headline } };
 }
 
-/** The `noCi` fact: the pull requests that wait sit in a repository with no CI at all (`noCiSettled`), so the view says so and never "Waiting on CI". Empty where nothing waits or no pull request is read. */
-export async function noCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<{ noCi?: true }> {
+/** The `noCi` fact: the pull requests that wait sit in a repository with no CI at all, or nothing ran on them (`noCiSettled`), so the view says so and never "Waiting on CI". Empty where nothing waits or no pull request is read. */
+export async function noCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<{ noCi?: true; noCiRan?: true }> {
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
   const items = await tracked();
-  return items.length > 0 && items.every(noCiSettled) ? { noCi: true } : {};
+  // `noCiRan`: a pull request among them has workflow files and nothing ran on it (`ciNoneReason`), so "no CI in this repo" would be untrue; "no CI ran" is true of all of them.
+  return items.length > 0 && items.every(noCiSettled) ? { noCi: true, ...(items.some((item) => item.ciNoneReason === "nothing_ran") ? { noCiRan: true as const } : {}) } : {};
 }
 
 /**
