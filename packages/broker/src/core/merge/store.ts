@@ -22,7 +22,7 @@ export const recoveryRowKey = (taskId: string): { pk: "WORKFLOW_MERGE_RECOVERY";
 // ---- the tracking items
 
 const TRACKING_FIELDS = [
-  "orgId", "taskId", "repositoryId", "number", "version", "headSha", "draft", "state", "baseBranch", "ci", "ciBasis", "ciUnreadableSince", "ciMissingChecks", "ciMissingSince", "checksEverSeen", "failingChecks", "review", "approval",
+  "orgId", "taskId", "repositoryId", "number", "version", "headSha", "draft", "state", "baseBranch", "ci", "ciBasis", "ciNoneReason", "ciUnreadableSince", "ciMissingChecks", "ciMissingSince", "checksEverSeen", "failingChecks", "review", "approval",
   "branch", "hostHold", "headByRovara", "lastRovaraPushAt", "readyAt", "readyHold", "reviewersRequestedAt", "nudges", "syncs", "mergeClaim", "decisionDigest", "observedAt", "ciMarked", "ciMarkedSince", "ciEval", "ciEvalSince",
 ] as const;
 
@@ -79,7 +79,7 @@ export function publicTrackingItem(item: MergeTrackingItem): Omit<MergeTrackingI
   return rest;
 }
 
-const OPTIONAL_FIELDS = ["hostHold", "approval", "lastRovaraPushAt", "readyAt", "readyHold", "reviewersRequestedAt", "ciUnreadableSince", "ciMissingChecks", "ciMissingSince", "ciMarked", "ciMarkedSince", "ciEval", "ciEvalSince"] as const;
+const OPTIONAL_FIELDS = ["hostHold", "ciNoneReason", "approval", "lastRovaraPushAt", "readyAt", "readyHold", "reviewersRequestedAt", "ciUnreadableSince", "ciMissingChecks", "ciMissingSince", "ciMarked", "ciMarkedSince", "ciEval", "ciEvalSince"] as const;
 
 /** The write of the next tracking item: a create when there is no readable prior one, else an update conditioned on the version read. It never removes `mergeClaim`. */
 export function trackingWriteItem(prior: MergeTrackingItem | undefined, written: MergeTrackingItem): TransactItem {

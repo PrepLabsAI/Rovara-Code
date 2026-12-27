@@ -36,6 +36,8 @@ export interface MergeStandingFacts {
   /** Rovara has judged this head (it marked the pull request ready for review and the task waits): a head Rovara is still working on is not judged (the Check says it is checking). */
   judged: boolean;
   ci: RovaraCheckInput["ci"];
+  /** Why `ci` is `none` when it is "nothing ran on this pull request" and not "no CI on this repository" (the tracking item's `ciNoneReason`). */
+  noCiReason?: RovaraCheckInput["noCiReason"];
   ciMode: RovaraCheckInput["ciMode"];
   problem?: RovaraCheckProblem | undefined;
   fullSuite: RovaraCheckFullSuite;
@@ -49,7 +51,7 @@ export interface MergeStanding {
   ready: boolean;
   hostHold?: MergeHostHold | undefined;
   /** What the Check says beyond the proof (the same facts, kept so the Check is a projection of the record alone). */
-  check: Pick<RovaraCheckInput, "ci" | "ciMode" | "fullSuite"> & { problem?: RovaraCheckProblem | undefined; agentRerun?: "failed" | "partly" | undefined };
+  check: Pick<RovaraCheckInput, "ci" | "noCiReason" | "ciMode" | "fullSuite"> & { problem?: RovaraCheckProblem | undefined; agentRerun?: "failed" | "partly" | undefined };
   digest: string;
 }
 
@@ -57,7 +59,7 @@ export interface MergeStanding {
 export function checkInputOf(standing: MergeStanding, clocks: { firstSeenAtMs: number; nowMs: number }): RovaraCheckInput {
   const { check } = standing;
   return {
-    proof: standing.judged ? standing.proof : { kind: "not_judged" }, ci: check.ci, ciMode: check.ciMode, fullSuite: check.fullSuite, firstSeenAtMs: clocks.firstSeenAtMs, nowMs: clocks.nowMs,
+    proof: standing.judged ? standing.proof : { kind: "not_judged" }, ci: check.ci, ...(check.noCiReason === undefined ? {} : { noCiReason: check.noCiReason }), ciMode: check.ciMode, fullSuite: check.fullSuite, firstSeenAtMs: clocks.firstSeenAtMs, nowMs: clocks.nowMs,
     ...(check.problem === undefined ? {} : { problem: check.problem }), ...(check.agentRerun === undefined ? {} : { agentRerun: check.agentRerun }),
   };
 }
@@ -77,8 +79,8 @@ export function computeMergeStanding(facts: MergeStandingFacts): MergeStanding |
 }
 
 /** The standing of a proof standing with the rest of the facts: `ready` read off the Check's own table. */
-function standingOf(proof: RovaraCheckProofStanding, hostHold: MergeHostHold | undefined, facts: Pick<MergeStandingFacts, "taskWaits" | "judged" | "ci" | "ciMode" | "fullSuite" | "problem" | "agentRerun">): MergeStanding {
-  const check = { ci: facts.ci, ciMode: facts.ciMode, fullSuite: facts.fullSuite, ...(facts.problem === undefined ? {} : { problem: facts.problem }), ...(facts.agentRerun === undefined ? {} : { agentRerun: facts.agentRerun }) };
+function standingOf(proof: RovaraCheckProofStanding, hostHold: MergeHostHold | undefined, facts: Pick<MergeStandingFacts, "taskWaits" | "judged" | "ci" | "noCiReason" | "ciMode" | "fullSuite" | "problem" | "agentRerun">): MergeStanding {
+  const check = { ci: facts.ci, ...(facts.noCiReason === undefined ? {} : { noCiReason: facts.noCiReason }), ciMode: facts.ciMode, fullSuite: facts.fullSuite, ...(facts.problem === undefined ? {} : { problem: facts.problem }), ...(facts.agentRerun === undefined ? {} : { agentRerun: facts.agentRerun }) };
   const judged = facts.judged && facts.taskWaits;
   const draft = { proof, judged, ready: false, ...(hostHold === undefined ? {} : { hostHold }), check };
   const ready = judged && rovaraCheckOf(checkInputOf({ ...draft, digest: "" }, { firstSeenAtMs: 0, nowMs: 0 })).conclusion === "success";

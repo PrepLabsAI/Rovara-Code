@@ -24,7 +24,7 @@ const OFFERED = { offered: true } as const;
 const NOT_WHILE_FAILING = "Rovara is working on the failing checks; once they pass it marks the pull request ready.";
 const GITHUB_REFUSED = "GitHub refused when Rovara tried; mark it ready on GitHub.";
 
-type DraftFacts = Pick<MergeTrackingItem, "state" | "draft" | "ci" | "checksEverSeen" | "readyHold">;
+type DraftFacts = Pick<MergeTrackingItem, "state" | "draft" | "ci" | "checksEverSeen" | "readyHold"> & { ciNoneReason?: MergeTrackingItem["ciNoneReason"] };
 
 /** Why this pull request is a draft, from what tracking stored. Undefined for a pull request that is not an open draft. */
 export function draftStateOf(item: DraftFacts): DraftState | undefined {
@@ -38,5 +38,5 @@ function reasonOf(item: DraftFacts): DraftState | undefined {
   if (item.ci === "unreadable") return { code: "checks_unreadable", words: M.ciNotReadable, markReady: OFFERED };
   if (item.ci === "required_missing") return { code: "required_missing", words: M.requiredMissing, markReady: OFFERED };
   if (item.ci === "pending") return item.checksEverSeen ? { code: "checks_running", words: M.draftChecksRunning, markReady: OFFERED } : { code: "settling", words: M.draftSettling, markReady: OFFERED };
-  return { code: "own_checks", words: item.ci === "none" ? M.draftNoCi : M.draftOwnChecks, markReady: OFFERED };
+  return { code: "own_checks", words: item.ci === "none" ? (item.ciNoneReason === "nothing_ran" ? M.draftNoCiRan : M.draftNoCi) : M.draftOwnChecks, markReady: OFFERED };
 }

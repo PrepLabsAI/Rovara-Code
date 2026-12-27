@@ -2,7 +2,7 @@
 // One reader for the task page and for the session views (the sessions' "step" and status), so they cannot say different things. A name from CI or a worker is redacted and flattened to one line; no sentence here is
 // a worker's or a person's.
 import {
-  CI_FIX_ROUNDS_MAX, CI_STATE_WORDS, blockReasonSentence, rovaraWords, WORKFLOW_BLOCK_REASONS, redactText, workflowFixRounds,
+  CI_FIX_ROUNDS_MAX, CI_STATE_WORDS, ciNoneWords, blockReasonSentence, rovaraWords, WORKFLOW_BLOCK_REASONS, redactText, workflowFixRounds,
   mergeBoxProofWords, proofChecksSentence, provedByWords, type MergeTrackingItem, type ProofSummary, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { AttentionView } from "../../core/page-views.js";
@@ -33,6 +33,10 @@ export const retryableBlock = (workflow: WorkflowSnapshot): boolean =>
 export { readyToMerge };
 
 const CI_WORDS: Record<MergeTrackingItem["ci"], string> = { none: `${CI_STATE_WORDS.none}: no checks run on it`, unreadable: CI_STATE_WORDS.unreadable, required_missing: CI_STATE_WORDS.required_missing, pending: "its checks are running", passing: "its checks pass", failing: "its checks are failing" };
+/** What the pull request's CI stands at, in words: a settled "none" says why (no CI on the repository, or nothing ran on this pull request where the repository has workflow files). */
+const ciWordsOf = (item: Pick<MergeTrackingItem, "ci" | "ciNoneReason">): string => (item.ci === "none" ? `${ciNoneWords(item.ciNoneReason)}: no checks run on it` : CI_WORDS[item.ci]);
+/** The pull request words for a settled "none" across the task's items: "nothing ran" is true of every one of them, so it is said as soon as one of them reads so. */
+const noCiWordsOfItems = (items: readonly MergeTrackingItem[]): string => ciNoneWords(items.some((entry) => entry.ci === "none" && entry.ciNoneReason === "nothing_ran") ? "nothing_ran" : undefined);
 const REVIEW_WORDS: Record<MergeTrackingItem["review"], string> = { not_requested: "no review asked for yet", requested: "waiting for a review", approved: "approved", changes_requested: "changes were requested" };
 
 export interface TaskAttention {
@@ -48,10 +52,10 @@ function waitingStepOf(items: readonly MergeTrackingItem[]): string {
   if (items.some((entry) => entry.ci === "failing")) return "Waiting to fix failing checks";
   if (items.some((entry) => entry.ci === "unreadable")) return "CI not readable";
   if (items.some((entry) => entry.ci === "required_missing")) return CI_STATE_WORDS.required_missing;
-  if (items.some((entry) => entry.ci === "none" && entry.draft)) return "No CI on this repository: left as a draft";
+  if (items.some((entry) => entry.ci === "none" && entry.draft)) return `${noCiWordsOfItems(items.filter((entry) => entry.ci === "none" && entry.draft))}: left as a draft`;
   if (items.some((entry) => entry.ci === "pending" || entry.draft)) return "Waiting for the pull request's checks";
   if (items.some((entry) => entry.review === "changes_requested")) return "Changes requested on the pull request";
-  if (items.some((entry) => entry.review === "requested")) return items.some((entry) => entry.ci === "none") ? "No CI on this repository; waiting for a review" : "Checks pass; waiting for a review";
+  if (items.some((entry) => entry.review === "requested")) return items.some((entry) => entry.ci === "none") ? `${noCiWordsOfItems(items.filter((entry) => entry.ci === "none"))}; waiting for a review` : "Checks pass; waiting for a review";
   return "Watching the pull request";
 }
 
@@ -158,7 +162,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
       if (pullRequest.state === "MERGED") { lines.push(`${name}: merged.`); continue; }
       if (item === undefined) { lines.push(`${name}: not read yet.`); continue; }
       const failing = item.ci === "failing" && item.failingChecks.length > 0 ? `: ${item.failingChecks.slice(0, 3).map((name_) => line(name_, 60)).join(", ")}` : "";
-      lines.push(`${name}: ${item.state === "open" ? (item.draft ? "a draft" : "ready for review") : item.state}; ${CI_WORDS[item.ci]}${failing}; ${REVIEW_WORDS[item.review]}; ${item.branch === "conflicted" ? "it conflicts with its base" : item.branch === "behind" ? "it is behind its base" : "it is up to date with its base"}.`);
+      lines.push(`${name}: ${item.state === "open" ? (item.draft ? "a draft" : "ready for review") : item.state}; ${ciWordsOf(item)}${failing}; ${REVIEW_WORDS[item.review]}; ${item.branch === "conflicted" ? "it conflicts with its base" : item.branch === "behind" ? "it is behind its base" : "it is up to date with its base"}.`);
       // MR4: a failing CI that tests this repository alone, while a repository it depends on waits.
       if (item.ci === "failing") lines.push(...await deps.ciWaitLines?.(task, pullRequest.repositoryId).catch(() => [] as string[]) ?? []);
       if (!item.headByRovara) lines.push("Someone else pushed to it, so Rovara has stopped changing it and only watches.");

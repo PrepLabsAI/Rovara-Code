@@ -30,9 +30,11 @@ describe("readCi: a head a person pushed, nothing reported", () => {
     expect(readCi(status(), { ...older, now: NOW }).ci).toBe("pending");
     expect(readCi(status(), { ...older, now: NOW + NO_CI_GRACE_MS, missingSince: NOW }).ci).toBe("none");
   });
-  it("keeps the wait for a head with workflow files, a marked check or a required check (never none there)", () => {
+  it("keeps the wait for a head with workflow files (to the required-check wait), and for a marked check or a required check (never none there)", () => {
     const late = { ...person, now: NOW + 10 * NO_CI_GRACE_MS, missingSince: NOW };
-    expect(readCi(status({ headDefinesChecks: true }), late).ci).toBe("pending");
+    // A head with workflow files waits the required-check wait (15 minutes), never less; owner 2026-12-27: past it, with nothing ever reported, the answer is `none` with its own reason (core-merge-no-ci-ran-1227).
+    expect(readCi(status({ headDefinesChecks: true }), { ...late, now: NOW + CI_REQUIRED_MISSING_AFTER_MS - 1 })).toMatchObject({ ci: "pending", recheckAt: NOW + CI_REQUIRED_MISSING_AFTER_MS });
+    expect(readCi(status({ headDefinesChecks: true }), late)).toMatchObject({ ci: "none", noCiReason: "nothing_ran" });
     expect(readCi(status(), { ...late, marked: [{ name: "unit" }] }).ci).toBe("pending");
     expect(readCi(status(required), { ...late, now: NOW + CI_REQUIRED_MISSING_AFTER_MS - 1 }).ci).toBe("pending");
   });

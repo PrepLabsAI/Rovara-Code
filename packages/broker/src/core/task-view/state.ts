@@ -46,6 +46,8 @@ export interface StandingFacts {
   mergeStanding?: MergeStandingWords | undefined;
   /** Every pull request that waits sits in a repository with no CI at all (`noCiSettled`). Absent otherwise. */
   noCi?: boolean | undefined;
+  /** With `noCi`: a pull request that waits has workflow files and nothing ran on it (`ciNoneReason`), so the words say "No CI ran on this pull request", never "No CI in this repo". Absent otherwise. */
+  noCiRan?: boolean | undefined;
   /** Every pull request that waits has had no check report on it yet, and the wait that settles "is there CI here" has not ended (`ciSettlingOf`). Absent otherwise. */
   ciSettling?: boolean | undefined;
   /** Why a blocked review needs a person: the reviewers found problems with the change, or the review could not finish (unreadable, timed out). Absent at any other step. */

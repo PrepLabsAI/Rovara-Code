@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanCheckPointSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, ciNoneWords, type NoCiReason, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, keepGoingQuestion, KEEP_GOING_NO_ROOM, KEEP_GOING_UNREADABLE, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanCheckPointSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanCheckPoint, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -104,7 +104,7 @@ export type DecisionItem =
     /** OWNER DECISION 7: a design WITHOUT design review (plan-cards.ts): its questions and open comments. A reviewed design never carries them. */
     choices?: DecisionPlanChoices | undefined;
   })
-  | (ItemBase & { kind: "merge"; sessionId?: string | undefined; /** The head of each pull request the person is shown; the press is refused if any moved. Required: a merge card without it is not pressed. */ heads?: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }> | undefined; /** The pull requests a press would merge and the branch each goes into, for the "Merge #N into <branch>?" question; read from tracking, never from model text. */ targets?: ReadonlyArray<{ repositoryId: string; number: number; baseBranch: string }> | undefined; prRisk: DecisionRisk; prReasons: readonly string[]; proof: ProofCounts; reviewVerdict: "approved" | "concerns" | "none"; ci: "passing" | "failing" | "pending" | "none" | "unreadable" | "required_missing"; securityFindingsHigh: number; fullSuitePending: boolean })
+  | (ItemBase & { kind: "merge"; sessionId?: string | undefined; /** The head of each pull request the person is shown; the press is refused if any moved. Required: a merge card without it is not pressed. */ heads?: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }> | undefined; /** The pull requests a press would merge and the branch each goes into, for the "Merge #N into <branch>?" question; read from tracking, never from model text. */ targets?: ReadonlyArray<{ repositoryId: string; number: number; baseBranch: string }> | undefined; prRisk: DecisionRisk; prReasons: readonly string[]; proof: ProofCounts; reviewVerdict: "approved" | "concerns" | "none"; ci: "passing" | "failing" | "pending" | "none" | "unreadable" | "required_missing"; /** Why `ci` is `none` when it is "nothing ran on this pull request" and not "no CI on this repository" (the tracking item's `ciNoneReason`). Absent: as before. */ noCiReason?: NoCiReason | undefined; securityFindingsHigh: number; fullSuitePending: boolean })
   | (ItemBase & {
     kind: "answer_question"; question: string; index: number; of: number;
     /** A batch of design questions in ONE card (DR9, 3.7): how many. The questions themselves are the item's `details`, one group each. */
@@ -317,6 +317,9 @@ function spendWords(item: Extract<DecisionItem, { kind: "approve_spend" }>): Ret
   return { question: plainLine(`Raise the limit for ${item.scopeLabel}?`, 160), next: `The limit goes up by ${usd(item.amountUsd)}.`, costUsd: item.amountUsd, evidence: [chip("cost", "Amount", usd(item.amountUsd), item.amountUsd > DECISION_SPEND_LOW_MAX_USD ? "warning" : "good")], why: "The task is paused until the limit is raised." };
 }
 
+/** The words for a CI state a person is told in words: a settled "none" says why (`noCiReason`), the other two are fixed. */
+const ciStateWords = (ci: keyof typeof CI_STATE_WORDS, reason: NoCiReason | undefined): string => (ci === "none" ? ciNoneWords(reason) : CI_STATE_WORDS[ci]);
+
 /** What each kind says in the card: the fixed question, what happens next, and the evidence chips. Only counts and fixed words, plus plain text of the item's own title or question. */
 function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?: number; minutes?: number; evidence: EvidenceChip[]; why: string } {
   switch (item.kind) {
@@ -370,12 +373,12 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
         evidence: [
           chip("test_proof", "Proof", `${String(proof.proven + proof.passed)} proven or passed, ${String(proof.failed)} failed, ${String(proof.notTested)} not tested`, proof.failed > 0 ? "bad" : proof.notTested > 0 ? "warning" : "good"),
           chip("review", "Review", item.reviewVerdict === "approved" ? "no concerns" : item.reviewVerdict === "concerns" ? "concerns raised" : "not reviewed", item.reviewVerdict === "approved" ? "good" : item.reviewVerdict === "concerns" ? "warning" : "unknown"),
-          chip("checks", "CI", item.ci === "none" || item.ci === "unreadable" || item.ci === "required_missing" ? CI_STATE_WORDS[item.ci] : item.ci, item.ci === "passing" ? "good" : item.ci === "failing" ? "bad" : item.ci === "none" || item.ci === "unreadable" || item.ci === "required_missing" ? "warning" : "unknown"),
+          chip("checks", "CI", item.ci === "none" || item.ci === "unreadable" || item.ci === "required_missing" ? ciStateWords(item.ci, item.noCiReason) : item.ci, item.ci === "passing" ? "good" : item.ci === "failing" ? "bad" : item.ci === "none" || item.ci === "unreadable" || item.ci === "required_missing" ? "warning" : "unknown"),
           chip("risk", "Risk", item.prRisk, item.prRisk === "low" ? "good" : item.prRisk === "medium" ? "warning" : "bad"),
           ...(item.fullSuitePending ? [chip("checks", "Full suite", "still running", "warning")] : []),
         ],
         why: failing ? "Something failed: open it and look first."
-          : item.ci === "none" || item.ci === "unreadable" ? `${CI_STATE_WORDS[item.ci]}, so no CI checked this code: look at the change yourself before you merge.`
+          : item.ci === "none" || item.ci === "unreadable" ? `${ciStateWords(item.ci, item.noCiReason)}, so no CI checked this code: look at the change yourself before you merge.`
           : "The checks passed and the review has no open concerns.",
       };
     }

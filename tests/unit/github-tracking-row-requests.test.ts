@@ -7,7 +7,7 @@ import { IMPLICIT_COMPANY_ID, ROVARA_CHECK_NAME, withoutOwnRovaraCheck } from "@
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
 import { statusOf } from "../../packages/broker/src/plugins/code-host/github/mapping.js";
-import { NO_CI_GRACE_MS, readCi } from "../../packages/broker/src/core/merge/merge-tracking.js";
+import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, readCi } from "../../packages/broker/src/core/merge/merge-tracking.js";
 import { failureClassOf } from "../../packages/broker/src/core/merge/failure-class.js";
 
 const REPO = "https://github.com/acme/svc";
@@ -302,5 +302,47 @@ describe("conditional requests", () => {
     expect(share.size).toBeGreaterThan(0);
     expect(share.get("2|https://api.github.com/repos/acme/svc/pulls/1")).toBeUndefined();
     expect(share.get("1|https://api.github.com/repos/acme/svc/pulls/1")).toBeDefined();
+  });
+});
+
+describe("a repository whose only workflow runs on push to main or on dispatch (owner 2026-12-27: prod, a pull request that never gets a check)", () => {
+  const OWN_APP = 5002502;
+  const statusRead = (g: ReturnType<typeof github>) => withGithubRequestContext({ signal: new AbortController().signal, rowReads: new Map() }, () => g.provider.getPullRequestStatus(REPO, 1, SCOPE, phaseBudget()));
+  it("the workflow files are found, nothing reports, and the answer is pending for fifteen minutes and then `none` with the reason 'nothing ran' (never a pass)", async () => {
+    const g = github({ checks: null, workflows: true, draft: true });
+    const pushedAt = g.clock.ms;
+    const first = await statusRead(g);
+    expect(first.headHasWorkflowFiles).toBe(true);
+    // Rovara's own Check lands on the head, as it does on every pull request; it is not the customer's CI.
+    g.state.checks = [{ name: ROVARA_CHECK_NAME, status: "in_progress", conclusion: null, app: OWN_APP }];
+    for (const [later, expected] of [[NO_CI_GRACE_MS + 1_000, "pending"], [CI_REQUIRED_MISSING_AFTER_MS - 1, "pending"], [CI_REQUIRED_MISSING_AFTER_MS, "none"]] as const) {
+      g.clock.ms = pushedAt + later;
+      const read = withoutOwnRovaraCheck(statusOf(await statusRead(g)), String(OWN_APP));
+      expect(read.checks).toHaveLength(0);
+      const ci = readCi(read, { checksEverSeen: false, lastRovaraPushAt: pushedAt, now: g.clock.ms, headByRovara: true });
+      expect(ci.ci, `${String(later)} ms after the push`).toBe(expected);
+      expect(ci.noCiReason).toBe(expected === "none" ? "nothing_ran" : undefined);
+    }
+  });
+  it("GitHub refusing the workflow-file read says 'there may be some' and is not kept: the answer is 'nothing ran' at fifteen minutes (it claims no workflow files), and a later answer is read fresh", async () => {
+    const g = github({ checks: null, workflows: false, draft: true });
+    const inner = (g.provider as unknown as { fetchImplementation: typeof fetch }).fetchImplementation;
+    const refuse = { on: true };
+    (g.provider as unknown as { fetchImplementation: typeof fetch }).fetchImplementation = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (refuse.on && url.pathname === "/repos/acme/svc/contents/.github/workflows") return new Response(JSON.stringify({ message: "Resource not accessible by integration" }), { status: 403 });
+      return inner(input, init);
+    });
+    const pushedAt = g.clock.ms;
+    const refused = await statusRead(g);
+    expect(refused.headHasWorkflowFiles).toBe(true);
+    expect(readCi(statusOf(refused), { checksEverSeen: false, lastRovaraPushAt: pushedAt, now: pushedAt + NO_CI_GRACE_MS, headByRovara: true }).ci).toBe("pending");
+    expect(readCi(statusOf(refused), { checksEverSeen: false, lastRovaraPushAt: pushedAt, now: pushedAt + CI_REQUIRED_MISSING_AFTER_MS, headByRovara: true })).toMatchObject({ ci: "none", noCiReason: "nothing_ran" });
+    // Not kept for the commit: the next read asks again, and a 404 then is "no workflow files" (today's shorter wait and words).
+    refuse.on = false;
+    const answered = await statusRead(g);
+    expect(answered.headHasWorkflowFiles).toBe(false);
+    expect(readCi(statusOf(answered), { checksEverSeen: false, lastRovaraPushAt: pushedAt, now: pushedAt + NO_CI_GRACE_MS, headByRovara: true })).toMatchObject({ ci: "none" });
+    expect(readCi(statusOf(answered), { checksEverSeen: false, lastRovaraPushAt: pushedAt, now: pushedAt + NO_CI_GRACE_MS, headByRovara: true }).noCiReason).toBeUndefined();
   });
 });

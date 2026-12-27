@@ -4,7 +4,7 @@
 //  2. a pending read names a time to look again (a no-CI wait that is not running gives one wait from now), so a row is never left with no time set.
 import { describe, expect, it } from "vitest";
 import { ROVARA_CHECK_NAME, type ChangeRequestStatus, type CodeHost } from "../../packages/contracts/src/index.js";
-import { NO_CI_GRACE_MS, readCi, settledNoCiOf, statusKeepingSettledNoCi, trackPullRequest, type MergeTrackingDependencies, type SummaryCheckSource } from "../../packages/broker/src/core/merge/index.js";
+import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, readCi, settledNoCiOf, statusKeepingSettledNoCi, trackPullRequest, type MergeTrackingDependencies, type SummaryCheckSource } from "../../packages/broker/src/core/merge/index.js";
 import type { FakeHostModel } from "@agentx/broker/fakes";
 import { TASK_ID, githubShapedHost, mergeWorld } from "../support/merge-world.js";
 
@@ -16,6 +16,8 @@ const status = (overrides: Partial<ChangeRequestStatus> = {}): ChangeRequestStat
   requiredChecks: [], targetHasRequiredChecks: false, headDefinesChecks: false, requestedReviewers: 0, reviews: [], ...overrides,
 });
 const own = { checksEverSeen: false, lastRovaraPushAt: NOW - 10 * NO_CI_GRACE_MS, now: NOW };
+/** The same head 10 minutes after Rovara's push: past the sweep wait, inside the 15 minutes a head with workflow files waits. */
+const young15 = { checksEverSeen: false, lastRovaraPushAt: NOW - 2 * NO_CI_GRACE_MS, now: NOW };
 
 /** What the tracking pass reads: the status, with the settled answer applied when the row already said none for this head. */
 const read = (given: ChangeRequestStatus, input: Parameters<typeof readCi>[1], settled: boolean) => readCi(statusKeepingSettledNoCi(given, settled), input);
@@ -23,8 +25,8 @@ const read = (given: ChangeRequestStatus, input: Parameters<typeof readCi>[1], s
 describe("readCi: a settled no-CI answer for this head is kept", () => {
   it("a read with no check of the customer's and a head that may define checks stays none when this head was already settled none", () => {
     expect(read(status({ headDefinesChecks: true }), own, true)).toEqual({ ci: "none", ciBasis: "all_checks", failingChecks: [], failingDetails: [] });
-    // Without the settled answer the same read is pending, as before.
-    expect(read(status({ headDefinesChecks: true }), own, false).ci).toBe("pending");
+    // Without the settled answer the same read is pending, as before, for the first 15 minutes (owner 2026-12-27: past them it is `none` with the reason "nothing ran": core-merge-no-ci-ran-1227).
+    expect(read(status({ headDefinesChecks: true }), young15, false).ci).toBe("pending");
   });
   it("only a check of the customer's, a required check, a marked check, or a pull request that had checks reopens it", () => {
     expect(read(status({ headDefinesChecks: true, checks: [check("unit", "success")] }), own, true).ci).toBe("passing");
@@ -55,8 +57,8 @@ describe("readCi: a settled no-CI answer for this head is kept", () => {
 });
 
 describe("readCi: every pending read names a time to look again", () => {
-  it("a head that may define checks, with none reporting, is looked at again one wait from now", () => {
-    expect(readCi(status({ headDefinesChecks: true }), own)).toMatchObject({ ci: "pending", recheckAt: NOW + NO_CI_GRACE_MS });
+  it("a head that may define checks, with none reporting, is looked at again when its wait ends", () => {
+    expect(readCi(status({ headDefinesChecks: true }), young15)).toMatchObject({ ci: "pending", recheckAt: young15.lastRovaraPushAt + CI_REQUIRED_MISSING_AFTER_MS });
   });
   it("a pull request that had checks before, none reporting now, is looked at again one wait from now", () => {
     expect(readCi(status(), { ...own, checksEverSeen: true })).toMatchObject({ ci: "pending", recheckAt: NOW + NO_CI_GRACE_MS });
