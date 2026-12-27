@@ -392,7 +392,7 @@ describe("the fields the approve door will require, listed on the card", () => {
   it("lists a reason for a high risk plan, a tick for what it leaves out and a tick for the raised limit, with their words", () => {
     const inputs = approvalInputsOf({ decidesHighRisk: true }, facts);
     expect(inputs).toEqual([
-      { id: "reason", kind: "text", label: "A line on why you approve this high risk plan", required: true },
+      { id: "reason", kind: "text", label: "A line on why you approve this high risk plan", required: true, maxChars: 500 },
       { id: "left_out_ack", kind: "tick", label: "I accept that these parts are left out", required: true, value: "yes" },
       { id: "limit_ack", kind: "tick", label: "Accept a run limit of $20.00", required: true, value: "20" },
     ]);
