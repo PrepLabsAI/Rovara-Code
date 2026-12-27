@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { SessionIdSchema, mergeTrackingDecisionDigest, sessionEventId, type AuditSink, type CodeMilestone, type DocumentStore, type MergeTrackingItem, type OrgId, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { change } from "@agentx/contracts";
 import { mergedLines } from "./merged-lines.js";
+import { pullRequestRecordKey } from "../build-step/records.js";
 import { githubPullRequestAddress, mergeCommitIndexStep } from "../proof/revert/merge-commit-index.js";
 import type { CodeMilestones, SessionBindingsReader, SessionTimeline } from "./seams.js";
 import { readMergeTracking, trackingWriteItem } from "./store.js";
@@ -63,9 +64,6 @@ export interface MergedRecordWrittenByCaller { repositoryId: string; number: num
 
 /** A login a code host could have issued; anything else is left out of the timeline. */
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?$/u;
-
-/** The key of a pull request's record in its workspace (the same key the task flow keeps it under). */
-const pullRequestRecordKey = (workspace: { pk: string }, repository: string, number: number) => ({ pk: workspace.pk, sk: `PULL_REQUEST#${repository}#${String(number).padStart(12, "0")}` });
 
 const isMerged = (workflow: WorkflowSnapshot, repositoryId: string, number: number): boolean =>
   workflow.pullRequests?.some((pullRequest) => pullRequest.repositoryId === repositoryId && pullRequest.number === number && pullRequest.state === "MERGED") === true;
