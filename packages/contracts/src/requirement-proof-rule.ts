@@ -9,7 +9,7 @@ import { signedInProofWords, type SignedInProofReason } from "./signed-in-plan.j
 import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofReason, type PageCheckProofResult } from "./page-checks.js";
 import { PROMPT_PROOF_WORDS, type PromptProofReason, type PromptProofResult } from "./prompt-checks.js";
 import { PAGE_MEASURE_PROOF_WORDS, type PageMeasureProofReason } from "./page-measure-proof.js";
-import { VISION_HELD_REASON, VISION_HELD_WORDS, type VisionHeldReason } from "./vision-review.js";
+import { VISION_HELD_REASON, VISION_HELD_WORDS, VISION_NOT_RUN_REASON, VISION_NOT_RUN_WORDS, type VisionHeldReason, type VisionNotRunReason } from "./vision-review.js";
 import { isSignedInMeasureRequirementReason, signedInMeasureProofWords, type SignedInMeasureRequirementReason, type SignedInMeasureRequirementVerdict } from "./signed-in-measure.js";
 
 /**
@@ -30,7 +30,7 @@ import { isSignedInMeasureRequirementReason, signedInMeasureProofWords, type Sig
 /** `change`: the change's own file list, for a placement requirement (`placement-proof.ts`). */
 export type RequirementEvidenceKind = "test" | "scenario" | "page" | "signed_in" | "prompt" | "run" | "change";
 /** BV9P: `VisionHeldReason` is never a verdict of a kind; only the picture check's hold (`vision-lower.ts`) sets it on a proven row while its read is owed. */
-export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | PageMeasureProofReason | SignedInProofReason | SignedInMeasureRequirementReason | PromptProofReason | RunRecordReason | PlacementReason | VisionHeldReason;
+export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | PageMeasureProofReason | SignedInProofReason | SignedInMeasureRequirementReason | PromptProofReason | RunRecordReason | PlacementReason | VisionHeldReason | VisionNotRunReason;
 
 export interface RequirementProofVerdict {
   claimId: string;
@@ -84,6 +84,7 @@ const WEAKNESS: Readonly<Record<ScenarioProofResult, number>> = { failed: 3, che
 /** The fixed sentence of a verdict. */
 export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "kind" | "reason" | "review"> & { paths?: readonly string[] | undefined }): string {
   if (verdict.reason === VISION_HELD_REASON) return VISION_HELD_WORDS;
+  if (verdict.reason === VISION_NOT_RUN_REASON) return VISION_NOT_RUN_WORDS;
   if (verdict.kind === "change") return placementProofWords(verdict.reason as PlacementReason, verdict.paths ?? []);
   // BVW2: a signed-in MEASURE verdict comes as the same kind; a reason only it has (the canary, the review, its own couldn't-checks) has only its words, and one it shares with rung 3 has rung 3's.
   if (verdict.kind === "signed_in") return isSignedInMeasureRequirementReason(verdict.reason) ? signedInMeasureProofWords(verdict.reason) : signedInProofWords(verdict.reason as SignedInProofReason);

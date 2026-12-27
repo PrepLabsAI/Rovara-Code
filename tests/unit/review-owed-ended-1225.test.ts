@@ -142,11 +142,13 @@ describe("a finished task causes nothing", () => {
 });
 
 describe("the one place the words come from", () => {
-  it("taskHasEnded: stage, record, released, or any pull request merged or closed (OP-REPOS 1225); an open task and a task with no pull request yet are not", () => {
+  it("taskHasEnded: stage, record, or any pull request merged or closed (OP-REPOS 1225); an open task, a task with no pull request yet and one that only gave its place back (`releasedAt`: a failed preparation) are not", () => {
     expect(taskHasEnded({}, { stage: "MERGED" })).toBe(true);
     expect(taskHasEnded({}, { stage: "CLOSED" })).toBe(true);
     expect(taskHasEnded({ closedAt: "2026-12-20T00:00:00.000Z" }, {})).toBe(true);
-    expect(taskHasEnded({ releasedAt: "2026-12-20T00:00:00.000Z" }, {})).toBe(true);
+    const placeGivenBack = { closedAt: undefined, releasedAt: "2026-12-20T00:00:00.000Z" };
+    expect(taskHasEnded(placeGivenBack, { stage: "WAIT_FOR_MERGE", pullRequests: [{ state: "OPEN" }] as never })).toBe(false);
+    expect(taskHasEnded(placeGivenBack, { stage: "MERGED" })).toBe(true);
     expect(taskHasEnded({}, { pullRequests: [{ state: "MERGED" }, { state: "CLOSED" }] as never })).toBe(true);
     expect(taskHasEnded({}, { pullRequests: [{ state: "MERGED" }, { state: "OPEN" }] as never })).toBe(true);
     expect(taskHasEnded({}, { pullRequests: [] })).toBe(false);

@@ -28,6 +28,8 @@ export interface PlanFacts {
   notInPlan?: readonly string[] | undefined;
   /** The one line a design with an open blocker needs before it is approved (the document's own rule). */
   reasonRequired: boolean;
+  /** The waiting document is a design (its words say "design", not "plan"). Absent: a plan. */
+  design?: true | undefined;
   /** What approving starts, in the card's own fixed words. */
   next?: string | undefined;
   filesTouched?: number | undefined;
