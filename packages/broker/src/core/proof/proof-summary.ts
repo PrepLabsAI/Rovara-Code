@@ -98,7 +98,7 @@ function detailFieldOf(row: ProofRow, shown: ProofShownState | undefined): { imp
  */
 export function rowCountsAsProven(row: ProofRow): boolean {
   // The strict rule of the test proof stays (G1206): the table marks a row "proven" only when the check that covers it passed AND shows it would fail without the change (or reads the file a text change is about). A plain
-  // pass (`no_failing_run`, stored as no reason), a mock, a doubt or an always-passing check is "checked, not proven": the record never promotes it.
+  // pass (`no_failing_run`, stored as no reason), a mock, a doubt or an always-passing check is "checked, not proven": the record never promotes it. A doubt the table set aside for a separate, reviewed proof carries no reason (`settleDoubts`).
   return row.result === "proven" && !row.evidence.some((item) => item.notProvenReason !== undefined);
 }
 
@@ -200,7 +200,8 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 }
 
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
-  return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
+  // A doubted check set aside for a separate proof (`doubtSetAside`) is not credited with it: the row's note says it passed and does not count, and the checks list still shows it.
+  return row.evidence.filter((item: ProofEvidence) => (item.state === "proven" || item.state === "passed") && item.doubtSetAside !== true).map((item) => ({
     kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" || (row.ruleVerdict?.kind === "change" && item.label === PLACEMENT_EVIDENCE_LABEL) ? ("file" as const) : ("check" as const),
     // The evidence label is the check's own; its proof note (CLEAN-PROOF-2) rides on the check (`reason` in the checks list) until the one notes[] model (PROOF-NOTES-CONTRACT-1213) carries it on the requirement too.
     label: clean(item.label, NAME_MAX), link,

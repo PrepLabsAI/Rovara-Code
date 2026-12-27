@@ -69,6 +69,7 @@ import { requireRepositoryKey } from "./repository-key.js";
 import { SETTINGS_UNKNOWN, ciEvidencePass, readEvidenceSettings } from "../ci-evidence/tracking.js";
 import { settingsWithRequiredMarked } from "../ci-evidence/required-checks.js";
 import { evalCiPass, writeEvalDescription } from "../ci-evidence/eval-ci.js";
+import { syncNoCiLine } from "./no-ci-line.js";
 import type { CodeMilestones, CodeSettingsReader, HumanEditSink, LinkedChangeRequestFinder, MergePassHooks, MergeTask, SessionTimeline } from "./seams.js";
 import type { MergePeople } from "./people.js";
 import { prHeadItems, publicTrackingItem, readMergeTracking, readTrackingItem, recoveryRowKey, trackingItemOf, trackingWriteItem, workflowUpdateItem } from "./store.js";
@@ -1216,6 +1217,11 @@ async function trackOne(
     }, {
       task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state }, standing, ...(demote === undefined ? {} : { demote }), observed: observedCheck,
     });
+    // Owner 2026-12-27 (rule A): the description says once that nothing ran on this pull request, and stops saying it when that is no longer so. After the item is written and the Check is told: a pass with no request left for it leaves it to the next.
+    if (status.state === "open") {
+      await syncNoCiLine({ host: codeHost, store: deps.store, companyId: task.orgId, workspaceId: task.workspaceId, repositoryId: pullRequest.repositoryId, number: pullRequest.number, ref, scope, budget, now: () => now, ...(deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) }) }, ci.ci === "none" && ci.noCiReason === "nothing_ran")
+        .catch((error: unknown) => { deps.log?.("merge_tracking.no_ci_line_later", { taskId: task.taskId, number: pullRequest.number, error: error instanceof Error ? error.name : "unknown" }); });
+    }
   };
 
   // Plan 6 Task 19: an approval that counts (a person with write access who is a member and not a requester, unless the org allows self-approval, on the head) is announced once,

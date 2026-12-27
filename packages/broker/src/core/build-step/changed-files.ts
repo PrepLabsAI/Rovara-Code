@@ -17,7 +17,7 @@ import { boundCommits, readHeadFacts, tierFilesOfRead } from "../merge/change-ti
 import { changeRequestRef, readChangeRequestFiles } from "../merge/host-port.js";
 import { recordGrowth, recordTier, tierFromDiff, type DocumentFacts, type HeadFacts, type TierFile } from "../decisions/change-tier.js";
 import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-files.js";
-import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
+import { recomputeRisk, withNoCiRanLine, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
 import type { ProofRow } from "../proof/proof-table.js";
 import { pullRequestEnded, taskHasEnded } from "../proof/review-owed.js";
@@ -530,8 +530,11 @@ async function writeDescription(deps: TaskFlowDeps, task: TaskRecord, entry: Des
   const lessonsUsed = await lessonsUsedOf(deps, task, entry.repositoryId);
   // MR3b and MR4: the order lines are about the whole task; each description adds the words about its own repository's CI.
   const mergeOrderLines = await deps.mergeOrderLines?.(task, entry.repositoryId).catch(() => []) ?? [];
-  const body = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
+  const written = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
   const record = await pullRequestRecordOf(deps, task.workspaceId, entry.repositoryId, entry.number);
+  // The line merge tracking wrote ("No CI ran on this pull request", `no-ci-line.ts`) is kept: only tracking, which reads the CI, takes it out.
+  const kept = record?.noCiLine === true ? withNoCiRanLine(written, true) : undefined;
+  const body = kept?.kind === "changed" ? kept.body : written;
   const ref = changeRequestRef(entry.url, entry.number);
   beforeRequest?.();
   // The text Rovara last wrote is this text: nothing to write, nothing to ask the host (a text that stays owed while a review is, is asked again each pass).

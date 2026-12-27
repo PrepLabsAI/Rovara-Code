@@ -18,6 +18,10 @@ export interface PullRequestRecord {
   leftOpen?: string;
   /** Set when the host's head was seen to differ from `expectedHeadCommit` (a push outside Rovara); cleared when it is back. Merge tracking then reads the head as someone else's. */
   changedOutside?: string;
+  /** Whether the description says nothing ran on this pull request (`no-ci-line.ts`): a rewrite of the description keeps the line while it is set. */
+  noCiLine?: boolean;
+  /** Failed tries to write or take out that line (`NO_CI_LINE_TRIES_MAX`). */
+  noCiLineTries?: number;
   /** When the host's head was last read for this record. */
   headCheckedAt?: string;
 }

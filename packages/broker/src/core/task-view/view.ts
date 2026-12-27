@@ -7,7 +7,7 @@
 // a block the engine has not typed yet is `PLATFORM_ERROR`, its cause the block's own sentence, until the typed-stop lane raises it at the source. The old pill (`standing.pill`) stays for older readers and is NOT derived from the status: a
 // blocked step the owner may retry is a "Needs you" pill there and Stopped here (an intended difference, see the tests).
 import {
-  CI_SETTLING_WORDS, PLAN_CARD_WORDS, PULL_REQUEST_CHECKING_WORDS, PULL_REQUEST_OPEN_LABEL, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
+  CI_SETTLING_WORDS, PLAN_CARD_WORDS, PULL_REQUEST_CHECKING_WORDS, PULL_REQUEST_OPEN_LABEL, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, withNoCiAside, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
   CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, MERGE_NOT_READY_MESSAGES, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_STATES, limitStopOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, SOURCE_STOP_ASK_ADMIN, isProjectSourceStop, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
@@ -152,13 +152,6 @@ const decisionGate = (input: ViewInput): Gate => {
 const PLAN_UNREADABLE_WORDS = "Approve is off because Rovara could not read this plan's details just now. You can still ask for changes, reject it or close the task.";
 /** What the headline adds for a reader who may decide a plan that waits on someone else. */
 const ALSO_DECIDES_WORDS = "You can also decide.";
-/** What the headline says of a pull request in a repository with no CI at all: Rovara's own checks and reviews are what there is, and nothing runs for anyone to wait on. */
-const NO_CI_WORDS = "No CI in this repo · Rovara's checks only";
-/** The same aside when the full one does not fit the headline beside the reason and next step (BETA 12-14, C-3: the headline of the grown-change stop was cut mid-sentence at "Rovara's..."). */
-const NO_CI_SHORT_WORDS = "No CI in this repo";
-/** The same two asides where the repository has workflow files and nothing ran on the pull request (`noCiRan`): "No CI in this repo" would be untrue there. */
-const NO_CI_RAN_WORDS = "No CI ran on this pull request · Rovara's checks only";
-const NO_CI_RAN_SHORT_WORDS = "No CI ran on this pull request";
 
 /**
  * A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. A check that FAILED is not CI running, a repository with no CI has none to run, and while Rovara is still
@@ -381,8 +374,7 @@ function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | u
 function headlineOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
   const words = headlineWordsOf(status, stage, input, stop, gate);
   if (input.facts.noCi !== true || !(status === "needs_you" || status === "waiting" || status === "working")) return words;
-  // The no-CI aside is only added whole: the headline holds `TASK_VIEW_HEADLINE_MAX` characters and a cut one reads "Rovara's..." with the rest gone. The short aside when the full one does not fit; none when neither does.
-  return (input.facts.noCiRan === true ? [NO_CI_RAN_WORDS, NO_CI_RAN_SHORT_WORDS] : [NO_CI_WORDS, NO_CI_SHORT_WORDS]).map((aside) => join(words, `${aside}.`)).find((whole) => chars(whole).length <= TASK_VIEW_HEADLINE_MAX) ?? words;
+  return withNoCiAside(words, input.facts.noCiRan === true ? "nothing_ran" : "no_ci", TASK_VIEW_HEADLINE_MAX);
 }
 
 function headlineWordsOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {

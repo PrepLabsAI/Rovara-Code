@@ -31,6 +31,21 @@ export const ciNoneWords = (reason?: NoCiReason): string => (reason === "nothing
 /** MARK-READY (owner 2026-11-30): what is said wherever a pull request has no CI at all and Rovara took it (or keeps it) on its own checks: the task page, the timeline, the "Rovara" Check, the merge card. Starts with `CI_STATE_WORDS.none` (or, for `nothing_ran`, `CI_NOTHING_RAN_WORDS`: see `noCiOwnChecksWords`). */
 export const NO_CI_OWN_CHECKS_WORDS = `${CI_STATE_WORDS.none}: only Rovara's own checks ran.`;
 export const noCiOwnChecksWords = (reason?: NoCiReason): string => `${ciNoneWords(reason)}: only Rovara's own checks ran.`;
+/**
+ * What a task's headline adds where a pull request has no CI (the whole aside, then shorter ones for a headline with no room for it): the repository has none, or nothing ran on this pull request (`nothing_ran`). Every builder of the
+ * headline adds one of these with `withNoCiAside`, and the merge ask, which writes the headline anew, carries over the one it finds (`noCiAsideKindOf`).
+ */
+const NO_CI_ASIDES: Readonly<Record<"no_ci" | NoCiReason, readonly string[]>> = {
+  no_ci: ["No CI in this repo · Rovara's checks only", "No CI in this repo"],
+  nothing_ran: [`${CI_NOTHING_RAN_WORDS} · Rovara's checks only`, CI_NOTHING_RAN_WORDS, "No CI ran"],
+};
+export type NoCiAsideKind = keyof typeof NO_CI_ASIDES;
+/** The headline with the aside, added whole or not at all: a cut one reads "Rovara's..." with the rest gone. The longest aside that fits `max` characters; the words alone where none does. */
+export const withNoCiAside = (words: string, kind: NoCiAsideKind, max: number): string => NO_CI_ASIDES[kind].map((aside) => `${words}${words === "" ? "" : " "}${aside}.`).find((whole) => [...whole].length <= max) ?? words;
+/** Which aside a headline ends with; undefined for one with none. */
+export const noCiAsideKindOf = (headline: string): NoCiAsideKind | undefined => (["no_ci", "nothing_ran"] as const).find((kind) => NO_CI_ASIDES[kind].some((aside) => headline.endsWith(`${aside}.`)));
+/** The one line an open pull request's description carries once a whole wait passed and nothing ran on it (owner 2026-12-27). */
+export const PULL_REQUEST_NO_CI_RAN_LINE = noCiOwnChecksWords("nothing_ran");
 /** Where an admin sees and changes the company's maximum autonomy (the agent guardrails' `maxAutonomy`): the card on the company Settings page. */
 export const MAY_DO_WHERE = "Admin, then Settings, What Rovara may do";
 

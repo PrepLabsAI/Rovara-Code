@@ -4,10 +4,10 @@
 //
 // Pure, browser-safe, fixed words and numbers (never model text). The proof record's own counts are read (`proofShownCounts`, `mergeProofStandingOf`); this file only chooses the words and the button.
 import { z } from "zod";
-import { STATUS_LINES } from "./task-words.js";
+import { STATUS_LINES, TASK_VIEW_HEADLINE_MAX } from "./task-words.js";
 import { behavioursProvenWords, checkCounts, mergeDecidingCounts, mergeProofStandingOf, proofMergeCounts } from "./proof-words.js";
 import { mergePendingAskOf, mergePendingWordsOf, type MergePendingKindName } from "./merge-proof-rules.js";
-import { MERGE_NOT_READY_MESSAGES } from "./merge-messages.js";
+import { MERGE_NOT_READY_MESSAGES, noCiAsideKindOf, withNoCiAside } from "./merge-messages.js";
 import type { ProofShownCounts, ProofSummary } from "./proof-record.js";
 import type { MergeProofStanding } from "./merge-proof-rules.js";
 import type { TaskViewAction } from "./task-view-action.js";
@@ -232,18 +232,21 @@ type MergeAskCore = { status: string; headline: string; action?: TaskViewAction 
 export function withMergeAsk<T extends MergeAskCore>(core: T, ask: ReturnType<typeof mergeAskOf> & { keepMerge?: true | undefined }): T & { mergeAsk?: MergeAsk } {
   if (core.wait?.code !== "READY_TO_MERGE" || core.action?.id !== "task.merge") return core;
   const { headline, primary, mergeLabel, whyNot, keepMerge, ...sent } = ask;
+  // The table's headline replaces the core's, so what the core said of a pull request with no CI is said again beside it (owner 2026-12-27: "No CI ran on this pull request" is never lost at the merge).
+  const aside = noCiAsideKindOf(core.headline);
+  const shown = aside === undefined ? headline : withNoCiAside(headline, aside, TASK_VIEW_HEADLINE_MAX);
   // A "checking" ask without `keepMerge` draws no Merge: the card carries the headline and the other moves; the merge core refuses a press that comes by any other route while a test review is pending.
   // `keepMerge` (owner, Batch C): the card that says Rovara is still checking the pull request keeps its Merge as a quiet button, never the one-press Ready merge: a person who merges on purpose, knowing Rovara is still
   // checking, may. While a test review is pending (W9) the core refuses that press, so the ask carries `whyNot` and the button is drawn but says why (below), never a silent refusal.
   if (ask.state === "checking" && keepMerge !== true) {
     const checking: Partial<T> = { ...core };
     delete checking.action;
-    return { ...checking, ...(core.status === "needs_you" ? { headline } : {}), mergeAsk: sent } as T & { mergeAsk?: MergeAsk };
+    return { ...checking, ...(core.status === "needs_you" ? { headline: shown } : {}), mergeAsk: sent } as T & { mergeAsk?: MergeAsk };
   }
   const base: TaskViewAction = { ...core.action, label: mergeLabel === "Merge" ? core.action.label : mergeLabel, kind: primary ? "primary" : "secondary" };
   // The host's rule holds the pull request, or (W9) a test review is still pending: Merge is drawn but cannot be pressed, and says why (a reader who could not press it anyway keeps their own reason).
   const action: TaskViewAction = whyNot !== undefined && core.action.allowed ? { ...base, allowed: false, whyNot } : base;
-  return { ...core, ...(core.status === "needs_you" ? { headline } : {}), action, mergeAsk: sent };
+  return { ...core, ...(core.status === "needs_you" ? { headline: shown } : {}), action, mergeAsk: sent };
 }
 
 export const MergeAskSchema: z.ZodType<MergeAsk, unknown> = z.looseObject({

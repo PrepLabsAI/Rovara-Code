@@ -2,8 +2,8 @@
 // or "No CI in this repo". A row without the reason (a repository with no workflow files, and every row written before) keeps today's words. The task page's headline, the attention reader's lines and step, the merge card's CI chip and the
 // MCP's approved line are read here from stored rows; the draft reason, the merge refusals, the Check and the ready line are in core-merge-no-ci-ran-1227.
 import { describe, expect, it } from "vitest";
-import { WorkflowSnapshotSchema, mergeTrackingDecisionDigest, mergeTrackingKey, type ActionOffer } from "@agentx/contracts";
-import { projectTaskViewCore, standingFactsOf, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
+import { TASK_VIEW_HEADLINE_MAX, WorkflowSnapshotSchema, mergeAskOf, mergeTrackingDecisionDigest, mergeTrackingKey, withMergeAsk, type ActionOffer, type ProofSummary } from "@agentx/contracts";
+import { assembleTaskView, projectTaskViewCore, standingFactsOf, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
 import { attentionOf } from "../../packages/broker/src/core-host/app/attention.js";
 import { cardOfItem, type DecisionItem } from "../../packages/broker/src/core/decisions/project.js";
 import { nextFor } from "../../packages/mcp/src/tools.js";
@@ -99,5 +99,36 @@ describe("the merge card and the MCP's line", () => {
     expect(ran).not.toContain(REPO);
     expect(nextFor(task([{ ci: "none" }]))).toContain(`${REPO}, so no CI checked this code.`);
     expect(nextFor(task([{ ci: "passing" }]))).toContain("its checks passed");
+  });
+});
+
+// Seen on beta 12-27: the headline was right in the core and lost one step later, where the merge ask writes the card's headline anew. These read the FINAL view.
+describe("the final task page and list row keep the words beside the merge ask", () => {
+  const ENTRY = { status: "proven" as const, state: "proven" as const, evidence: [], text: "It adds up." };
+  const proven = { schemaVersion: 1, requirements: [{ id: "1", ...ENTRY }], checks: [], pictures: [] } as unknown as ProofSummary;
+  const unproven = { ...proven, requirements: [{ id: "1", ...ENTRY, status: "not_checked", state: "could_not_check" }] } as unknown as ProofSummary;
+  const record = { taskId: TASK_ID, project: "demo", developerId: "dev-1", developerName: "Ada", title: "Add a badge", requestText: "add a badge", updatedAt: NOW, client: "app", origin: "web", workflow: undefined } as never;
+  const coreOf = async (overrides: Record<string, unknown>) => {
+    const world = await seed({ workflow: waitingForMerge() });
+    await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...trackingItem(world.h.deps.companyId, overrides) })) as never });
+    return viewOf(await standingFactsOf(world.h.deps, await taskOf(world.h)));
+  };
+  it("a pull request nothing ran on says so whatever the ask is, whole and inside the headline's limit", async () => {
+    const core = await coreOf({ ciNoneReason: "nothing_ran" });
+    for (const [proof, options] of [[proven, {}], [unproven, {}], [proven, { hostHold: "needs_review" }], [proven, { hostHold: "unknown" }]] as const) {
+      const ask = mergeAskOf(proof, options);
+      const view = assembleTaskView(record, core, { proof, mergeAsk: ask });
+      expect(view.headline.startsWith(ask.headline), ask.state).toBe(true);
+      expect(view.headline.length).toBeLessThanOrEqual(TASK_VIEW_HEADLINE_MAX);
+      // The card's sentence and the words: whole, short or "No CI ran.", never cut and never lost.
+      expect(view.headline, ask.state).toMatch(/ No CI ran(?: on this pull request(?: · Rovara's checks only)?)?\.$/u);
+      expect(view.headline).not.toContain(THIS_REPO);
+    }
+    expect(assembleTaskView(record, core, { proof: proven, mergeAsk: mergeAskOf(proven) }).headline).toContain(RAN);
+  });
+  it("a repository with no CI keeps its own words, and one whose CI passed gets none", async () => {
+    expect(withMergeAsk(await coreOf({}), mergeAskOf(proven)).headline).toContain(THIS_REPO);
+    const passed = withMergeAsk(await coreOf({ ci: "passing", checksEverSeen: true }), mergeAskOf(proven)).headline;
+    expect(passed).toBe(mergeAskOf(proven).headline);
   });
 });

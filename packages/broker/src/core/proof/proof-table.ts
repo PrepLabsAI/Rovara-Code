@@ -7,6 +7,7 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
+import { settleDoubts, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
@@ -70,6 +71,11 @@ export interface ProofEvidence {
   /** The service of an approved fake drafted from its public API docs that answered this check (owner decision 12-13): the check counts like any other, labelled, and is never a test against the real service. */
   docsFake?: string;
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check";
+  /**
+   * Owner 2026-12-27: a passing check the plan check doubted, on a requirement a SEPARATE proof with its own passing review proves (`settleDoubts`). It proves nothing itself (never `proven`, never credited), and it no longer cancels that
+   * proof: `notProvenReason` is absent. A mock and unconfirmed scripted replies are never set aside so.
+   */
+  doubtSetAside?: true;
   /**
    * A check that failed the same way on the unchanged code (`not_checked`, never `failed`): it gives no verdict on this change, so a requirement it covers is "not proven (already failing before this change)", not failed. Not part of the task page's
    * view (its `state` is `not_checked`).
@@ -1752,6 +1758,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   // P3 (owner D1): a doubt holds back check C's pass on this row when it reaches the row (`doubtReaches`) and, for a doubt that names claims, the reviewer of C for this requirement did not answer it.
   const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
     doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
+  const settledDoubts: SettledDoubts = { held: new Map(), aside: new Map() };
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
   // P3 (owner D3): a detail the reviewer confirmed (tag detail, reviewer detail) is one whatever its words; a disputed one never; an unconfirmed tagged row by its tag AND its words (Batch B2), an untagged row by its words alone.
@@ -1818,6 +1825,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
     const notes: string[] = [];
+    const passes: RowPass[] = [];
     const setAsideChecks: Array<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }> = [];
     const ruled = verdictFromParts(claim);
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
@@ -1845,7 +1853,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       const reason = notProvenReasonOf(madeByRovara, doubtedPass, replyReason);
       const label = labelOfCheck.get(checkId) ?? checkId;
       if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
-      evidence.push({
+      const item: ProofEvidence = {
         kind: "check",
         label: evidenceLabelOf({ madeByRovara, docsFake, doubtedPass, replies, label }),
         ...docsField,
@@ -1853,7 +1861,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
         ...noteOfResult(resultOf.get(checkId)),
-      });
+      };
+      evidence.push(item);
+      passes.push({ checkId, item, doubted: doubtedPass, replyReason });
     }
     // The runs of the whole suite are this requirement's evidence even when the plan did not name them for it (they are the process it asks for).
     addProcessEvidence({ processClaim, claim, wholeSuiteRuns, checksUsed, evidence, notes, leftOutTest, labelOf: (checkId) => labelOfCheck.get(checkId) ?? checkId, stateOf: stateOfCheck });
@@ -1898,6 +1908,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
+    notes.push(...settleDoubts(input, passes, { claimId: claim.id, proven: result === "proven", ruled: ruleVerdicts.get(claim.id), covered, planned: [claim.id, ...ancestors], proves }, settledDoubts));
     const rowNotes = rowNotesOf(notes, ruled);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).

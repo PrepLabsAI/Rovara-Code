@@ -6,7 +6,7 @@
 // needs its own checks and reviews to have passed on this head, exactly as for a repository with no CI at all. A check that appears later on the same head is read normally.
 import { describe, expect, it } from "vitest";
 import {
-  CI_NOTHING_RAN_WORDS, CI_STATE_WORDS, MERGE_NOT_READY_MESSAGES as M, ROVARA_CHECK_NAME, ciNoneWords, noCiOwnChecksWords, rovaraCheckOf, ROVARA_PROOF_UNREAD,
+  CI_NOTHING_RAN_WORDS, PULL_REQUEST_NO_CI_RAN_LINE, CI_STATE_WORDS, MERGE_NOT_READY_MESSAGES as M, ROVARA_CHECK_NAME, ciNoneWords, noCiOwnChecksWords, rovaraCheckOf, ROVARA_PROOF_UNREAD,
   type ChangeRequestStatus, type CodeHost, type MergeTrackingItem,
 } from "../../packages/contracts/src/index.js";
 import {
@@ -17,6 +17,10 @@ import { draftStateOf } from "../../packages/broker/src/core/merge/draft-reason.
 import { factsFromItem, mergeReadiness, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
 import { readHostHold } from "../../packages/broker/src/core/merge/host-hold.js";
 import { computeMergeStanding } from "../../packages/broker/src/core/merge/merge-standing.js";
+import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../packages/broker/src/developer/pull-request-feedback-section.js";
+import { NO_CI_LINE_TRIES_MAX } from "../../packages/broker/src/core/merge/no-ci-line.js";
+import { pullRequestRecordKey, pullRequestRecordOf } from "../../packages/broker/src/core/build-step/records.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { trackingItemOf } from "../../packages/broker/src/core/merge/store.js";
 import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import type { FakeHostModel } from "@agentx/broker/fakes";
@@ -215,6 +219,85 @@ async function pushOnlyWorld() {
   const row = async () => (await w.trackingOf(pr))!;
   return { w, pr, cr, tracking, pass, row };
 }
+
+describe("the pull request's description says once that no CI ran", () => {
+  const LINE = PULL_REQUEST_NO_CI_RAN_LINE;
+  const BODY = ["Quote.", "", ROVARA_STATUS_START, "## Verified", "", "**Changed** x.", "**Proven** 1 of 1 proven.", "**Risk** Low.", ROVARA_STATUS_END, "", "Closing."].join("\n");
+  const said = (text: string) => text.split(LINE).length - 1;
+  /** The push-only world with the pull request's own record and a description of Rovara's; `calls` counts what the host is asked about the description. */
+  async function described(body = BODY, options: { refuse?: () => boolean } = {}) {
+    const world = await pushOnlyWorld();
+    const { w, pr, cr } = world;
+    cr.body = body;
+    const calls = { read: 0, write: 0 };
+    const repository: MergeTrackingDependencies["repository"] = async (...args) => {
+      const found = await w.host.repository(...args);
+      if (found === undefined) return undefined;
+      const codeHost = Object.create(found.codeHost, {
+        getChangeRequest: { value: async (...a: Parameters<CodeHost["getChangeRequest"]>) => { calls.read += 1; return found.codeHost.getChangeRequest(...a); } },
+        updateChangeRequest: { value: async (...a: Parameters<CodeHost["updateChangeRequest"]>) => { calls.write += 1; if (options.refuse?.() === true) throw new Error("refused"); return found.codeHost.updateChangeRequest(...a); } },
+      }) as CodeHost;
+      return { ...found, codeHost };
+    };
+    const deps = { store: w.store, companyId: ORG };
+    const key = pullRequestRecordKey((await workspaceKeys(deps, "ws-1")).workspaceKey, pr.repositoryId, pr.number);
+    await w.store.put({ item: { ...key, entityType: "PULL_REQUEST", repository: pr.repositoryId, number: pr.number, body: BODY, title: "Add a", state: "OPEN" } });
+    const pass = () => trackPullRequest({ ...world.tracking, repository }, TASK_ID);
+    const record = () => pullRequestRecordOf(deps, "ws-1", pr.repositoryId, pr.number);
+    return { ...world, pass, calls, record };
+  }
+  it("nothing before fifteen minutes and no host call for it; then one line under Proven, written once; a check that reports late takes it out", async () => {
+    const { w, pr, cr, pass, calls, record } = await described();
+    await pass();
+    w.now.value = CLOCK + 14 * 60_000;
+    await pass();
+    expect(cr.body).toBe(BODY);
+    expect(calls).toEqual({ read: 0, write: 0 });
+    w.now.value = CLOCK + WAIT;
+    await pass();
+    expect(cr.body).toContain(`**Proven** 1 of 1 proven.\n  - ${LINE}`);
+    expect(calls).toEqual({ read: 1, write: 1 });
+    // Kills: the record left behind, so the next rewrite takes Rovara's own line for a person's edit.
+    expect(await record()).toMatchObject({ noCiLine: true, body: cr.body });
+    for (let read = 0; read < 3; read += 1) { w.now.value += NO_CI_GRACE_MS; await pass(); }
+    expect(said(cr.body)).toBe(1);
+    expect(calls).toEqual({ read: 1, write: 1 });
+    pr.model.setChecks(pr.head, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: "31" }]);
+    w.now.value += NO_CI_GRACE_MS;
+    await pass();
+    expect(cr.body).toBe(BODY);
+    expect(await record()).toMatchObject({ noCiLine: false, body: BODY });
+  });
+  it("a description a person edited keeps their words, and its record still shows it was edited", async () => {
+    const edited = BODY.replace("Closing.", "Closing, by Priya.");
+    const { w, cr, pass, record } = await described(edited);
+    await pass();
+    w.now.value = CLOCK + WAIT;
+    await pass();
+    expect(cr.body).toContain("Closing, by Priya.");
+    expect(said(cr.body)).toBe(1);
+    expect((await record())?.body).toBe(BODY);
+  });
+  it("a description without Rovara's block is left alone and not read again", async () => {
+    const { w, cr, pass, calls } = await described("My own words.");
+    await pass();
+    w.now.value = CLOCK + WAIT;
+    await pass();
+    w.now.value += NO_CI_GRACE_MS;
+    await pass();
+    expect(cr.body).toBe("My own words.");
+    expect(calls).toEqual({ read: 1, write: 0 });
+  });
+  it("a host that refuses is asked at most five times, and the tracking pass still settles", async () => {
+    const { w, cr, pass, calls, row } = await described(BODY, { refuse: () => true });
+    await pass();
+    w.now.value = CLOCK + WAIT;
+    for (let read = 0; read < 8; read += 1) { await pass(); w.now.value += NO_CI_GRACE_MS; }
+    expect(cr.body).toBe(BODY);
+    expect(calls.write).toBe(NO_CI_LINE_TRIES_MAX);
+    expect(await row()).toMatchObject({ ci: "none", ciNoneReason: "nothing_ran", draft: false });
+  });
+});
 
 describe("end to end: a workflow that never runs on a pull request, nothing reports, fifteen minutes pass", () => {
   it("waits as pending and a draft for fourteen minutes, then Rovara takes the pull request out of draft and says 'No CI ran on this pull request'", async () => {
