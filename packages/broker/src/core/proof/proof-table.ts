@@ -7,7 +7,7 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
-import { settleDoubts, type RowPass, type SettledDoubts } from "./settle-doubts.js";
+import { noteReviewedProof, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
@@ -1697,6 +1697,22 @@ function keptBeforeOf(proof: TestProof | undefined, recorded: readonly string[] 
 }
 
 export function buildProofTable(input: ProofTableInput): ProofTable {
+  const { rows, notTested } = reviewedTableOf(input);
+  return { rows, notTested };
+}
+
+/** The tables without a set of checks, each built once (`settleDoubts` asks for the same set for most rows). */
+function tablesWithout(input: ProofTableInput): (checkIds: ReadonlySet<string>) => ReviewedTable {
+  const built = new Map<string, ReviewedTable>();
+  return (checkIds) => {
+    const key = JSON.stringify([...checkIds].sort());
+    const table = built.get(key) ?? reviewedTableOf(withoutChecks(input, checkIds));
+    built.set(key, table);
+    return table;
+  };
+}
+
+function reviewedTableOf(input: ProofTableInput): ProofTable & ReviewedTable {
   const { plan } = input;
   const proof = boundTestProof(input.testProof, input.candidateDigest);
   const proposed = plan.checks?.proposed ?? [];
@@ -1759,6 +1775,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
     doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
   const settledDoubts: SettledDoubts = { held: new Map(), aside: new Map() };
+  const tableWithout = tablesWithout(input);
+  const reviewedOwn = new Set<string>();
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
   // P3 (owner D3): a detail the reviewer confirmed (tag detail, reviewer detail) is one whatever its words; a disputed one never; an unconfirmed tagged row by its tag AND its words (Batch B2), an untagged row by its words alone.
@@ -1908,7 +1926,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
-    notes.push(...settleDoubts(input, passes, { claimId: claim.id, proven: result === "proven", ruled: ruleVerdicts.get(claim.id), covered, planned: [claim.id, ...ancestors], proves }, settledDoubts));
+    noteReviewedProof(reviewedOwn, input, claim.id, ruleVerdicts.get(claim.id), passes);
+    notes.push(...settleDoubts(passes, { claimId: claim.id, proven: result === "proven", covered, planned: [claim.id, ...ancestors], proves }, settledDoubts, tableWithout));
     const rowNotes = rowNotesOf(notes, ruled);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
@@ -1940,7 +1959,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     if (stateOfCheck(checkId) === "not_checked") notTested.push({ kind: "check", id: oneLine(checkId, 60), text: oneLine(labelOfCheck.get(checkId) ?? checkId, LABEL_MAX), reason: notRunReason(dropped, checkId, failedBeforeTheChange(resultOf.get(checkId))) });
   }
 
-  return { rows, notTested };
+  return { rows, notTested, reviewedOwn };
 }
 
 /**

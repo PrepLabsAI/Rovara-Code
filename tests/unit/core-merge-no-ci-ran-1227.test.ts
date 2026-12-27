@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CI_NOTHING_RAN_WORDS, PULL_REQUEST_NO_CI_RAN_LINE, CI_STATE_WORDS, MERGE_NOT_READY_MESSAGES as M, ROVARA_CHECK_NAME, ciNoneWords, noCiOwnChecksWords, rovaraCheckOf, ROVARA_PROOF_UNREAD,
-  type ChangeRequestStatus, type CodeHost, type MergeTrackingItem,
+  change, type ChangeRequestStatus, type CodeHost, type MergeTrackingItem,
 } from "../../packages/contracts/src/index.js";
 import {
   CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, ciAllowsMerge, ciAllowsReady, ciCountsAsPassing, noCiSettled, readCi, readyToMerge, settledNoCiOf, statusKeepingSettledNoCi, trackPullRequest, trackedCiOf,
@@ -18,13 +18,13 @@ import { factsFromItem, mergeReadiness, type ReadinessInput } from "../../packag
 import { readHostHold } from "../../packages/broker/src/core/merge/host-hold.js";
 import { computeMergeStanding } from "../../packages/broker/src/core/merge/merge-standing.js";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../packages/broker/src/developer/pull-request-feedback-section.js";
-import { NO_CI_LINE_TRIES_MAX } from "../../packages/broker/src/core/merge/no-ci-line.js";
+import { syncNoCiLine, type NoCiLineSink } from "../../packages/broker/src/core/merge/no-ci-line.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "../../packages/broker/src/core/build-step/records.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { trackingItemOf } from "../../packages/broker/src/core/merge/store.js";
 import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import type { FakeHostModel } from "@agentx/broker/fakes";
-import { CLOCK, ORG, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner } from "../support/merge-world.js";
+import { CLOCK, ORG, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner, wrapStore } from "../support/merge-world.js";
 
 const HEAD = "a".repeat(40);
 const NOW = Date.parse("2026-12-27T10:00:00.000Z");
@@ -225,7 +225,7 @@ describe("the pull request's description says once that no CI ran", () => {
   const BODY = ["Quote.", "", ROVARA_STATUS_START, "## Verified", "", "**Changed** x.", "**Proven** 1 of 1 proven.", "**Risk** Low.", ROVARA_STATUS_END, "", "Closing."].join("\n");
   const said = (text: string) => text.split(LINE).length - 1;
   /** The push-only world with the pull request's own record and a description of Rovara's; `calls` counts what the host is asked about the description. */
-  async function described(body = BODY, options: { refuse?: () => boolean } = {}) {
+  async function described(body = BODY, options: { refuse?: () => boolean; noWorkflows?: boolean } = {}) {
     const world = await pushOnlyWorld();
     const { w, pr, cr } = world;
     cr.body = body;
@@ -234,6 +234,7 @@ describe("the pull request's description says once that no CI ran", () => {
       const found = await w.host.repository(...args);
       if (found === undefined) return undefined;
       const codeHost = Object.create(found.codeHost, {
+        ...(options.noWorkflows === true ? { changeRequestStatus: { value: async (...a: Parameters<CodeHost["changeRequestStatus"]>) => ({ ...(await found.codeHost.changeRequestStatus(...a)), headDefinesChecks: false }) } } : {}),
         getChangeRequest: { value: async (...a: Parameters<CodeHost["getChangeRequest"]>) => { calls.read += 1; return found.codeHost.getChangeRequest(...a); } },
         updateChangeRequest: { value: async (...a: Parameters<CodeHost["updateChangeRequest"]>) => { calls.write += 1; if (options.refuse?.() === true) throw new Error("refused"); return found.codeHost.updateChangeRequest(...a); } },
       }) as CodeHost;
@@ -256,12 +257,12 @@ describe("the pull request's description says once that no CI ran", () => {
     w.now.value = CLOCK + WAIT;
     await pass();
     expect(cr.body).toContain(`**Proven** 1 of 1 proven.\n  - ${LINE}`);
-    expect(calls).toEqual({ read: 1, write: 1 });
+    expect(calls).toEqual({ read: 2, write: 1 });
     // Kills: the record left behind, so the next rewrite takes Rovara's own line for a person's edit.
     expect(await record()).toMatchObject({ noCiLine: true, body: cr.body });
     for (let read = 0; read < 3; read += 1) { w.now.value += NO_CI_GRACE_MS; await pass(); }
     expect(said(cr.body)).toBe(1);
-    expect(calls).toEqual({ read: 1, write: 1 });
+    expect(calls).toEqual({ read: 2, write: 1 });
     pr.model.setChecks(pr.head, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: "31" }]);
     w.now.value += NO_CI_GRACE_MS;
     await pass();
@@ -288,14 +289,99 @@ describe("the pull request's description says once that no CI ran", () => {
     expect(cr.body).toBe("My own words.");
     expect(calls).toEqual({ read: 1, write: 0 });
   });
-  it("a host that refuses is asked at most five times, and the tracking pass still settles", async () => {
-    const { w, cr, pass, calls, row } = await described(BODY, { refuse: () => true });
+  it("a host that refuses is asked again after a growing wait, never given up on, and the tracking pass still settles", async () => {
+    let refuse = false;
+    const { w, pr, cr, pass, calls, row } = await described(BODY, { refuse: () => refuse });
     await pass();
     w.now.value = CLOCK + WAIT;
-    for (let read = 0; read < 8; read += 1) { await pass(); w.now.value += NO_CI_GRACE_MS; }
+    await pass();
+    expect(said(cr.body)).toBe(1);
+    // CI passes, and the host refuses the removal for four hours.
+    pr.model.setChecks(pr.head, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: "31" }]);
+    refuse = true;
+    const before = calls.write;
+    for (let minute = 0; minute < 240; minute += 5) { w.now.value += 5 * 60_000; await pass(); }
+    expect(await row()).toMatchObject({ ci: "passing" });
+    expect(said(cr.body)).toBe(1);
+    expect(calls.write - before).toBeGreaterThan(5);
+    expect(calls.write - before).toBeLessThan(15);
+    // Kills: a limit of tries that leaves an untrue line for good.
+    refuse = false;
+    w.now.value += 61 * 60_000;
+    await pass();
     expect(cr.body).toBe(BODY);
-    expect(calls.write).toBe(NO_CI_LINE_TRIES_MAX);
-    expect(await row()).toMatchObject({ ci: "none", ciNoneReason: "nothing_ran", draft: false });
+  });
+  it("a repository with no workflow files never gets the line (it has no CI, so nothing failed to run)", async () => {
+    const { w, pr, cr, pass, row } = await described(BODY, { noWorkflows: true });
+    pr.model.setChecks(pr.head, []);
+    await pass();
+    w.now.value = CLOCK + WAIT;
+    await pass();
+    expect(await row()).toMatchObject({ ci: "none" });
+    expect(cr.body).toBe(BODY);
+  });
+
+  /** The line's own function over the same world, with a hook that runs at a named step. */
+  async function line(hooks: { beforeWrite?: () => Promise<void>; afterFirstRead?: () => Promise<void> } = {}) {
+    const world = await described();
+    const { w, pr, cr } = world;
+    const host = (await w.host.repository("web", 1, pr.repositoryId, ORG))!.codeHost;
+    let reads = 0;
+    const sink = (over: Partial<NoCiLineSink> = {}): NoCiLineSink => ({
+      host: {
+        getChangeRequest: async (...a) => { const found = await host.getChangeRequest(...a); reads += 1; if (reads === 1) await hooks.afterFirstRead?.(); return found; },
+        updateChangeRequest: async (...a) => { const run = hooks.beforeWrite; delete hooks.beforeWrite; await run?.(); await host.updateChangeRequest(...a); },
+      },
+      store: w.store, companyId: ORG, workspaceId: "ws-1", repositoryId: pr.repositoryId, number: pr.number, scope: { orgId: ORG },
+      ref: { repository: { url: "https://github.com/acme/app" }, id: String(pr.number), url: pr.model.crUrl(String(pr.number)) }, now: () => w.now.value, ...over,
+    });
+    const key = pullRequestRecordKey((await workspaceKeys({ store: w.store, companyId: ORG }, "ws-1")).workspaceKey, pr.repositoryId, pr.number);
+    /** What `writeDescription` does: the host's text, then the record's. */
+    const rewrite = async (body: string) => { cr.body = body; await w.store.update({ key, ops: [change.set("body", body)] }); };
+    return { ...world, sink, rewrite };
+  }
+  const NEWER = BODY.replace("1 of 1 proven", "0 of 1 proven");
+  it("a newer description written while the line is being written is never put back to the older one", async () => {
+    for (const hook of ["beforeWrite", "afterFirstRead"] as const) {
+      const hooks: Parameters<typeof line>[0] = {};
+      const { cr, sink, rewrite, record } = await line(hooks);
+      hooks[hook] = () => rewrite(NEWER);
+      for (let pass = 0; pass < 3; pass += 1) await syncNoCiLine(sink(), true);
+      expect(cr.body, hook).toContain("0 of 1 proven");
+      expect(said(cr.body), hook).toBe(1);
+      expect(await record(), hook).toMatchObject({ body: cr.body, noCiLine: true });
+      expect((await record())?.noCiLineOwed, hook).toBeUndefined();
+    }
+  });
+  it("a write whose outcome was not recorded is found again: the line goes when CI reports, and the record is in step", async () => {
+    const { w, cr, sink, record } = await line();
+    let updates = 0;
+    const store = wrapStore(w.store, { update: async (...a: Parameters<typeof w.store.update>) => { updates += 1; if (updates >= 2) throw new Error("store"); return w.store.update(...a); } });
+    expect(await syncNoCiLine(sink({ store }), true)).toBe("failed");
+    expect(said(cr.body)).toBe(1);
+    expect(await record()).toMatchObject({ body: BODY, noCiLine: true, noCiLineOwed: true });
+    expect(await syncNoCiLine(sink(), false)).toBe("written");
+    expect(cr.body).toBe(BODY);
+    expect(await record()).toMatchObject({ body: BODY, noCiLine: false });
+  });
+  it("a rewrite that started before the line was taken out and landed after is corrected", async () => {
+    const { cr, sink, rewrite } = await line();
+    await syncNoCiLine(sink(), true);
+    const withLine = cr.body;
+    await syncNoCiLine(sink(), false);
+    await rewrite(withLine);
+    await syncNoCiLine(sink(), false);
+    expect(cr.body).toBe(BODY);
+  });
+  it("an ended pull request is not written, and a pass limit goes up with the line still owed", async () => {
+    const { cr, sink, record } = await line();
+    const limit = Object.assign(new Error("budget"), { name: "GithubBudgetExhaustedError" });
+    await expect(syncNoCiLine(sink({ budget: { beforeRequest: () => { throw limit; } } as never }), true)).rejects.toBe(limit);
+    expect(await record()).toMatchObject({ noCiLine: true, noCiLineOwed: true });
+    expect((await record())?.noCiLineTries).toBeUndefined();
+    cr.state = "closed";
+    expect(await syncNoCiLine(sink(), true)).toBe("settled");
+    expect(cr.body).toBe(BODY);
   });
 });
 
