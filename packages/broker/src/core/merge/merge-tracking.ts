@@ -958,6 +958,10 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     }
   };
   let cutAt: number | undefined;
+  // The standing of each pull request is stored in the middle of its own turn, from the task's tracking items as they stand then: a pull request read BEFORE another one that changed in this pass was stated from that other's
+  // old item (a task whose pull requests became ready one after the other read "Review needed: something else holds this pull request" until its next pass). Once the loop is done, the ones before the last that changed are stated again.
+  const restates: Array<{ position: number; restate: () => Promise<void> }> = [];
+  let lastChanged = -1;
   for (const [position, listedPullRequest] of pullRequests.entries()) {
     // The task is read again at each pull request (a cut there leaves the cursor on this pull request too).
     const before = deps.jobProgress?.();
@@ -973,6 +977,8 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     // A cut that a step swallowed (a read that failed reads as nothing): the pass stops here, and the next one starts at this pull request (or the next, if this one's commit was begun), not at the first.
     cutAt = resumeAtOf(deps, cursor + position, before);
     changed ||= one.changed;
+    if (one.changed) lastChanged = position;
+    restates.push({ position, restate: one.restate });
     anyNotOpen ||= one.notOpen;
     if (one.recheckAt !== undefined) recheckAt = recheckAt === undefined ? one.recheckAt : Math.min(recheckAt, one.recheckAt);
     // Reminders for the reviewers (Task 18): from what this pass read, with no GitHub request of their own; a failure there is theirs and never fails the pass.
@@ -989,6 +995,12 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     if (one.acted || cutAt !== undefined) break;
   }
   await setCursor(cutAt !== undefined && cutAt < listed.length ? cutAt : 0);
+  // Not after a cut (the job's allowance is spent: those are stated by the pass that reads them next); best effort, as the standing is in its own turn.
+  if (cutAt === undefined) {
+    for (const entry of restates.filter((one) => one.position < lastChanged)) {
+      await entry.restate().catch((error: unknown) => { deps.log?.("merge_standing.restate_failed", { taskId, error: error instanceof Error ? error.name : "unknown" }); });
+    }
+  }
   // The replies a landed push of an automatic comment fix left to send: a courtesy, so a failure is logged and never fails the pass (a rate limit goes up to the sweep).
   if (deps.sendFeedbackReplies !== undefined) {
     const fresh = await deps.loadTask(taskId);
@@ -1046,7 +1058,7 @@ async function trackOne(
   standings: Map<string, Promise<RepositoryStanding>>,
   seen: PassSeen,
   openedAt?: number,
-): Promise<{ changed: boolean; notOpen: boolean; acted: boolean; recheckAt?: number }> {
+): Promise<{ changed: boolean; notOpen: boolean; acted: boolean; recheckAt?: number; /** States the head's standing again from the items as they are then (`trackTask`). */ restate: () => Promise<void> }> {
   // The code host is the one the repository's record names (an unknown kind is refused here, before anything is read).
   const home = await deps.repository(task.project, task.startingRevision, pullRequest.repositoryId, task.orgId);
   if (home === undefined) throw agentXError("CONFIG_INVALID", "the pull request's repository is not in the task's project");
@@ -1214,15 +1226,9 @@ async function trackOne(
   // Track record (best effort, after the item is written, never changes the pass): what this pass saw of the code the candidate published (its head; its checks on that head), a person's first
   // request for changes (about the candidate whose head the review is on), and a round of fixes started from people's comments. A close is not scored here (it may be reopened), and a merge is scored
   // where it is recorded (the webhook path), which also has the merge commit.
-  const observeOutcomes = async (): Promise<void> => {
-    if (deps.hooks?.observe !== undefined) {
-      try {
-        await deps.hooks.observe({ task, pullRequest, fields, prior, now, permissionOf: permission, status, ci: ci.ci });
-      } catch (error) {
-        deps.log?.("outcomes.observe_failed", { taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
-      }
-    }
-    // Batch A L1: the head's ONE merge standing, computed once from what this pass wrote, stored on the head's record, and the "Rovara" Check kept showing it (best effort: it never fails the pass).
+  // Batch A L1: the head's ONE merge standing, computed once from what this pass wrote, stored on the head's record, and the "Rovara" Check kept showing it (best effort: it never fails the pass). Its task-wide facts are
+  // read from the task's tracking items as they stand when it runs, so a task with several pull requests states the earlier ones again once a later one of the pass changed (`trackTask`).
+  const restateStanding = async (): Promise<void> => {
     const judged = (readyToSay || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
     const { standing, demote } = await headStandingOf(deps, { task, pullRequest, status, ci: ci.ci, noCiReason: ci.noCiReason, ciMode, judged, headByRovara: fields.headByRovara });
     await syncSummaryCheck({
@@ -1232,6 +1238,16 @@ async function trackOne(
     }, {
       task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state }, standing, ...(demote === undefined ? {} : { demote }), observed: observedCheck,
     });
+  };
+  const observeOutcomes = async (): Promise<void> => {
+    if (deps.hooks?.observe !== undefined) {
+      try {
+        await deps.hooks.observe({ task, pullRequest, fields, prior, now, permissionOf: permission, status, ci: ci.ci });
+      } catch (error) {
+        deps.log?.("outcomes.observe_failed", { taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+      }
+    }
+    await restateStanding();
     // Owner 2026-12-27 (rule A): the description says once that nothing ran on this pull request, and stops saying it when that is no longer so. After the item is written and the Check is told: a pass with no request left for it leaves it to the next.
     if (status.state === "open") {
       await syncNoCiLine({ host: codeHost, store: deps.store, companyId: task.orgId, workspaceId: task.workspaceId, repositoryId: pullRequest.repositoryId, number: pullRequest.number, ref, scope, budget, now: () => now, ...(deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) }) }, ci.ci === "none" && ci.noCiReason === "nothing_ran")
@@ -1335,7 +1351,7 @@ async function trackOne(
       }
       await observeOutcomes();
       if (capped) throw new TrackingRequestCapError();
-      return { changed: false, notOpen: status.state !== "open", acted: false, ...(ci.recheckAt === undefined ? {} : { recheckAt: ci.recheckAt }) };
+      return { changed: false, notOpen: status.state !== "open", acted: false, restate: restateStanding, ...(ci.recheckAt === undefined ? {} : { recheckAt: ci.recheckAt }) };
     }
     // An action that uses the day's count of merges of the base (Plan 6 Task 17) keeps it on this item, in this transaction: the item is written even when nothing GitHub said changed.
     const written: MergeTrackingItem = action?.syncs === undefined ? nextItem : { ...withDigest({ ...merged, syncs: action.syncs }), version: nextItem.version, observedAt: stamp };
@@ -1396,7 +1412,7 @@ async function trackOne(
     await postCiFixComment(codeHost, ref, ciFixComment(action, { draft: status.draft && !markedReady, rounds: workflowFixRounds(action?.workflow ?? task.workflow).ci, failing: deciding.failingChecks }), scope, budget, deps.log === undefined ? undefined : (event, logged) => deps.log?.(event, logged));
     await observeOutcomes();
     if (capped) throw new TrackingRequestCapError();
-    return { changed: true, notOpen: status.state !== "open", acted: action !== undefined, ...(ci.recheckAt === undefined ? {} : { recheckAt: ci.recheckAt }) };
+    return { changed: true, notOpen: status.state !== "open", acted: action !== undefined, restate: restateStanding, ...(ci.recheckAt === undefined ? {} : { recheckAt: ci.recheckAt }) };
   }
   throw agentXError("RUNTIME_UNAVAILABLE", "the tracking item stayed busy");
 }
