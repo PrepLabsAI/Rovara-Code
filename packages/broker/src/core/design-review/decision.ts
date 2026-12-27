@@ -6,7 +6,7 @@ import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { gradePlanRisk, planFactsOf } from "../decisions/plan-risk.js";
 import { SubjectRefusal, type DecisionAttempt } from "../decisions/approval-gate.js";
 import { riskTierOf } from "../decisions/risk-tier.js";
-import { designApprovalProofLine, designApprovalReason, DESIGN_REASON_NOT_ALLOWED_MESSAGE, DESIGN_REASON_REQUIRED_MESSAGE } from "./approval.js";
+import { designApprovalProofLine, designApprovalReason, DESIGN_REASON_HIGH_MESSAGE, DESIGN_REASON_NOT_ALLOWED_MESSAGE, DESIGN_REASON_REQUIRED_MESSAGE } from "./approval.js";
 import { designCardFactsOf } from "./card-source.js";
 
 /** Whether this workflow waits on a design that went through design review. */
@@ -39,30 +39,34 @@ export function gradeApprovalRisk(input: { loaded: LoadedDocument | undefined; w
   return reviewed === undefined ? base : raiseRisk(reviewed, base);
 }
 
-/** Throws `SubjectRefusal` for an approval that breaks a rule of the review: a design with an open blocker is approved only with a one-line reason, and a reason is taken nowhere else. Other outcomes are not held to it. */
-export function checkDesignApproval(workflow: WorkflowSnapshot, attempt: Pick<DecisionAttempt, "outcome" | "reason">): void {
+/**
+ * Throws `SubjectRefusal` for an approval that breaks a rule of the review (`designApprovalReason`: a design with an open blocker is approved only with a one-line reason; a high risk design takes one as its approval's reason; a reason is taken
+ * nowhere else). `risk` is the tier the gate graded the design at (the broker's own, `gradeApprovalRisk`), never a client's; left out, the design is not high. Other outcomes are not held to it.
+ */
+export function checkDesignApproval(workflow: WorkflowSnapshot, attempt: Pick<DecisionAttempt, "outcome" | "reason">, risk?: DecisionRisk): void {
   if (attempt.outcome !== "approve" || !isReviewedDesign(workflow) || workflow.designReview === undefined) return;
   const openBlockers = designCardFactsOf(workflow.designReview, []).blockers.length;
-  const reason = designApprovalReason({ openBlockers, blockerReason: attempt.reason });
+  const reason = designApprovalReason({ openBlockers, risk, blockerReason: attempt.reason });
   if (reason.ok) return;
-  throw new SubjectRefusal("invalid", reason.code === "reason_required" ? DESIGN_REASON_REQUIRED_MESSAGE : DESIGN_REASON_NOT_ALLOWED_MESSAGE);
+  throw new SubjectRefusal("invalid", reason.code === "reason_not_allowed" ? DESIGN_REASON_NOT_ALLOWED_MESSAGE : openBlockers > 0 ? DESIGN_REASON_REQUIRED_MESSAGE : DESIGN_REASON_HIGH_MESSAGE);
 }
 
-/** The record an approved design leaves under its digest, in the decision's own transaction: who approved, at what tier, how many blockers were open and the cleaned reason, which the Proof section reads. */
+/** The record an approved design leaves under its digest, in the decision's own transaction: who approved, at what tier, how many blockers were open and the cleaned reason, which the Proof section reads (`proofReason`, a blocker's reason only). A high risk design's own line on why is kept apart as `approvalReason`, which no Proof line reads. */
 export function designApprovalRecordItems(input: { taskId: string; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: Pick<DecisionAttempt, "outcome" | "reason" | "requestId">; approverId: string; approverLabel: string; risk: DecisionRisk | undefined; at: string }): TransactItem[] {
   const { before, attempt } = input;
   if (attempt.outcome !== "approve" || !isReviewedDesign(before) || before.designReview === undefined) return [];
   const digest = before.artifacts.filter((artifact) => artifact.type === "design").at(-1)?.sha256;
   if (digest === undefined) return [];
   const openBlockers = designCardFactsOf(before.designReview, []).blockers.length;
-  const reason = designApprovalReason({ openBlockers, blockerReason: attempt.reason });
+  const reason = designApprovalReason({ openBlockers, risk: input.risk, blockerReason: attempt.reason });
   const proofReason = reason.ok ? reason.proofReason : undefined;
+  const approvalReason = reason.ok ? reason.approvalReason : undefined;
   const proofLine = designApprovalProofLine(openBlockers, proofReason);
   return [{
     kind: "put",
     item: {
       ...designApprovalKey(input.taskId, digest), entityType: "DESIGN_APPROVAL", taskId: input.taskId, designDigest: digest, approverId: input.approverId, approverLabel: input.approverLabel,
-      tier: input.risk ?? "high", openBlockers, requestId: attempt.requestId, at: input.at, ...(proofReason === undefined ? {} : { proofReason }), ...(proofLine === undefined ? {} : { proofLine }),
+      tier: input.risk ?? "high", openBlockers, requestId: attempt.requestId, at: input.at, ...(proofReason === undefined ? {} : { proofReason }), ...(approvalReason === undefined ? {} : { approvalReason }), ...(proofLine === undefined ? {} : { proofLine }),
     },
   }];
 }

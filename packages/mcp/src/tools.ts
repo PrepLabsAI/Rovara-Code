@@ -3,7 +3,7 @@ import { workflowCheckResultCleared } from "@agentx/contracts";
 // now and the hosted endpoint later use the same definitions (FR-027). Descriptions are written
 // for the AI tool that reads them: when to use the tool, and what to do next.
 import {
-  CI_STATE_WORDS, DEFAULT_DEVELOPER_TASK_POLICY, blockReasonSentence, redactBlockReason, rovaraWords, DEVELOPER_EVENTS_DEFAULT, DEVELOPER_EVENTS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX,
+  ciNoneWords, DEFAULT_DEVELOPER_TASK_POLICY, blockReasonSentence, redactBlockReason, rovaraWords, DEVELOPER_EVENTS_DEFAULT, DEVELOPER_EVENTS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX,
   DEVELOPER_WAIT_MAX_SECONDS, DeveloperInstructionsSchema, DeveloperTaskStatusSchema, SHARED_BY_POLICY, VIEW_ONLY_BY_POLICY, WORKFLOW_BLOCK_REASONS, WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE, WORKFLOW_REVIEW_FAILURE_REASONS,
   E2ESharedViewSchema, inertName, isBranchConflictAskReason, isBranchSyncBlockReason, isBranchSyncGiveUpReason, isCiFixBlockReason, knownTaskView, openReviewFindings, workflowIsReviewOnly, workflowKeepPullRequestsOffered, type DeveloperTaskClientView,
   TaskPeopleRoleSchema, RUN_CONTEXT_KINDS, RUN_INPUT_TEXT_MAX_BYTES, ApprovalIdSchema, RunInputSchema, type RunInput, type StartAgentSelection,
@@ -330,7 +330,7 @@ function approvalValuesText(workflow: NonNullable<DeveloperTaskClientView["workf
 function approvedChecksWords(tracked: DeveloperTaskClientView["mergeTracking"]): string {
   if (tracked === undefined || tracked.length === 0) return "The pull request is approved and ready to merge.";
   if (tracked.every((item) => item.ci === "passing")) return "The pull request is approved and its checks passed.";
-  if (tracked.some((item) => item.ci === "none")) return `The pull request is approved. ${CI_STATE_WORDS.none}, so no CI checked this code.`;
+  if (tracked.some((item) => item.ci === "none")) return `The pull request is approved. ${ciNoneWords(tracked.some((item) => item.ci === "none" && item.ciNoneReason === "nothing_ran") ? "nothing_ran" : undefined)}, so no CI checked this code.`;
   return "The pull request is approved and ready to merge.";
 }
 

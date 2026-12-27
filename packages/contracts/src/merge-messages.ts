@@ -18,8 +18,19 @@ export const CI_STATE_WORDS = {
   /** TE-B5: the base branch requires a check that no app has reported on this head, so it can never pass: the repository's settings name a check nothing runs. */
   required_missing: "A required check has not reported",
 } as const;
-/** MARK-READY (owner 2026-11-30): what is said wherever a pull request has no CI at all and Rovara took it (or keeps it) on its own checks: the task page, the timeline, the "Rovara" Check, the merge card. Starts with `CI_STATE_WORDS.none`. */
+/**
+ * Why a settled `none` was read (owner 2026-12-27). Absent: the repository has no workflow files, so there is no CI at all ("No CI on this repository"). `nothing_ran`: the repository HAS workflow files (or they could not
+ * be read) but a whole wait passed after the push and nothing reported on this pull request ("No CI ran on this pull request"): said of what happened, never of the repository, and never a CI pass. It is a stored fact beside
+ * `ci`, not a seventh state, so a build that does not know it still reads `none` (an unknown enum value would make that build read no row at all).
+ */
+export const NO_CI_REASONS = ["nothing_ran"] as const;
+export type NoCiReason = (typeof NO_CI_REASONS)[number];
+/** The words for a settled `none`, true of the reason: the repository has no CI, or CI never ran on this pull request. */
+export const CI_NOTHING_RAN_WORDS = "No CI ran on this pull request";
+export const ciNoneWords = (reason?: NoCiReason): string => (reason === "nothing_ran" ? CI_NOTHING_RAN_WORDS : CI_STATE_WORDS.none);
+/** MARK-READY (owner 2026-11-30): what is said wherever a pull request has no CI at all and Rovara took it (or keeps it) on its own checks: the task page, the timeline, the "Rovara" Check, the merge card. Starts with `CI_STATE_WORDS.none` (or, for `nothing_ran`, `CI_NOTHING_RAN_WORDS`: see `noCiOwnChecksWords`). */
 export const NO_CI_OWN_CHECKS_WORDS = `${CI_STATE_WORDS.none}: only Rovara's own checks ran.`;
+export const noCiOwnChecksWords = (reason?: NoCiReason): string => `${ciNoneWords(reason)}: only Rovara's own checks ran.`;
 /** Where an admin sees and changes the company's maximum autonomy (the agent guardrails' `maxAutonomy`): the card on the company Settings page. */
 export const MAY_DO_WHERE = "Admin, then Settings, What Rovara may do";
 
@@ -37,6 +48,8 @@ export const MERGE_NOT_READY_MESSAGES = {
   draft: "The pull request is still a draft.",
   /** MARK-READY: a draft that has no CI to wait for. Rovara takes it out of draft itself once its own checks and reviews pass (not at autonomy "suggest", not while a hold applies); until then, or for good, a person may mark it ready on GitHub. */
   draftNoCi: `${NO_CI_OWN_CHECKS_WORDS} The pull request is still a draft: Rovara marks it ready once its own checks and reviews pass, or you can mark it ready on GitHub.`,
+  /** The same, where the repository has workflow files but nothing ran on this pull request (`nothing_ran`). */
+  draftNoCiRan: `${noCiOwnChecksWords("nothing_ran")} The pull request is still a draft: Rovara marks it ready once its own checks and reviews pass, or you can mark it ready on GitHub.`,
   /**
    * G1204-168: why a draft is a draft, in words that say what is true and what to do next (the pull request always opens as a draft, since a person merges; Rovara marks it ready itself once its own conditions hold). Each says
    * the person may mark it ready for review yourself (that never merges it). Said instead of "The pull request is still a draft." where the tracking facts tell which of these it is.
@@ -59,6 +72,9 @@ export const MERGE_NOT_READY_MESSAGES = {
   noCi: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews haven't all passed on the latest code, so Rovara can't merge it.`,
   /** A person pushed after Rovara's checks and reviews ran: they did not run on this code. */
   noCiNewHead: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews did not run on the latest code (someone pushed after they ran). Send it back to Rovara to check it again, or merge it on GitHub.`,
+  /** `nothing_ran`: the same two refusals for a repository that has workflow files none of which ran on this pull request. */
+  noCiRan: `${CI_NOTHING_RAN_WORDS}, and Rovara's own checks and reviews haven't all passed on the latest code, so Rovara can't merge it.`,
+  noCiNewHeadRan: `${CI_NOTHING_RAN_WORDS}, and Rovara's own checks and reviews did not run on the latest code (someone pushed after they ran). Send it back to Rovara to check it again, or merge it on GitHub.`,
   /** TE-B2: the checks could not be read for a whole wait. Rovara always reads CI before merging (there is no setting to skip it), so the two ways out are a Checks grant on the GitHub app, or merging on GitHub. Cloud adds the link. */
   ciNotReadable: "Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.",
   /** TE-B5: a required check has not reported. */

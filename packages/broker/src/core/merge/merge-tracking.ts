@@ -17,7 +17,8 @@ import {
   TRACKING_REQUESTS_BASE,
   TRACKING_REQUESTS_PER_EXTRA_PR,
   CI_STATE_WORDS,
-  NO_CI_OWN_CHECKS_WORDS,
+  noCiOwnChecksWords,
+  type NoCiReason,
   CodeMilestoneSchema,
   agentXError,
   errorMessageOf,
@@ -337,6 +338,8 @@ export interface CiReading {
   failingChecks: string[];
   /** The failing checks that count, one for each name (the first of a name that failed twice), at most ten. */
   failingDetails: FailingCheck[];
+  /** Owner 2026-12-27: why `ci` is `none` when the repository does have workflow files (or they could not be read) and nothing reported for a whole wait: `nothing_ran`. Absent: no CI on this repository. */
+  noCiReason?: NoCiReason;
   /** When the answer will change by itself (the wait for "no CI", or for unreadable checks, ends), so the row is looked at again then. */
   recheckAt?: number;
   /** TE-B2: since when the checks could not be read, while they cannot (the row keeps it so the wait survives a pass). */
@@ -367,13 +370,29 @@ function ciClockOf(input: { lastRovaraPushAt: number | undefined; now: number; h
 const recheckOfPending = (now: number, settleEnds: number | undefined): number => (settleEnds !== undefined && settleEnds > now ? settleEnds : now + NO_CI_GRACE_MS);
 
 /**
+ * A settled `none`: the reason says why (absent: the repository has no workflow files). Never a pass. A person's head keeps its clock (`mark`): without it the next read started the wait again, and the row went from `none` back to
+ * `pending` on every other read.
+ */
+const noneReading = (ciBasis: CiReading["ciBasis"], noCiReason: NoCiReason | undefined, mark: { missingSince?: number }): CiReading => ({ ci: "none", ciBasis, failingChecks: [], failingDetails: [], ...(noCiReason === undefined ? {} : { noCiReason }), ...mark });
+
+/**
+ * Owner 2026-12-27: when the wait for a head that has workflow files (or whose files could not be read: "there may be some") ends, if nothing was ever reported on the pull request, the base requires no check and none is marked: its CI
+ * may only be slow to start, so it waits the required-check wait (`CI_REQUIRED_MISSING_AFTER_MS`, the same clock `ciClockOf` gives). Past it the answer is `none` with the reason "nothing ran": never a CI pass, and the words say what
+ * happened, not that the repository has no CI. Undefined where the rule does not apply.
+ */
+function nothingRanEnds(status: ChangeRequestStatus, input: { checksEverSeen: boolean; missingStart: number; requiredCount: number; markedCount: number }): number | undefined {
+  const applies = !input.checksEverSeen && status.headDefinesChecks && !status.targetHasRequiredChecks && input.requiredCount === 0 && input.markedCount === 0;
+  return applies ? input.missingStart + CI_REQUIRED_MISSING_AFTER_MS : undefined;
+}
+
+/**
  * What the head's checks say. The checks that count are the base branch's required ones when it has any, else all of them (`ciBasis`). A required check that has not
  * reported is pending, not passing. "No CI" (`none`) is read only when nothing has ever reported on the pull request, Rovara's push is a full sweep interval old and
  * the head holds no workflow files: anything less is `pending`, so a slow start is never read as "nothing to wait for". The clock is Rovara's push, or for a head a person pushed (or no recorded push) the first time the head was seen. A pull
  * request that had checks before stays `pending` while none report (its CI may only be slow to start: `none` there would let a merge through before they report). Checks that cannot be read (`checksUnavailable`, or checks that exist but none can be
  * counted) are `pending` for `CI_UNREADABLE_AFTER_MS` from `unreadableSince` (the first time they were seen unreadable on this head; `now` when not given), then `unreadable`: never `pending` forever, never `passing`.
  */
-export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boolean; lastRovaraPushAt: number | undefined; now: number; unreadableSince?: number | undefined; headByRovara?: boolean | undefined; missingSince?: number | undefined; marked?: ReadonlyArray<{ name: string; source?: string | undefined }> | undefined }): CiReading {
+export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boolean; lastRovaraPushAt: number | undefined; now: number; unreadableSince?: number | undefined; headByRovara?: boolean | undefined; missingSince?: number | undefined; marked?: ReadonlyArray<{ name: string; source?: string | undefined }> | undefined; keptNoCiReason?: NoCiReason | undefined }): CiReading {
   const ciBasis = status.targetHasRequiredChecks ? "required" as const : "all_checks" as const;
   // TE-E0 option A: the checks the customer marked always count, are waited for on their own clock (never the 15-minute "not reported" one), and keep CI pending until they report. With none marked, nothing below changes.
   const marked = input.marked ?? [];
@@ -396,7 +415,11 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
     // before keeps waiting: its CI exists and may be slow to start, and `none` would let the merge press through before it reports.
     const nothingToWait = !input.checksEverSeen && !status.headDefinesChecks && required.length === 0;
     const settleEnds = missingStart + NO_CI_GRACE_MS;
-    if (nothingToWait && marked.length === 0 && settleEnds <= input.now) return { ci: "none", ciBasis, failingChecks: [], failingDetails: [] };
+    // `keptNoCiReason`: the row already settled "nothing ran" for this very head, so the answer keeps its reason (a settled answer is never changed by a read that shows nothing new).
+    if (nothingToWait && marked.length === 0 && settleEnds <= input.now) return noneReading(ciBasis, input.keptNoCiReason, missingMark);
+    // Owner 2026-12-27: a head with workflow files (or whose files could not be read) that nothing has reported on waits the required-check wait, then reads `none` with the reason "nothing ran" (`nothingRanEnds`).
+    const ranEnds = nothingRanEnds(status, { ...input, missingStart, requiredCount: required.length, markedCount: marked.length });
+    if (ranEnds !== undefined && ranEnds <= input.now) return noneReading(ciBasis, "nothing_ran", missingMark);
     // TE-B5: a required check and nothing reported at all for a whole wait after Rovara's push: a workflow that never started, or a check no app runs.
     if (required.length > 0) {
       const missingAt = missingStart + CI_REQUIRED_MISSING_AFTER_MS;
@@ -404,7 +427,7 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
       return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], recheckAt: missingAt, ...missingMark };
     }
     // Every pending read names a time to look again: the end of the no-CI wait while that runs, else one wait from now, so the row is fresh again in a few minutes and never joins the overdue queue with no time set.
-    return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], recheckAt: recheckOfPending(input.now, nothingToWait ? settleEnds : undefined), ...missingMark };
+    return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], recheckAt: ranEnds ?? recheckOfPending(input.now, nothingToWait ? settleEnds : undefined), ...missingMark };
   }
   // A check counts when the host says the target requires it for this change request, or when a protection rule names it (the name is the fallback when `isRequired` says nothing).
   const counted = ciBasis === "required" ? status.checks.filter((check) => check.required || required.some((entry) => meets(entry, check)) || isMarkedCheck(check)) : status.checks;
@@ -439,6 +462,15 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
   if (counted.length === 0) return unreadable();
   const waiting = counted.some((check) => check.state !== "completed" || check.conclusion === "action_required");
   return { ci: waiting ? "pending" : "passing", ciBasis, failingChecks: [], failingDetails: [] };
+}
+
+/**
+ * The CI reading of one pull request's head as the tracking pass takes it: the status with the settled answer applied when the row already said "no CI" for THIS head (`statusKeepingSettledNoCi`), and that answer's reason kept
+ * (`ciNoneReason`), so a later read that shows no check never changes what the row said or why. The tracking item and the pass's own decisions (ready, the standing, the milestone) read this one reading.
+ */
+export function trackedCiOf(status: ChangeRequestStatus, prior: MergeTrackingItem | undefined, input: Omit<Parameters<typeof readCi>[1], "keptNoCiReason">): CiReading {
+  const settledNone = settledNoCiOf(prior, status.headRevision);
+  return readCi(statusKeepingSettledNoCi(status, settledNone), { ...input, ...(settledNone && prior?.ciNoneReason !== undefined ? { keptNoCiReason: prior.ciNoneReason } : {}) });
 }
 
 // ---- the reviews
@@ -528,13 +560,32 @@ export interface TrackingInputs {
 const stateKept = (prior: MergeTrackingItem | undefined, status: ChangeRequestStatus): ChangeRequestStatus["state"] => (prior?.state === "merged" && status.state === "open" ? "merged" : status.state);
 
 /**
- * Where the push clock of a head Rovara pushed starts: the workflow's own pull request time when it records one, else (only the first read of the pull request) the time it opened. A later head of a pull request
- * already read starts at `now` (undefined here).
+ * Where the push clock of a head Rovara pushed starts, when a recorded time can only be THIS head's; undefined otherwise, and the clock then starts at the read (which can only make the wait longer, by the time the read came late).
+ * Both recorded times are the TASK's, not the pull request's: `pullRequestUpdatedAt` is one value for all of its pull requests, and `openedAt` is when the task's first one opened. So they count only on the first read of the task's ONE
+ * pull request, on the head the workflow recorded, with no push under way. Taken for any other head they are an earlier push's, or another repository's: a wait that is over at once, a draft marked ready as "no CI ran" and mergeable seconds
+ * after the push, before its CI could report.
  */
-function pushClockSeedOf(workflow: WorkflowSnapshot, prior: MergeTrackingItem | undefined, openedAt: number | undefined): number | undefined {
-  if (workflow.pullRequestUpdatedAt !== undefined) return Date.parse(workflow.pullRequestUpdatedAt);
-  return prior === undefined ? openedAt : undefined;
+function pushClockSeedOf(input: Pick<TrackingInputs, "task" | "pullRequest" | "status" | "prior" | "openedAt">): number | undefined {
+  const { workflow } = input.task;
+  const recordedHere = input.prior === undefined && (workflow.pullRequests ?? []).length === 1 && input.pullRequest.headSha === input.status.headRevision && !rovaraPushPending(workflow);
+  if (!recordedHere) return undefined;
+  return workflow.pullRequestUpdatedAt === undefined ? input.openedAt : Date.parse(workflow.pullRequestUpdatedAt);
 }
+
+/**
+ * The push clock of a head that was read as a person's and is now recorded as Rovara's ("That push was mine after all"): when that head was first seen, or `now` where the row does not say. The row's `lastRovaraPushAt` is still the push of
+ * an EARLIER head there, and a wait counted from it is over at once: the draft was marked ready, as "no CI ran", a minute after the push. Undefined for any other read.
+ */
+function pushRecordedLateAt(prior: MergeTrackingItem | undefined, head: string, headByRovara: boolean, now: number): number | undefined {
+  if (!headByRovara || prior === undefined || prior.headSha !== head || prior.headByRovara) return undefined;
+  return Math.min(missingSinceOf(prior, head) ?? now, now);
+}
+
+/** The push clock the row holds, when it holds one. */
+const priorPushAt = (prior: MergeTrackingItem | undefined): number | undefined => (prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt));
+
+/** The push clock of a head Rovara just pushed: the recorded time (`seed`) when it reads and is not in the future; else `now`. */
+const newPushAt = (seed: number | undefined, now: number): number => (seed !== undefined && Number.isFinite(seed) && seed > 0 && seed <= now ? seed : now);
 
 /** When the pull request opened, from its tracking row: the row is written when Rovara publishes the pull request. Undefined when the row has no readable time. */
 function openedAtOf(row: Record<string, unknown> | undefined): number | undefined {
@@ -542,26 +593,30 @@ function openedAtOf(row: Record<string, unknown> | undefined): number | undefine
   return Number.isFinite(written) ? written : undefined;
 }
 
+/** What the CI reading puts on the tracking item: the state and its basis, why a `none` is one, and the clocks and names of a wait that is not over. */
+function ciRowFieldsOf(ci: CiReading): Pick<MergeTrackingItem, "ci" | "ciBasis" | "ciNoneReason" | "ciUnreadableSince" | "ciMissingChecks" | "ciMissingSince"> {
+  return {
+    ci: ci.ci, ciBasis: ci.ciBasis, ...(ci.noCiReason === undefined ? {} : { ciNoneReason: ci.noCiReason }), ...(ci.unreadableSince === undefined ? {} : { ciUnreadableSince: new Date(ci.unreadableSince).toISOString() }),
+    ...(ci.missingChecks === undefined || ci.missingChecks.length === 0 ? {} : { ciMissingChecks: ci.missingChecks }), ...(ci.missingSince === undefined ? {} : { ciMissingSince: new Date(ci.missingSince).toISOString() }),
+  };
+}
+
 /** The tracking item for what GitHub says now, without its version, digest and read time. Everything the pass does not decide (nudges, syncs, the merge claim, ...) is kept from `prior`. */
 export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingItem, "version" | "decisionDigest" | "observedAt"> {
   const { task, pullRequest, status, prior, now } = input;
   const headByRovara = readHeadByRovara({ prior: prior?.headByRovara, head: status.headRevision, recorded: [pullRequest.headSha, input.recordedHead], pushPending: rovaraPushPending(task.workflow) });
   const newRovaraHead = headByRovara && (prior === undefined || prior.headSha !== status.headRevision);
-  const updatedAt = pushClockSeedOf(task.workflow, prior, input.openedAt);
-  const lastRovaraPushAt = newRovaraHead
-    ? (updatedAt !== undefined && Number.isFinite(updatedAt) && updatedAt <= now && updatedAt > Date.parse(prior?.lastRovaraPushAt ?? "1970-01-01T00:00:00.000Z") ? updatedAt : now)
-    : prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt);
+  const lastRovaraPushAt = newRovaraHead ? newPushAt(pushClockSeedOf(input), now) : pushRecordedLateAt(prior, status.headRevision, headByRovara, now) ?? priorPushAt(prior);
   const checksEverSeen = prior?.checksEverSeen === true || status.checks.length > 0;
   // The wait for unreadable checks is kept on the row, for this head only: a new head's checks are a new read.
-  // The row already said "no CI" for this very head and nothing has ever reported on the pull request: that answer stays (`readCi`) until a check of the customer's, a new head or a required check says otherwise.
-  const settledNone = settledNoCiOf(prior, status.headRevision);
-  const ci = readCi(statusKeepingSettledNoCi(status, settledNone), { checksEverSeen, lastRovaraPushAt, now, unreadableSince: unreadableSinceOf(prior, status.headRevision), headByRovara, missingSince: missingSinceOf(prior, status.headRevision), ...(input.marked === undefined ? {} : { marked: input.marked }) });
+  // The row already said "no CI" for this very head and nothing has ever reported on the pull request: that answer stays (`trackedCiOf`) until a check of the customer's, a new head or a required check says otherwise.
+  const ci = trackedCiOf(status, prior, { checksEverSeen, lastRovaraPushAt, now, unreadableSince: unreadableSinceOf(prior, status.headRevision), headByRovara, missingSince: missingSinceOf(prior, status.headRevision), ...(input.marked === undefined ? {} : { marked: input.marked }) });
   const today = new Date(now).toISOString().slice(0, 10);
   const reAsked = (prior?.review === "changes_requested" || prior?.review === "approved") && input.reviews.review === "requested";
   return {
     orgId: task.orgId, taskId: task.taskId, repositoryId: pullRequest.repositoryId, number: pullRequest.number,
     headSha: status.headRevision, draft: status.draft, state: stateKept(prior, status), baseBranch: status.targetBranch,
-    ci: ci.ci, ciBasis: ci.ciBasis, ...(ci.unreadableSince === undefined ? {} : { ciUnreadableSince: new Date(ci.unreadableSince).toISOString() }), ...(ci.missingChecks === undefined || ci.missingChecks.length === 0 ? {} : { ciMissingChecks: ci.missingChecks }), ...(ci.missingSince === undefined ? {} : { ciMissingSince: new Date(ci.missingSince).toISOString() }), checksEverSeen, failingChecks: ci.failingChecks,
+    ...ciRowFieldsOf(ci), checksEverSeen, failingChecks: ci.failingChecks,
     review: input.reviews.review, ...(input.reviews.approval === undefined ? {} : { approval: input.reviews.approval }),
     branch: readBranch(status), hostHold: readHostHold(status, { review: input.reviews.review, ci: ci.ci }), headByRovara,
     ...(lastRovaraPushAt === undefined ? {} : { lastRovaraPushAt: new Date(lastRovaraPushAt).toISOString() }),
@@ -668,7 +723,7 @@ const isAgentXError = (error: unknown): error is AgentXError => error instanceof
 const inertLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}@]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 200);
 
 /** What the "ready for review" line says of the CI when there is none to name (or it could not be read). */
-const readyCiWords = (ci: MergeTrackingItem["ci"]): string => (ci === "none" ? ` ${NO_CI_OWN_CHECKS_WORDS}` : ci === "unreadable" ? ` ${CI_STATE_WORDS.unreadable}.` : "");
+const readyCiWords = (ci: MergeTrackingItem["ci"], noCiReason: NoCiReason | undefined): string => (ci === "none" ? ` ${noCiOwnChecksWords(noCiReason)}` : ci === "unreadable" ? ` ${CI_STATE_WORDS.unreadable}.` : "");
 
 /**
  * The autonomy the deciders run under for this task (the frozen recipe's with its digest, else the host's, else `prepare`). Round 3 (review F2): a setting that cannot be read fails closed for THIS decision only: the deciders
@@ -778,7 +833,7 @@ async function withinProofTime<T>(read: () => Promise<T>, fallback: T): Promise<
  */
 async function headStandingOf(
   deps: MergeTrackingDependencies,
-  input: { task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }; pullRequest: { repositoryId: string; number: number }; status: ChangeRequestStatus; ci: MergeTrackingItem["ci"]; ciMode: ProjectCiMode; judged: boolean; headByRovara: boolean },
+  input: { task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }; pullRequest: { repositoryId: string; number: number }; status: ChangeRequestStatus; ci: MergeTrackingItem["ci"]; noCiReason?: NoCiReason | undefined; ciMode: ProjectCiMode; judged: boolean; headByRovara: boolean },
 ): Promise<{ standing: MergeStanding | undefined; demote?: (prior: MergeStanding) => MergeStanding | undefined }> {
   const { task, pullRequest, status } = input;
   if (deps.standingFacts === undefined) return { standing: undefined };
@@ -790,7 +845,7 @@ async function headStandingOf(
   const taskWaits = task.closedAt === undefined && task.releasedAt === undefined && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
   const { unreadAll, ...readFacts } = taskFacts;
   const facts: MergeStandingFacts = {
-    ...readFacts, taskWaits, judged: input.judged, ci: input.ci, ciMode: input.ciMode, fullSuite: extra?.fullSuite ?? "not_needed",
+    ...readFacts, taskWaits, judged: input.judged, ci: input.ci, ...(input.noCiReason === undefined ? {} : { noCiReason: input.noCiReason }), ciMode: input.ciMode, fullSuite: extra?.fullSuite ?? "not_needed",
     ...(problem === undefined ? {} : { problem }), ...(agentRerunOf(task.workflow) === undefined ? {} : { agentRerun: agentRerunOf(task.workflow) }),
   };
   const standing = computeMergeStanding(facts);
@@ -1040,7 +1095,7 @@ async function trackOne(
   // What does not depend on the reviews comes first: whether to mark ready needs only the checks and the head. The effects come before the reviews' permission lookups so
   // that a pass that runs out of requests there has already done what it could.
   const early = reviewsOf({ review: "not_requested" });
-  const ci = readCi(status, {
+  const ci = trackedCiOf(status, prior, {
     checksEverSeen: early.checksEverSeen, lastRovaraPushAt: early.lastRovaraPushAt === undefined ? undefined : Date.parse(early.lastRovaraPushAt), now,
     unreadableSince: early.ciUnreadableSince === undefined ? undefined : Date.parse(early.ciUnreadableSince),
     headByRovara: early.headByRovara, missingSince: early.ciMissingSince === undefined ? undefined : Date.parse(early.ciMissingSince),
@@ -1153,7 +1208,7 @@ async function trackOne(
     }
     // Batch A L1: the head's ONE merge standing, computed once from what this pass wrote, stored on the head's record, and the "Rovara" Check kept showing it (best effort: it never fails the pass).
     const judged = (readyToSay || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
-    const { standing, demote } = await headStandingOf(deps, { task, pullRequest, status, ci: ci.ci, ciMode, judged, headByRovara: fields.headByRovara });
+    const { standing, demote } = await headStandingOf(deps, { task, pullRequest, status, ci: ci.ci, noCiReason: ci.noCiReason, ciMode, judged, headByRovara: fields.headByRovara });
     await syncSummaryCheck({
       store: deps.bookStore ?? deps.store, now: deps.now, source: deps.summaryCheck ?? STANDING_ONLY,
       stillWaits: () => stillWaitsFresh(deps, task.taskId),
@@ -1272,7 +1327,7 @@ async function trackOne(
     if (justReady) {
       const read = await readVerdict(deps.verdict, { task, repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: status.headRevision });
       const index = Math.max(0, (task.workflow.pullRequests ?? []).findIndex((entry) => entry.repositoryId === pullRequest.repositoryId && entry.number === pullRequest.number));
-      const readyText = `Rovara marked ${inertLine(pullRequest.repositoryId)} pull request ${String(pullRequest.number)} ready for review.${readyCiWords(ci.ci)}`;
+      const readyText = `Rovara marked ${inertLine(pullRequest.repositoryId)} pull request ${String(pullRequest.number)} ready for review.${readyCiWords(ci.ci, ci.noCiReason)}`;
       // The heading (fixed words and counts) goes in only when the milestone's own schema takes it, so words can never stop a pull request from being marked ready.
       const heading = read !== undefined && CodeMilestoneSchema.shape.verdict.safeParse(read.heading).success && `${readyText} ${read.heading}.`.length <= 500 ? read.heading : undefined;
       const readyBase = heading === undefined ? readyText : `${readyText} ${heading}.`;

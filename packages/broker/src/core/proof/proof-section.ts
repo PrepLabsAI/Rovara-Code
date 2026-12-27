@@ -75,7 +75,7 @@ export interface ProofContext {
   testReviewOwed?: readonly string[] | undefined;
   /** OP-REPOS 1225: checks recorded after the reviews' earlier clock had ended (`test-review-run.ts` `lateChecksAfterEnd`): a requirement that reads Proven is not held for `testReviewOwed`. Set on every read; absent: held as always. */
   testReviewOwedKeepsProven?: true | undefined;
-  /** OP-HOLD 1225 (hole 5): the task has ended (merged, closed, released: `review-owed.ts` `taskHasEnded`), so a test review never asked will never be: it reads "Couldn't check", never "being reviewed" (`withEndedReviews`). Set on every read; absent: not ended. */
+  /** OP-HOLD 1225 (hole 5): the task has ended (merged or closed: `review-owed.ts` `taskHasEnded`), so a test review never asked will never be: it reads "Couldn't check", never "being reviewed" (`withEndedReviews`). Set on every read; absent: not ended. */
   taskEnded?: true | undefined;
   /**
    * OP-HOLD 1225 (second review, rule A): the requirements whose review was never answered when the hold's bound ended with the code still unverified (the pull request exists, the verify never took): they read "Couldn't check" (the
@@ -389,7 +389,7 @@ function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefine
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }, couldntRunReasonsOf(proof?.ledger ?? [])), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...signedInMeasureInputOf(plan, { rows: proof?.signedInMeasureRows, reviews: proof?.signedInMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY }, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
-  }), proof?.visionReads, plan, proof?.visionOwed), plan, proof?.testReviewOwed ?? proof?.testReviewNeverAsked, proof?.testReviewOwedKeepsProven === true), proof?.taskEnded === true || proof?.testReviewNeverAsked !== undefined || taskHasEnded({}, workflow));
+  }), proof?.visionReads, plan, proof?.visionOwed), plan, proof?.testReviewOwed ?? proof?.testReviewNeverAsked, proof?.testReviewOwedKeepsProven === true), proof?.taskEnded === true || proof?.testReviewNeverAsked !== undefined || taskHasEnded({}, workflow), proof?.taskEnded === true || taskHasEnded({}, workflow));
 }
 
 const requirementMaxOf = (level: number): number => (level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300);

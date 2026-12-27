@@ -107,7 +107,7 @@ export interface WorkflowSubjectOptions {
   /**
    * A rule of the document's own that must hold before the decision is applied (the design review's: a design with an open blocker is approved only with a one-line reason). Throws `SubjectRefusal`. Runs for every verified approver's decision, on the state the gate loaded.
    */
-  checkDecision?: (context: { task: Record<string, unknown>; workflow: WorkflowSnapshot; attempt: DecisionAttempt; /** Every verified approver, the first being the one the decision is recorded under. */ approvers: readonly Principal[] }) => void | Promise<void>;
+  checkDecision?: (context: { task: Record<string, unknown>; workflow: WorkflowSnapshot; attempt: DecisionAttempt; /** Every verified approver, the first being the one the decision is recorded under. */ approvers: readonly Principal[]; /** The tier the document was graded at (`riskOf`), the broker's own. */ risk?: DecisionRisk | undefined }) => void | Promise<void>;
   /** Task fields written in the SAME update as the decision (they ride the task's own write, so they cannot be added as extra items). Used to freeze the task's limit at plan approval. */
   /** The workflow the decision writes, when the host has more to say of it (design review's second decision point turns the review on as the requirements are approved). Runs after the engine answered; the result is what is committed. */
   afterDecision?: (context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt }) => Promise<WorkflowSnapshot>;
@@ -282,7 +282,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       if (first === undefined || actors.some((entry) => entry === undefined)) throw notTheApprover();
       const actor = first.actor;
       const approver = approvers[0]!;
-      await options.checkDecision?.({ task, workflow, attempt, approvers });
+      await options.checkDecision?.({ task, workflow, attempt, approvers, risk: loaded.request.risk });
       const given = (attempt.details ?? {}) as WorkflowDecisionDetails;
       // The plan's own decisions and what it says of needing no change come from the stored document the decision binds, never from what a surface sent: the surface's copies are dropped. A structured plan
       // that cannot be read back is refused when it is approved or answered (fail closed): an approval is never recorded for bytes nobody could check.

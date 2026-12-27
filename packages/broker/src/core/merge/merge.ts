@@ -46,6 +46,7 @@ import {
   type MergeResult,
   type MergeRisk,
   type MergeTrackingItem,
+  type NoCiReason,
   type MergeOrderView,
   type MergeView,
   type OrgId,
@@ -70,7 +71,7 @@ import { codeOwnerVerdict, type CodeOwnerVerdict } from "./code-owners.js";
 import { boundCommits, readTierInput, type TierReadTarget } from "./change-tier-read.js";
 import { growthOwedOf, owedLevelOfFlow } from "./grown-owed.js";
 import { approvalReviewsOf, changeRequestRef, changedPathsOf, isHostRateLimit, type ConsumerRepository, type RepositoryResolver } from "./host-port.js";
-import { DEFAULT_CI_MODE, PERMISSION_LOOKUPS_MAX, ciAllowsMerge, ciCountsAsPassing, readBranch, readCi, tracksMerge, missingSinceOf, unreadableSinceOf, type ProjectCiMode } from "./merge-tracking.js";
+import { DEFAULT_CI_MODE, PERMISSION_LOOKUPS_MAX, ciAllowsMerge, ciCountsAsPassing, readBranch, trackedCiOf, tracksMerge, missingSinceOf, unreadableSinceOf, type ProjectCiMode } from "./merge-tracking.js";
 import type { MergePeople } from "./people.js";
 import { heldAfterHalfMerge, mergeOrderOf, mergeOrderStateLines, MERGE_ORDER_WORDS, type MergeOrder } from "./merge-order.js";
 import { draftStateOf } from "./draft-reason.js";
@@ -94,6 +95,8 @@ export interface MergePullRequestFacts {
   draft: boolean;
   baseBranch: string;
   ci: MergeTrackingItem["ci"];
+  /** Why `ci` is `none` when it is "nothing ran on this pull request" and not "no CI on this repository" (the tracking item's `ciNoneReason`): the refusals say which. */
+  noCiReason?: NoCiReason | undefined;
   branch: "up_to_date" | "behind" | "conflicted" | "unknown";
   /** GitHub itself calls the branch behind (it does so only for a base that requires up-to-date branches). */
   behindRequired: boolean;
@@ -214,9 +217,15 @@ function approvalGate(approval: HumanApproval, repository: string, input: Readin
 }
 
 /** What a no-CI pull request waiting for Rovara's own checks says: the reviews a grown change owes when there are any (they are why it still waits), else the general promise. */
-type NoCiWords = { draft: string; pending: string };
+type NoCiWords = { draft: string; pending: string; newHead: string };
 const MARK_READY_YOURSELF = "You can also mark it ready on GitHub.";
-const noCiWordsOf = (owedWords: string | undefined): NoCiWords => ({ draft: owedWords === undefined ? M.draftNoCi : `${owedWords} ${MARK_READY_YOURSELF}`, pending: owedWords ?? M.noCi });
+const noCiWordsOf = (owedWords: string | undefined, reason: NoCiReason | undefined): NoCiWords => {
+  const ran = reason === "nothing_ran";
+  return { draft: owedWords === undefined ? (ran ? M.draftNoCiRan : M.draftNoCi) : `${owedWords} ${MARK_READY_YOURSELF}`, pending: owedWords ?? (ran ? M.noCiRan : M.noCi), newHead: ran ? M.noCiNewHeadRan : M.noCiNewHead };
+};
+
+/** The fact the refusals read: why a settled `none` is one (nothing when it says "no CI on this repository"). */
+const noCiReasonOf = (reason: NoCiReason | undefined): Pick<MergePullRequestFacts, "noCiReason"> => (reason === undefined ? {} : { noCiReason: reason });
 
 /** A draft's refusal: the reason Rovara is not taking it out of draft when one is recorded, else (no CI at all says so) the general words. */
 const draftRefusal = (pr: MergePullRequestFacts, noCi: NoCiWords): string => pr.readyHold !== undefined ? M.readyHeld(pr.readyHold) : pr.ci === "none" ? noCi.draft : pr.draftWhy ?? M.draft;
@@ -227,7 +236,7 @@ function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, own
   if (pr.ci === "required_missing") return M.requiredMissing;
   if (pr.draft) return draftRefusal(pr, noCi);
   // The hosted Merge needs a CI pass; where the repository has no CI at all, Rovara's own checks and reviews having passed on this code is the pass there is (MARK-READY round 2, owner 2026-11-30).
-  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && own === "passed"))) return pr.ci === "none" ? (own === "other_head" ? M.noCiNewHead : noCi.pending) : M.checks;
+  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && own === "passed"))) return pr.ci === "none" ? (own === "other_head" ? noCi.newHead : noCi.pending) : M.checks;
   return undefined;
 }
 
@@ -270,7 +279,7 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
     const approval = input.approvals.get(key) ?? { approved: false as const, reason: "none" as const };
     const owner = codeOwnerRefusal(input.codeOwners?.get(key));
     const approvalWords = approvalGate(approval, pr.repositoryId, input);
-    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksOf(input.workflow, pr), noCiWordsOf(input.growthOwedWords));
+    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksOf(input.workflow, pr), noCiWordsOf(input.growthOwedWords, pr.noCiReason));
     const reason = pr.state !== "open" ? M.notOpen
       : input.recordedBases.get(key) !== pr.baseBranch ? M.baseChanged(pr.baseBranch)
       : checks !== undefined ? checks
@@ -394,7 +403,7 @@ const storedHoldOn = (item: MergeTrackingItem | undefined, head: string): Pick<M
 
 export function factsFromItem(item: MergeTrackingItem, behindRequired = false): MergePullRequestFacts {
   const why = draftStateOf(item)?.words;
-  return { repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, state: item.state, draft: item.draft, baseBranch: item.baseBranch, ci: item.ci, branch: item.branch, behindRequired, ...(item.readyHold === undefined ? {} : { readyHold: item.readyHold }), ...(why === undefined ? {} : { draftWhy: why }) };
+  return { repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, state: item.state, draft: item.draft, baseBranch: item.baseBranch, ci: item.ci, branch: item.branch, behindRequired, ...noCiReasonOf(item.ciNoneReason), ...(item.readyHold === undefined ? {} : { readyHold: item.readyHold }), ...(why === undefined ? {} : { draftWhy: why }) };
 }
 
 /** The approval merge tracking stored for a pull request, judged by the same rules: it holds only the latest approval of a person with write access. */
@@ -825,10 +834,11 @@ async function mergeableNow(
     hostHolds.push(hostHoldOf(status));
     if (status.state !== "merged" && status.headRevision !== wanted[index]!.headSha) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
     const item = items.get(key);
-    const ci = readCi(status, { checksEverSeen: item?.checksEverSeen ?? status.checks.length > 0, lastRovaraPushAt: item?.lastRovaraPushAt === undefined ? undefined : Date.parse(item.lastRovaraPushAt), now: deps.now(), unreadableSince: unreadableSinceOf(item, status.headRevision), headByRovara: item?.headByRovara, missingSince: missingSinceOf(item, status.headRevision) });
+    // The same reading as the tracking pass takes (a settled "no CI" for this head, and its reason, are kept), so the press and the view's "ready" never disagree about the CI.
+    const ci = trackedCiOf(status, item, { checksEverSeen: item?.checksEverSeen ?? status.checks.length > 0, lastRovaraPushAt: item?.lastRovaraPushAt === undefined ? undefined : Date.parse(item.lastRovaraPushAt), now: deps.now(), unreadableSince: unreadableSinceOf(item, status.headRevision), headByRovara: item?.headByRovara, missingSince: missingSinceOf(item, status.headRevision) });
     facts.push({
       repositoryId: entry.repositoryId, number: entry.number, headSha: status.headRevision, state: status.state, draft: status.draft, baseBranch: status.targetBranch,
-      ci: ci.ci, branch: readBranch(status), behindRequired: status.mergeableState === "behind",
+      ci: ci.ci, ...noCiReasonOf(ci.noCiReason), branch: readBranch(status), behindRequired: status.mergeableState === "behind",
       ...storedHoldOn(item, status.headRevision),
     });
     const approval = await approvalFromStatus(deps, { home, scope, orgId: task.orgId, status, syncedFrom: entry.syncedFrom, ciPassing: ciCountsAsPassing(ci.ci, ciMode), requesters, allowSelfApproval: settings.allowSelfApproval, permissions });

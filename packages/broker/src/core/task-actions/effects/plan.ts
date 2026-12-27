@@ -8,6 +8,7 @@ import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PlanFacts, PressContext, Performed } from "../types.js";
 import { inert, listOf, textOf } from "./values.js";
 import { taskIsOpen } from "./moves.js";
+import { typedApprovalReason } from "../../design-review/approval.js";
 
 /** What a plan decision refused for, as the registry's reasons: the gate's own words are never shown. */
 const REFUSAL_REASON: Record<string, "stale" | "not_yours" | "not_offered"> = {
@@ -89,7 +90,7 @@ const highDecidedBy = (host: { decidesHighRisk?: true | undefined } | undefined,
 const highRiskDecided = (env: ActionEnv, facts: PlanFacts | undefined): boolean => highDecidedBy(env.plan, facts);
 
 /** The words of the line on why and of the run limit's acceptance. */
-export const REASON_WORDS = { blocker: "A line on why (this design has an open blocker)", high: "A line on why you approve this high risk plan" } as const;
+export const REASON_WORDS = { blocker: "A line on why (this design has an open blocker)", high: "A line on why you approve this high risk plan", highDesign: "A line on why you approve this high risk design" } as const;
 const limitWords = (proposed: number): string => `Accept a run limit of ${dollars(proposed)}`;
 
 /**
@@ -111,7 +112,7 @@ export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | 
   const inputs: ApprovalInput[] = [];
   if (facts !== undefined) {
     if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true });
-    else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.high, required: true });
+    else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: facts.design === true ? REASON_WORDS.highDesign : REASON_WORDS.high, required: true });
     if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true, value: LEFT_OUT_VALUE });
     if (raisesLimit(facts)) inputs.push({ id: "limit_ack", kind: "tick", label: limitWords(facts.runLimit!.proposedUsd), required: true, value: String(facts.runLimit!.proposedUsd) });
   }
@@ -177,10 +178,10 @@ function approvalConfirm(facts: PlanFacts, proposed: number | undefined, high: b
   const lines = [
     `Risk: ${facts.risk}.`, ...facts.riskReasons.slice(0, 5).map((reason) => `- ${inert(reason, 120)}`),
     ...(proposed === undefined ? [] : [`Run limit now: ${facts.runLimit!.currentUsd === undefined ? "none" : dollars(facts.runLimit!.currentUsd)}. Approving sets it to ${dollars(proposed)}.`]),
-    ...(facts.filesTouched === undefined ? [] : [`Files this plan touches: ${String(facts.filesTouched)}.`]),
+    ...(facts.filesTouched === undefined ? [] : [`Files this ${facts.design === true ? "design" : "plan"} touches: ${String(facts.filesTouched)}.`]),
     ...(facts.next === undefined ? [] : [`Approving starts: ${inert(facts.next, 160)}`]),
   ];
-  const confirm: ConfirmLines = { title: high ? "Approve a high risk plan" : "Approve and raise the run limit", lines, button: "Approve", danger: high };
+  const confirm: ConfirmLines = { title: high ? (facts.design === true ? "Approve a high risk design" : "Approve a high risk plan") : "Approve and raise the run limit", lines, button: "Approve", danger: high };
   return { confirm, bound: high ? { risk: facts.risk, ...(proposed === undefined ? {} : { limit: proposed }) } : { limit: proposed } };
 }
 
@@ -199,9 +200,13 @@ function trustedChecksOf(ctx: PressContext): string[] {
   return trusted;
 }
 
-/** The line on why, which a design with an open blocker and a high risk plan the host decides cannot be approved without. */
+/**
+ * The line on why, which a design with an open blocker and a high risk plan or design the host decides cannot be approved without. The web's own fixed words (`WEB_APPROVAL_REASON`) are no line on why (the design gate ignores them too),
+ * so they cannot stand in for it. Where none is asked, whatever was typed is passed on and the approval gate judges it by its one rule (`designApprovalReason`).
+ */
 function approvalReason(inputs: readonly ApprovalInput[], values: ActionValues): string {
-  const reason = textOf(values, "reason");
+  const typed = textOf(values, "reason");
+  const reason = needs(inputs, "reason") ? (typedApprovalReason(typed) ?? "") : typed;
   if (needs(inputs, "reason") && reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "a line on why is needed", { reason: "needs_input", writes: "none" });
   return reason;
 }
