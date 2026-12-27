@@ -2,7 +2,8 @@
 // request that was stuck long before the rule existed.
 import { describe, expect, it } from "vitest";
 import type { ChangeRequestStatus, CodeHost } from "../../packages/contracts/src/index.js";
-import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, prepareMerge, trackPullRequest, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/index.js";
+import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, plain, prepareMerge, trackPullRequest, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/index.js";
+import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import type { FakeHostModel } from "@agentx/broker/fakes";
 import { CLOCK, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner } from "../support/merge-world.js";
 
@@ -136,5 +137,59 @@ describe("a second push read before the workflow records it", () => {
     w.now.value = pushedAt + wait + 10_000;
     await trackPullRequest(at(head), TASK_ID);
     expect(await row()).toMatchObject({ ci: "none", draft: false });
+  });
+});
+
+// Kills: a first read that takes a time of the TASK (when its first pull request opened, or its last recorded push) for a head it does not belong to: the wait was over at once.
+describe("the first read of a pull request never takes another push's time", () => {
+  const HOURS = 60 * 60_000;
+  const digest = "c".repeat(64);
+  const passed = { candidate: { digest, repositories: [] }, verification: { candidateDigest: digest, results: [], reviewOnly: true }, reviews: [] };
+  const iso = (ms: number): string => new Date(ms).toISOString();
+  const opened = { ...recoveryRowKey(TASK_ID), entityType: "WORKFLOW_MERGE_RECOVERY", taskId: TASK_ID, kind: "tracking", createdAt: iso(CLOCK), updatedAt: iso(CLOCK), attempts: 0, nextAttemptAt: CLOCK };
+
+  it.each([["nothing recorded", undefined], ["an older push recorded", CLOCK + HOURS]] as const)("a second repository's pull request opened two hours later waits its own time: %s", async (_name, recorded) => {
+    const w = await mergeWorld({ codeHost: host(true), pullRequests: [{ repositoryId: "app", number: 1 }, { repositoryId: "web", number: 1 }] });
+    await w.store.put({ item: plain(opened) });
+    const [first, second] = [w.prs[0]!, w.prs[1]!];
+    for (const pr of [first, second]) { pr.model.setChecks(pr.head, []); pr.model.getChangeRequest(String(pr.number)).draft = true; }
+    const both = (await w.task()).workflow.pullRequests!;
+    await w.setWorkflow({ stage: "PULL_REQUEST", state: "READY", pullRequests: [both[0]!], ...(recorded === undefined ? {} : { pullRequestUpdatedAt: iso(recorded) }) });
+    w.now.value = CLOCK + 1_000;
+    await trackPullRequest(w.tracking, TASK_ID);
+    const openedAt = CLOCK + 2 * HOURS;
+    await w.setWorkflow({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: both, ...passed });
+    for (const at of [openedAt + 5_000, openedAt + WAIT - 1_000]) {
+      w.now.value = at;
+      await trackPullRequest(w.tracking, TASK_ID);
+      expect(await w.trackingOf(second), iso(at)).toMatchObject({ ci: "pending", draft: true });
+      expect(second.model.getChangeRequest(String(second.number)).draft).toBe(true);
+    }
+    const deps = { ...w.deps, requirePassingCi: true };
+    await expect((async () => pressAsOwner(deps, await prepareMerge(deps, { taskId: TASK_ID, requestId: w.requestId(), orderOverride: true })))()).rejects.toThrow();
+    expect(second.model.getChangeRequest(String(second.number)).state).not.toBe("merged");
+    w.now.value = openedAt + WAIT + 10_000;
+    await trackPullRequest(w.tracking, TASK_ID);
+    expect(await w.trackingOf(second)).toMatchObject({ ci: "none", ciNoneReason: "nothing_ran" });
+  });
+
+  it("a first read that comes hours late, on a second push not recorded yet, waits from that read", async () => {
+    const { w, pr, row } = await worldOf(true);
+    await w.store.put({ item: plain(opened) });
+    const id = String(pr.number);
+    const pushedAt = CLOCK + 2 * HOURS;
+    await w.setWorkflow({ stage: "PULL_REQUEST", state: "RUNNING" });
+    const next = pr.model.commit(pr.model.getChangeRequest(id).sourceBranch, { "src/a.ts": "export const a = 9;\n" });
+    pr.model.setChecks(next, []);
+    w.now.value = pushedAt + 1_000;
+    await trackPullRequest(w.tracking, TASK_ID);
+    const entry = (await w.task()).workflow.pullRequests![0]!;
+    await w.setWorkflow({ stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequestUpdatedAt: iso(pushedAt + 5_000), pullRequests: [{ ...entry, headSha: next }] });
+    for (const at of [pushedAt + 6_000, pushedAt + WAIT - 1_000]) {
+      w.now.value = at;
+      await trackPullRequest({ ...w.tracking, recordedHead: async () => next }, TASK_ID);
+      expect(await row(), iso(at)).toMatchObject({ headSha: next, ci: "pending", draft: true });
+    }
+    expect(pr.model.getChangeRequest(id).draft).toBe(true);
   });
 });

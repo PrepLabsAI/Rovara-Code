@@ -560,13 +560,16 @@ export interface TrackingInputs {
 const stateKept = (prior: MergeTrackingItem | undefined, status: ChangeRequestStatus): ChangeRequestStatus["state"] => (prior?.state === "merged" && status.state === "open" ? "merged" : status.state);
 
 /**
- * Where the push clock of a head Rovara pushed starts on the FIRST read of the pull request: the workflow's own pull request time when it records one, else the time it opened. A later head starts at `now` (undefined here): tracking can
- * read a new head before the workflow records that push, and the recorded time is then the EARLIER push's, a wait that is long over (the draft was marked ready, and could be merged, seconds after the second push). Starting at the read
- * can only make the wait longer, by the time the read came late.
+ * Where the push clock of a head Rovara pushed starts, when a recorded time can only be THIS head's; undefined otherwise, and the clock then starts at the read (which can only make the wait longer, by the time the read came late).
+ * Both recorded times are the TASK's, not the pull request's: `pullRequestUpdatedAt` is one value for all of its pull requests, and `openedAt` is when the task's first one opened. So they count only on the first read of the task's ONE
+ * pull request, on the head the workflow recorded, with no push under way. Taken for any other head they are an earlier push's, or another repository's: a wait that is over at once, a draft marked ready as "no CI ran" and mergeable seconds
+ * after the push, before its CI could report.
  */
-function pushClockSeedOf(workflow: WorkflowSnapshot, prior: MergeTrackingItem | undefined, openedAt: number | undefined): number | undefined {
-  if (prior !== undefined) return undefined;
-  return workflow.pullRequestUpdatedAt === undefined ? openedAt : Date.parse(workflow.pullRequestUpdatedAt);
+function pushClockSeedOf(input: Pick<TrackingInputs, "task" | "pullRequest" | "status" | "prior" | "openedAt">): number | undefined {
+  const { workflow } = input.task;
+  const recordedHere = input.prior === undefined && (workflow.pullRequests ?? []).length === 1 && input.pullRequest.headSha === input.status.headRevision && !rovaraPushPending(workflow);
+  if (!recordedHere) return undefined;
+  return workflow.pullRequestUpdatedAt === undefined ? input.openedAt : Date.parse(workflow.pullRequestUpdatedAt);
 }
 
 /**
@@ -603,7 +606,7 @@ export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingI
   const { task, pullRequest, status, prior, now } = input;
   const headByRovara = readHeadByRovara({ prior: prior?.headByRovara, head: status.headRevision, recorded: [pullRequest.headSha, input.recordedHead], pushPending: rovaraPushPending(task.workflow) });
   const newRovaraHead = headByRovara && (prior === undefined || prior.headSha !== status.headRevision);
-  const lastRovaraPushAt = newRovaraHead ? newPushAt(pushClockSeedOf(task.workflow, prior, input.openedAt), now) : pushRecordedLateAt(prior, status.headRevision, headByRovara, now) ?? priorPushAt(prior);
+  const lastRovaraPushAt = newRovaraHead ? newPushAt(pushClockSeedOf(input), now) : pushRecordedLateAt(prior, status.headRevision, headByRovara, now) ?? priorPushAt(prior);
   const checksEverSeen = prior?.checksEverSeen === true || status.checks.length > 0;
   // The wait for unreadable checks is kept on the row, for this head only: a new head's checks are a new read.
   // The row already said "no CI" for this very head and nothing has ever reported on the pull request: that answer stays (`trackedCiOf`) until a check of the customer's, a new head or a required check says otherwise.
