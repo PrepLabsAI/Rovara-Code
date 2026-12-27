@@ -171,7 +171,8 @@ function recordDecidedRowOf(row: ProofRow, parts: NonNullable<LayoutInput["parts
   const fact = parts.provenIds?.get(row.claimId);
   const text = parts.claimTexts.get(row.claimId) ?? row.requirement;
   if (fact !== undefined) return { id: row.claimId, text, result: "proven" as const, provenBy: fact.method, ...(row.result === "proven" && row.readOnly === true ? { readOnly: true as const } : {}) };
-  if (row.result === "proven" && parts.downgraded?.has(row.claimId) === true) return { id: row.claimId, text, result: parts.downgraded.get(row.claimId)!.failed ? "failed" as const : "passed" as const };
+  // OP-FIX-PROOFWORDS 1227: a downgraded row carries the record's own reason (`shown`), the one its table row and the task page give, never the default sentence of a pass that shows nothing.
+  if (row.result === "proven" && parts.downgraded?.has(row.claimId) === true) return parts.downgraded.get(row.claimId)!.failed ? { id: row.claimId, text, result: "failed" as const } : { id: row.claimId, text, result: "passed" as const, ...shownOf(parts, row.claimId) };
   return undefined;
 }
 
