@@ -369,8 +369,11 @@ function ciClockOf(input: { lastRovaraPushAt: number | undefined; now: number; h
 /** When a pending read with no check is looked at again: the end of the no-CI wait while it is still running (`settleEnds`), else one wait from now, so a row never has no time set. */
 const recheckOfPending = (now: number, settleEnds: number | undefined): number => (settleEnds !== undefined && settleEnds > now ? settleEnds : now + NO_CI_GRACE_MS);
 
-/** A settled `none`: the reason says why (absent: the repository has no workflow files). Never a pass. */
-const noneReading = (ciBasis: CiReading["ciBasis"], noCiReason: NoCiReason | undefined): CiReading => ({ ci: "none", ciBasis, failingChecks: [], failingDetails: [], ...(noCiReason === undefined ? {} : { noCiReason }) });
+/**
+ * A settled `none`: the reason says why (absent: the repository has no workflow files). Never a pass. A person's head keeps its clock (`mark`): without it the next read started the wait again, and the row went from `none` back to
+ * `pending` on every other read.
+ */
+const noneReading = (ciBasis: CiReading["ciBasis"], noCiReason: NoCiReason | undefined, mark: { missingSince?: number }): CiReading => ({ ci: "none", ciBasis, failingChecks: [], failingDetails: [], ...(noCiReason === undefined ? {} : { noCiReason }), ...mark });
 
 /**
  * Owner 2026-12-27: when the wait for a head that has workflow files (or whose files could not be read: "there may be some") ends, if nothing was ever reported on the pull request, the base requires no check and none is marked: its CI
@@ -413,10 +416,10 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
     const nothingToWait = !input.checksEverSeen && !status.headDefinesChecks && required.length === 0;
     const settleEnds = missingStart + NO_CI_GRACE_MS;
     // `keptNoCiReason`: the row already settled "nothing ran" for this very head, so the answer keeps its reason (a settled answer is never changed by a read that shows nothing new).
-    if (nothingToWait && marked.length === 0 && settleEnds <= input.now) return noneReading(ciBasis, input.keptNoCiReason);
+    if (nothingToWait && marked.length === 0 && settleEnds <= input.now) return noneReading(ciBasis, input.keptNoCiReason, missingMark);
     // Owner 2026-12-27: a head with workflow files (or whose files could not be read) that nothing has reported on waits the required-check wait, then reads `none` with the reason "nothing ran" (`nothingRanEnds`).
     const ranEnds = nothingRanEnds(status, { ...input, missingStart, requiredCount: required.length, markedCount: marked.length });
-    if (ranEnds !== undefined && ranEnds <= input.now) return noneReading(ciBasis, "nothing_ran");
+    if (ranEnds !== undefined && ranEnds <= input.now) return noneReading(ciBasis, "nothing_ran", missingMark);
     // TE-B5: a required check and nothing reported at all for a whole wait after Rovara's push: a workflow that never started, or a check no app runs.
     if (required.length > 0) {
       const missingAt = missingStart + CI_REQUIRED_MISSING_AFTER_MS;
@@ -565,6 +568,15 @@ function pushClockSeedOf(workflow: WorkflowSnapshot, prior: MergeTrackingItem | 
   return prior === undefined ? openedAt : undefined;
 }
 
+/**
+ * The push clock of a head that was read as a person's and is now recorded as Rovara's ("That push was mine after all"): when that head was first seen, or `now` where the row does not say. The row's `lastRovaraPushAt` is still the push of
+ * an EARLIER head there, and a wait counted from it is over at once: the draft was marked ready, as "no CI ran", a minute after the push. Undefined for any other read.
+ */
+function pushRecordedLateAt(prior: MergeTrackingItem | undefined, head: string, headByRovara: boolean, now: number): number | undefined {
+  if (!headByRovara || prior === undefined || prior.headSha !== head || prior.headByRovara) return undefined;
+  return Math.min(missingSinceOf(prior, head) ?? now, now);
+}
+
 /** When the pull request opened, from its tracking row: the row is written when Rovara publishes the pull request. Undefined when the row has no readable time. */
 function openedAtOf(row: Record<string, unknown> | undefined): number | undefined {
   const written = typeof row?.["createdAt"] === "string" ? Date.parse(row["createdAt"]) : NaN;
@@ -587,7 +599,7 @@ export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingI
   const updatedAt = pushClockSeedOf(task.workflow, prior, input.openedAt);
   const lastRovaraPushAt = newRovaraHead
     ? (updatedAt !== undefined && Number.isFinite(updatedAt) && updatedAt <= now && updatedAt > Date.parse(prior?.lastRovaraPushAt ?? "1970-01-01T00:00:00.000Z") ? updatedAt : now)
-    : prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt);
+    : pushRecordedLateAt(prior, status.headRevision, headByRovara, now) ?? (prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt));
   const checksEverSeen = prior?.checksEverSeen === true || status.checks.length > 0;
   // The wait for unreadable checks is kept on the row, for this head only: a new head's checks are a new read.
   // The row already said "no CI" for this very head and nothing has ever reported on the pull request: that answer stays (`trackedCiOf`) until a check of the customer's, a new head or a required check says otherwise.
