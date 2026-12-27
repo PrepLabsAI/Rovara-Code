@@ -276,7 +276,7 @@ export type VisionHeldReason = typeof VISION_HELD_REASON;
 /** The held row's sentence (`requirementProofWords` for `VISION_HELD_REASON`). */
 export const VISION_HELD_WORDS = `Not proven yet: ${VISION_PENDING_WORDS}`;
 /**
- * The rule reason of a row that was held for its picture check on a task that has ENDED (merged, closed, released): the check was never run and never will be, so the row is no longer pending on any surface and is never Proven.
+ * The rule reason of a row that was held for its picture check on a task that has ENDED (merged or closed): the check was never run and never will be, so the row is no longer pending on any surface and is never Proven.
  * The hold's end for a row the pass never reached (`review-owed.ts` `withEndedReviews`); a row whose picture check ran keeps what the read says. It is no verdict of a kind, as `VISION_HELD_REASON` is not.
  */
 export const VISION_NOT_RUN_REASON = "picture_check_not_run";

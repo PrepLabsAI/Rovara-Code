@@ -8,6 +8,7 @@ import { REPREPARE_FAILED_TASK, NEVER_STARTED_TASK, requireStartableWorkspace } 
 import { locate } from "../../packages/broker/src/core/build-step/start.js";
 import { retakeItems } from "../../packages/broker/src/core/task-flow/parked-places.js";
 import { iso } from "../../packages/broker/src/core/task-flow/support.js";
+import { taskHasEnded } from "../../packages/broker/src/core/proof/review-owed.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { OPERATION_SK_PREFIX, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -488,6 +489,21 @@ describe("a preparation made again that fails is tried again by the person's nex
     await finish(w, job.operation, prepared);
     expect(await workspaceId(w)).toMatchObject({ status: "READY" });
     expect(await workspaceId(w)).not.toHaveProperty("volumeReleasedAt");
+  });
+
+  it("a fix's preparation made again that fails gives the task's place back (`releasedAt`), and the Retry that then works leaves that mark: the task is still going, never read as ended", async () => {
+    const w = await releasedPullRequestTask();
+    // The owner asks for a fix: the workflow moves again, so the preparation's run takes the place back before it starts.
+    await setWorkflow(w.h, w.taskId, { stage: "IMPLEMENT", state: "READY" });
+    await finish(w, (await startedRePreparation(w)).operation, undefined, "FAILED", "the machine was lost");
+    await requireStartableWorkspace(w.h.deps, await workspaceId(w));
+    await setWorkflow(w.h, w.taskId, {});
+    await finish(w, (await startedRePreparation(w)).operation, prepared);
+    expect(await workspaceId(w)).toMatchObject({ status: "READY" });
+    const task = (await readTask(w.h.deps, w.taskId))!;
+    expect(task.closedAt).toBeUndefined();
+    expect((task as { releasedAt?: string }).releasedAt, "the failure's mark stays").toBeDefined();
+    expect(taskHasEnded(task, task.workflow!)).toBe(false);
   });
 
   it("when the failure's revision could not be written, a waiting step never opens the workspace (it cannot be told from the step that waited); only a person's action does", async () => {

@@ -75,7 +75,7 @@ export interface ProofContext {
   testReviewOwed?: readonly string[] | undefined;
   /** OP-REPOS 1225: checks recorded after the reviews' earlier clock had ended (`test-review-run.ts` `lateChecksAfterEnd`): a requirement that reads Proven is not held for `testReviewOwed`. Set on every read; absent: held as always. */
   testReviewOwedKeepsProven?: true | undefined;
-  /** OP-HOLD 1225 (hole 5): the task has ended (merged, closed, released: `review-owed.ts` `taskHasEnded`), so a test review never asked will never be: it reads "Couldn't check", never "being reviewed" (`withEndedReviews`). Set on every read; absent: not ended. */
+  /** OP-HOLD 1225 (hole 5): the task has ended (merged or closed: `review-owed.ts` `taskHasEnded`), so a test review never asked will never be: it reads "Couldn't check", never "being reviewed" (`withEndedReviews`). Set on every read; absent: not ended. */
   taskEnded?: true | undefined;
   /**
    * OP-HOLD 1225 (second review, rule A): the requirements whose review was never answered when the hold's bound ended with the code still unverified (the pull request exists, the verify never took): they read "Couldn't check" (the

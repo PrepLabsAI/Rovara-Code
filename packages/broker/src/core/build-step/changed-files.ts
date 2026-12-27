@@ -785,7 +785,7 @@ function publishedAndOpen(deps: Pick<TaskFlowDeps, "codeHosts">, task: TaskRecor
   const workflow = task.workflow;
   const pullRequests = workflow?.pullRequests ?? [];
   if (workflow?.definitionVersion !== "1.1.0" || deps.codeHosts === undefined || task.closedAt !== undefined || pullRequests.length === 0) return false;
-  // OP-SMOKEFIX 1227: a task that has ended (`taskHasEnded`: also released, or a stage already merged or closed) is asked nothing: the proof reads its holds as final by that same test (`withEndedReviews`), so the pass never changes what they read.
+  // OP-SMOKEFIX 1227: a task that has ended (`taskHasEnded`: also a stage already merged or closed) is asked nothing: the proof reads its holds as final by that same test (`withEndedReviews`), so the pass never changes what they read.
   if (taskHasEnded(task, workflow)) return false;
   // OP-ALLREPOS 1226: and the change's every repository has its pull request (see `unlessAllOpen`).
   return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && !pullRequestEnded(entry)) && everyChangedRepositoryHasPullRequest(workflow);

@@ -130,8 +130,6 @@ describe("W6: a plan with a page check on / and no CHECKS rerun", () => {
     const w = await world();
     await w.upload(captured());
     const digest = await w.built();
-    // The harness's preparation leaves the task's place marked released (`releasedAt`); this task is in the middle of its run, so it is an OPEN task (an ended one reads its held picture check as "couldn't check", SMOKE-FIX 1227).
-    await w.h.store.update({ key: taskKey(w.task.taskId), ops: [change.remove("releasedAt")] });
     const task = (await readTask(w.h.deps, w.task.taskId))!;
     // The verdicts are bound by the broker to the checks it sent in THIS dispatch.
     expect(await pageAssertionsOfTask(w.h.deps, task, digest, { structured: w6Plan })).toEqual([{ id: "pc1.1", before: "fail", after: "pass" }, { id: "pc1.2", before: "fail", after: "pass" }]);

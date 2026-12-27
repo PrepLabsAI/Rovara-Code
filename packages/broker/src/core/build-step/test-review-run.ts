@@ -234,8 +234,8 @@ export function withTestRules(proof: ProofContext | undefined, rules: KeptRules 
 }
 
 /**
- * OP-HOLD 1225: whether a review of this code is, or will be, askable by the review pass (`changed-files.ts` `publishedAndOpen`'s gate, minus the one part that is only a matter of time): a version 1.1.0 task that is not closed,
- * released or merged, with no pull request that is merged or closed. No pull request yet (not published), or one still on the code before this (a push that has not landed), is NOT a reason to say nothing is owed: the
+ * OP-HOLD 1225: whether a review of this code is, or will be, askable by the review pass (`changed-files.ts` `publishedAndOpen`'s gate, minus the one part that is only a matter of time): a version 1.1.0 task that is not closed
+ * or merged, with no pull request that is merged or closed. No pull request yet (not published), or one still on the code before this (a push that has not landed), is NOT a reason to say nothing is owed: the
  * review is certain to be asked once the pull request holds this code and the files are verified, and until then the card must not read Ready. A BLOCKED task is asked all the same (the pass is not gated by the task's state).
  */
 function reviewsCanBeAskedLater(task: AskedTask, workflow: Partial<WorkflowSnapshot>): boolean {
@@ -243,7 +243,7 @@ function reviewsCanBeAskedLater(task: AskedTask, workflow: Partial<WorkflowSnaps
 }
 
 /** The task fields the set of owed reviews reads beyond the ones every reader has. */
-type AskedTask = Pick<TaskRecord, "workspaceId" | "ownerKey" | "taskId"> & { closedAt?: string | undefined; releasedAt?: string | undefined };
+type AskedTask = Pick<TaskRecord, "workspaceId" | "ownerKey" | "taskId"> & { closedAt?: string | undefined };
 
 /**
  * OP-HOLD 1225, the cheap half: the requirements any test review key of this code could still be asked for: a check the plan links to a requirement, measured by the proof (or, for a requirement to keep, shown by a control run),

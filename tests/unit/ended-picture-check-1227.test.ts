@@ -136,7 +136,8 @@ async function world(options: { plan: PlanDocument; run: PageMeasureRun; measure
   const ended = (how: "merged" | "closed" | "pull-request-closed" | "released" | "stage-merged") => {
     const edit = task.workflow as unknown as { stage: string; pullRequests: Array<{ state: string }> };
     if (how === "closed") (task as { closedAt?: string }).closedAt = new Date(clock).toISOString();
-    else if (how === "released") (task as { releasedAt?: string }).releasedAt = new Date(clock).toISOString();
+    // A finished task's release, as the store writes it: only ever at a finished stage (`releaseFinishedTask`).
+    else if (how === "released") { (task as { releasedAt?: string }).releasedAt = new Date(clock).toISOString(); edit.stage = "MERGED"; }
     else if (how === "stage-merged") edit.stage = "MERGED";
     else { for (const entry of edit.pullRequests) entry.state = how === "merged" ? "MERGED" : "CLOSED"; if (how === "merged") edit.stage = "MERGED"; }
   };
@@ -228,6 +229,17 @@ describe("an ended task whose picture check never ran", () => {
     expectFinalCouldntCheck(s, how);
     expect(s).toMatchObject({ measuredReason: "review_gave_up", measuredWords: PAGE_MEASURE_PROOF_WORDS.review_gave_up, measuredShownReason: "the browser check could not be reviewed" });
     expect(s.summary.requirements.find((requirement) => requirement.id === "1")?.reviewPending).toBeUndefined();
+  });
+
+  // Kills: `releasedAt` read as an end: a parked task whose workspace could not be prepared again keeps it for good, and its Retry goes on with the pull request open (`task-flow-parked-volumes.test.ts`). Its picture check is still asked and settles the row.
+  it("a task that only gave its place back (a failed preparation) and goes on is open: held, asked again, and Proven when the picture check agrees", async () => {
+    const w = await heldForPicture();
+    (w.task as { releasedAt?: string }).releasedAt = new Date(w.nowMs()).toISOString();
+    expect(await w.surfaces()).toMatchObject({ measuredReason: "picture_check_pending", measuredState: "checking", refusal: expect.objectContaining({ kind: "pending" }) as unknown });
+    w.reply.vision = "agrees";
+    w.advance(3_600_000);
+    expect(await w.pass()).toBe("reviewed");
+    expect(await w.surfaces()).toMatchObject({ held: 0, measuredResult: "proven" });
   });
 
   // Kills: an OPEN task changing, and the open task's own "code never verified" rule (testReviewNeverAsked) ending a picture check or a browser review that a later verify can still ask.

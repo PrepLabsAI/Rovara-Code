@@ -57,12 +57,16 @@ export function withReviewsOwed(table: ProofTable, plan: Pick<PlanDocument, "cla
 export const pullRequestEnded = (entry: { state: string }): boolean => entry.state === "MERGED" || entry.state === "CLOSED";
 
 /**
- * OP-HOLD 1225 (hole 5), OP-REPOS 1225: whether the task has ended FOR ITS TEST REVIEWS: merged, closed or released (its stage, its record), or ANY pull request it holds merged or closed. The review pass asks only for a task whose
+ * OP-HOLD 1225 (hole 5), OP-REPOS 1225: whether the task has ended FOR ITS REVIEWS: merged or closed (its stage, its record), or ANY pull request it holds merged or closed. The review pass asks only for a task whose
  * pull requests are all open (`changed-files.ts` `publishedAndOpen`), and reads the code of each from the host, which a merged pull request no longer answers for: so one merged or closed pull request means a review not yet asked will never
  * be, for the open ones too. Reading "every pull request" here (while the hold read "no pull request") left a task with one of each in neither state: "being reviewed" for good. Pure, no read.
+ *
+ * The record's `releasedAt` is NOT an end (review of SMOKE-FIX 1227): it says the task's place was given back. A finished task's release is only ever written at stage MERGED or CLOSED, and a close writes `closedAt` too, so both are read above;
+ * on its own it is written by a preparation that FAILED (`prepare-result.ts`), also the one made again for a parked task (`re-prepare.ts`), whose Retry goes on with its pull request open and never clears it. Such a task is still going:
+ * its reviews are asked and its rows held as any open task's.
  */
-export function taskHasEnded(task: { closedAt?: string | undefined; releasedAt?: string | undefined }, workflow: Partial<Pick<WorkflowSnapshot, "stage" | "pullRequests">>): boolean {
-  if (workflow.stage === "MERGED" || workflow.stage === "CLOSED" || task.closedAt !== undefined || task.releasedAt !== undefined) return true;
+export function taskHasEnded(task: { closedAt?: string | undefined }, workflow: Partial<Pick<WorkflowSnapshot, "stage" | "pullRequests">>): boolean {
+  if (workflow.stage === "MERGED" || workflow.stage === "CLOSED" || task.closedAt !== undefined) return true;
   return (workflow.pullRequests ?? []).some(pullRequestEnded);
 }
 
@@ -88,7 +92,7 @@ const heldForEnd = (row: ProofRow, taskEnded: boolean, testsEnded: boolean): boo
  * it is no pending review (the merge gate's flag reads the reason), never Proven (the row's result is untouched) and no hold. A settled row keeps its own words (only the reason `review_not_asked` of the test rule is read).
  * OP-SMOKEFIX 1227: the same rule for the two other holds, which no pass will end on an ended task either (`changed-files.ts` `publishedAndOpen` asks nothing once `taskHasEnded`): a row held for its picture check reads
  * "Couldn't check: the picture check did not run" (`VISION_NOT_RUN_REASON`; never Proven: it was already lowered from Proven when held), and a browser check waiting on its review reads the browser review's own final "could not be reviewed"
- * (`review_gave_up`). A row whose picture check or review DID run is no hold and keeps its own result. `taskEnded`: the task itself has ended (merged, closed, released); `testsEnded` is also true for a code whose test reviews were never asked and
+ * (`review_gave_up`). A row whose picture check or review DID run is no hold and keeps its own result. `taskEnded`: the task itself has ended (`taskHasEnded`); `testsEnded` is also true for a code whose test reviews were never asked and
  * will not be (`testReviewNeverAsked`, the open task's own rule A), which says nothing of the other two: a picture check owed to an open task is still held. Returns the same table when no row reads it.
  */
 export function withEndedReviews(table: ProofTable, testsEnded: boolean, taskEnded = testsEnded): ProofTable {
