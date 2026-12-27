@@ -22,6 +22,8 @@ export interface PullRequestRecord {
   noCiLine?: boolean;
   /** Failed tries to write or take out that line (`NO_CI_LINE_TRIES_MAX`). */
   noCiLineTries?: number;
+  /** OP-FIX-PROOFWORDS 1227: the customer's own eval line the description says (`eval-ci.ts` `writeEvalDescription`): a rewrite of the description keeps it while it is set, as it keeps the no-CI line. */
+  evalCiLine?: string;
   /** When the host's head was last read for this record. */
   headCheckedAt?: string;
 }

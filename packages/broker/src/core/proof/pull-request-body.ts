@@ -471,6 +471,18 @@ export function withEvalCiLine(body: string, line: string | undefined): OwnLineE
  */
 export const withNoCiRanLine = (body: string, said: boolean): OwnLineEdit => withOwnLine(body, said ? PULL_REQUEST_NO_CI_RAN_LINE : undefined, (text) => text === PULL_REQUEST_NO_CI_RAN_LINE);
 
+/** The lines of Rovara's own that merge tracking wrote into the description after the text was written (the pull request record's `noCiLine` and `evalCiLine`). */
+export interface KeptOwnLines { noCiLine?: boolean | undefined; evalCiLine?: string | undefined }
+/**
+ * OP-FIX-PROOFWORDS 1227: the ONE way a freshly written description gets back the lines tracking wrote into the one it replaces: `body` with each line the record says is there (the customer's eval result, "No CI ran"), each under the "Proven" line, once.
+ * A line whose block is not as Rovara writes it is left out, as when tracking writes it.
+ */
+export function withKeptOwnLines(body: string, kept: KeptOwnLines | undefined): string {
+  const apply = (text: string, edit: OwnLineEdit): string => (edit.kind === "changed" ? edit.body : text);
+  const withEval = kept?.evalCiLine === undefined ? body : apply(body, withEvalCiLine(body, kept.evalCiLine));
+  return kept?.noCiLine === true ? apply(withEval, withNoCiRanLine(withEval, true)) : withEval;
+}
+
 export type OwnLineEdit = { kind: "same" } | { kind: "changed"; body: string } | { kind: "no_block" };
 /** One line of Rovara's own under the "Proven" line of the marked block: only a line `isOwn` knows is ever added, changed or taken out. */
 function withOwnLine(body: string, line: string | undefined, isOwn: (text: string) => boolean): OwnLineEdit {

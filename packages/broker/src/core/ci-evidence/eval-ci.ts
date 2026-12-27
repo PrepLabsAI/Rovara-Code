@@ -52,15 +52,21 @@ export async function writeEvalDescription(sink: EvalDescriptionSink, line: stri
   const now = await sink.host.getChangeRequest(sink.ref, sink.scope);
   if (now.state !== "open") return "not_open";
   const next = withEvalCiLine(now.body, line);
-  if (next.kind !== "changed") return next.kind;
-  const record = await pullRequestRecordOf({ store: sink.store, companyId: sink.companyId }, sink.workspaceId, sink.repositoryId, sink.number);
-  sink.budget?.beforeRequest();
-  await sink.host.updateChangeRequest(sink.ref, { body: next.body }, sink.scope);
-  if (record !== undefined && record.body === now.body) {
-    const key = pullRequestRecordKey((await workspaceKeys({ store: sink.store, companyId: sink.companyId }, sink.workspaceId)).workspaceKey, sink.repositoryId, sink.number);
-    await sink.store.update({ key, ops: [change.set("body", next.body), change.set("updatedAt", new Date(sink.now()).toISOString())], condition: when.eq("body", record.body) });
+  if (next.kind === "no_block") return next.kind;
+  const deps = { store: sink.store, companyId: sink.companyId };
+  const record = await pullRequestRecordOf(deps, sink.workspaceId, sink.repositoryId, sink.number);
+  if (next.kind === "changed") {
+    sink.budget?.beforeRequest();
+    await sink.host.updateChangeRequest(sink.ref, { body: next.body }, sink.scope);
   }
-  return "written";
+  // OP-FIX-PROOFWORDS 1227: what the description says is remembered on the pull request's record (as the no-CI line is), so a later rewrite of the whole description keeps the line; the text Rovara wrote and nobody edited is also kept in step.
+  if (record !== undefined) {
+    const key = pullRequestRecordKey((await workspaceKeys(deps, sink.workspaceId)).workspaceKey, sink.repositoryId, sink.number);
+    const said = line === undefined ? change.remove("evalCiLine") : change.set("evalCiLine", line);
+    if (next.kind === "changed" && record.body === now.body) await sink.store.update({ key, ops: [change.set("body", next.body), change.set("updatedAt", new Date(sink.now()).toISOString()), said], condition: when.eq("body", record.body) });
+    else await sink.store.update({ key, ops: [said], condition: when.present() });
+  }
+  return next.kind === "changed" ? "written" : "same";
 }
 
 export interface EvalCiPass {
