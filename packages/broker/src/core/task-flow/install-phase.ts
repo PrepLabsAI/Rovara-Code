@@ -69,6 +69,13 @@ export const stoppedFirstPreparation = (operation: Pick<OperationRecord, "kind" 
   // A task with no workflow, a Get ready session or a wiki build has no such Retry and is never parked: each would hold its place or its allowance until closed.
   operation.kind === "prepare" && status === "CANCELLED" && !isInstallPhase(operation) && operation.rePrepare !== true && operation.dispatch.payload["readOnly"] === undefined && task?.workflow !== undefined && FIRST_STEP_STAGES.includes(task.workflow.stage);
 
+/**
+ * A preparation made again for a released volume (`re-prepare.ts`) belongs to a task that already did its work (a pull request is open): it never held the task's start, so its failure is not the task's end. The task keeps its place
+ * and its start allowance as they were; the place goes back the way a waiting task's does (`parked-places.ts`), or with the close. Writing the task's `releasedAt` here (the mark of an ended task, which every merge, tracking and
+ * gateway read refuses on) made a task with a fine pull request read as closed (OP-FIX 1227). A FIRST preparation that fails is the task's end and gives everything back (`preparationResultItems`).
+ */
+export const rePreparationKeepsTask = (operation: Pick<OperationRecord, "kind"> & Partial<Pick<OperationRecord, "rePrepare">>): boolean => operation.kind === "prepare" && operation.rePrepare === true;
+
 /** One request id per state of the workspace (its fence), so a repeated start of the same install is the first one's duplicate. */
 const installRequestId = (workspace: Pick<WorkspaceRecord, "id" | "fence">): string => `agentx-install:${workspace.id}:${workspace.fence}`;
 

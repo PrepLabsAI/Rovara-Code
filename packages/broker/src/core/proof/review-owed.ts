@@ -62,8 +62,8 @@ export const pullRequestEnded = (entry: { state: string }): boolean => entry.sta
  * be, for the open ones too. Reading "every pull request" here (while the hold read "no pull request") left a task with one of each in neither state: "being reviewed" for good. Pure, no read.
  *
  * The record's `releasedAt` is NOT an end (review of SMOKE-FIX 1227): it says the task's place was given back. A finished task's release is only ever written at stage MERGED or CLOSED, and a close writes `closedAt` too, so both are read above;
- * on its own it is written by a preparation that FAILED (`prepare-result.ts`), also the one made again for a parked task (`re-prepare.ts`), whose Retry goes on with its pull request open and never clears it. Such a task is still going:
- * its reviews are asked and its rows held as any open task's.
+ * on its own it is written by a FIRST preparation that failed (`prepare-result.ts`: that task never got going). The preparation made again for a parked task (`re-prepare.ts`) no longer writes it (OP-FIX 1227: its failure is not the task's end);
+ * a task an earlier version marked so is put back by `wrong-release-repair.ts` when it is next read, and until then is still going: its reviews are asked and its rows held as any open task's.
  */
 export function taskHasEnded(task: { closedAt?: string | undefined }, workflow: Partial<Pick<WorkflowSnapshot, "stage" | "pullRequests">>): boolean {
   if (workflow.stage === "MERGED" || workflow.stage === "CLOSED" || task.closedAt !== undefined) return true;

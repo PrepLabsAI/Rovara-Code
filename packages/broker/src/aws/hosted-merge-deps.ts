@@ -22,6 +22,7 @@ import { fixedCodeSettings } from "../core/merge/defaults.js";
 import { storeLinkedChangeRequests } from "../core/merge/linked.js";
 import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-merge-people.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { repairWrongRelease } from "../core/task-flow/wrong-release-repair.js";
 import { proofSummaryOfTask, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
 import { pullRequestRecordOf } from "../core/build-step/records.js";
 import { askForSync } from "../core/branch-sync/human-activity.js";
@@ -58,7 +59,7 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
     host: {
       repository: (project, revision, repositoryId, orgId) => (orgId !== companyId ? Promise.resolve(undefined) : resolve(project, revision, repositoryId, companyId)),
       scope: (orgId) => ({ orgId }),
-      loadTask: async (taskId) => { const record = await readTask(flow, taskId); return record === undefined ? undefined : mergeTaskOf(record, companyId); },
+      loadTask: async (taskId) => { const record = await readTask(flow, taskId); return record === undefined ? undefined : mergeTaskOf(await repairWrongRelease(flow, record), companyId); },
       recordedBase: async (workspaceId, repositoryId, number) => (await pullRequestRecordOf(flow, workspaceId, repositoryId, number))?.baseBranch,
       // PR-SYNC-1: the press that found the branch behind is a person's ask: no automatic wait holds it, and "suggest" counts it as the go-ahead.
       requireSyncForMerge: async (task) => { await askForSync(store, task.taskId, now()); await wakeMergeTrackingForPerson(store, task.taskId, now()); },

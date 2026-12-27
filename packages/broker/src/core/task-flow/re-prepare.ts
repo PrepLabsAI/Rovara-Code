@@ -7,7 +7,7 @@
 // fetches the recorded head by its sha, checks it out detached and fails the preparation unless its tree is the recorded head tree. So the step that waited works on the code the pull request holds: a feedback review reads the
 // working tree as it is and refuses any tree that is not the head's; a fix starts from that head. Only a merge of the base fetches the head from the code host itself. A task with no one recorded head and tree is not prepared again
 // (the step is not started and the task is blocked in words that say why, `rePreparing`): never at the base in its place. The worker must list `prepare.resumeAt.v1`; an older one is refused with the plain "too old" words. Its success removes `volumeReleasedAt` (`workspaceAfterPrepare` in install-phase.ts);
-// its failure is a failed preparation, as for any preparation, and the workspace keeps the mark so the next try prepares it again.
+// its failure is a failed preparation, and the workspace keeps the mark so the next try prepares it again. Unlike a first preparation's, it is NOT the task's end: the task keeps its place and its start allowance and never gets `releasedAt` (`rePreparationKeepsTask`, install-phase.ts).
 import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, PREPARE_RESUME_AT_FEATURE, change, when, type PrepareResumeAt } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import { buildOperation } from "./accept.js";

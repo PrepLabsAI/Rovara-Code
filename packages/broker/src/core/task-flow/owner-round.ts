@@ -30,6 +30,7 @@ import { KEEP_GOING_REFUSED_WORDS, pausedAtLimit, waitsForKeepGoing } from "./ke
 import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord, WorkspaceRecord } from "./records.js";
 import { reopenFailedRePrepare } from "./re-prepare.js";
+import { repairWrongRelease } from "./wrong-release-repair.js";
 import { blockTaskWorkflow } from "./stage-machine.js";
 import { newId } from "./support.js";
 
@@ -77,7 +78,8 @@ export interface OwnerActing { actorId: string; authority?: WorkflowOwnerAuthori
 export type OwnerLoad = (deps: TaskFlowDeps, caller: TaskCaller, taskId: string) => Promise<{ task: TaskRecord; acting: OwnerActing }>;
 
 export async function loadTaskAsOwner(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; acting: OwnerActing }> {
-  const task = await loadOwnedTask(deps, caller, taskId);
+  // A task a failed preparation made again once marked ended by mistake (OP-FIX 1227) is put back before the person's move reads it.
+  const task = await repairWrongRelease(deps, await loadOwnedTask(deps, caller, taskId));
   // A script token is scoped to reading and starting tasks; it is never the owner acting on one.
   if (caller.scriptToken !== undefined) throw taskNotFound();
   const identity = { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey };

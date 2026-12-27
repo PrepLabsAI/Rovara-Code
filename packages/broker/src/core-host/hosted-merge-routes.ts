@@ -38,6 +38,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { repairWrongRelease } from "../core/task-flow/wrong-release-repair.js";
 import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
@@ -173,8 +174,10 @@ export type Basis = "task-owner" | "company-admin" | "project-admin";
 async function standingOf(input: HostedMergeInput, wiring: HostedMergeWiring, taskId: string): Promise<{ task: TaskRecord; may: Basis | undefined }> {
   const { flow, companyId, principal } = input;
   if (principal.companyId !== companyId || flow.companyId !== companyId) throw taskNotFound();
-  const task = await readTask(flow, taskId);
-  if (task === undefined || task.companyId !== companyId) throw taskNotFound();
+  const read = await readTask(flow, taskId);
+  if (read === undefined || read.companyId !== companyId) throw taskNotFound();
+  // A task a failed preparation made again once marked ended by mistake (OP-FIX 1227) is put back before the merge reads it.
+  const task = await repairWrongRelease(flow, read);
   if (await flow.access.canAct(principal, task).catch(() => false)) return { task, may: "task-owner" };
   if (roleMay(input.role, "task.merge")) return { task, may: "company-admin" };
   const grant = await wiring.projectGrantRole(principal.personId, task.project, companyId).catch(orIfNotMembershipFailure(undefined));
