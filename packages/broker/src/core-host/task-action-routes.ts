@@ -121,7 +121,7 @@ function planFactsHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring }
     const reasonRequired = item.kind === "approve_design" && (item.review?.blockers.length ?? 0) > 0;
     const files = "files" in item ? item.files.length : undefined;
     return {
-      risk: card.risk, riskReasons: card.riskReasons, reasonRequired, next: card.next.text,
+      risk: card.risk, riskReasons: card.riskReasons, reasonRequired, next: card.next.text, ...(item.kind === "approve_design" ? { design: true as const } : {}),
       ...(card.runLimit === undefined ? {} : { runLimit: card.runLimit }), ...(card.notInPlan === undefined ? {} : { notInPlan: card.notInPlan }), ...(files === undefined ? {} : { filesTouched: files }),
     };
   }

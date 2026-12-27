@@ -185,7 +185,7 @@ export async function toDesignPhase(w: World, reasons: string[] = ["new_api"]): 
 /** The approval gate as `rovara up` builds it for a design review: the workflow document subject (graded by the review's own facts) and the cost choices, over Code's default approvers. */
 export function makeGate(w: World) {
   const subject = createWorkflowDocumentSubject({
-    store: w.h.store, riskOf: (_task, workflow) => designRiskOf(workflow, undefined) ?? "low", checkDecision: ({ workflow, attempt }) => checkDesignApproval(workflow, attempt),
+    store: w.h.store, riskOf: (_task, workflow) => designRiskOf(workflow, undefined) ?? "low", checkDecision: ({ workflow, attempt, risk }) => checkDesignApproval(workflow, attempt, risk),
     // Design review's second decision point, wired as `services/decisions.ts` wires it.
     afterDecision: ({ task, before, after }) => designAtRequirements(w.h.deps, { taskId: String(task["taskId"]), project: String(task["project"]) }, before, after, after.updatedAt),
     onDecided: ({ taskId, before, after, attempt, at, approver, risk }) => {
@@ -215,8 +215,8 @@ export async function toRound(w: World, reasons?: string[]): Promise<void> {
 }
 
 /** A design waiting at the owner's approval with one blocker the planner declined (so it stays open). */
-export async function waitingWithBlocker(w: World): Promise<WorkflowSnapshot> {
-  await toRound(w);
+export async function waitingWithBlocker(w: World, reasons?: string[]): Promise<WorkflowSnapshot> {
+  await toRound(w, reasons);
   const round1 = await nextJob(w);
   await mintKeys(w, round1.operation);
   await answerRound(w, round1.operation, () => [{ id: "1", severity: "blocker", section: "§3", text: "Nothing bounds the retry.", citations: [{ kind: "design", section: "§3" }] }]);

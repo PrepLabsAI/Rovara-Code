@@ -135,8 +135,8 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     decidedTaskOps: async (context) => freezeOps(context),
     // Design review's second decision point: a Full task whose requirements are too many gets the review as they are approved, before any design is written (no re-plan).
     afterDecision: ({ task, before, after }) => designAtRequirements(flow, { taskId: String(task["taskId"]), project: String(task["project"]) }, before, after, after.updatedAt),
-    checkDecision: async ({ task, workflow, attempt, approvers }) => {
-      checkDesignApproval(workflow, attempt);
+    checkDecision: async ({ task, workflow, attempt, approvers, risk }) => {
+      checkDesignApproval(workflow, attempt, risk);
       if (attempt.outcome === "approve" && currentDocumentType(workflow) === "plan") {
         await checkPlanRunLimit(flow, task as unknown as TaskRecord);
         await checkPlanConfirmed(task, approvers, options.companyRole ?? defaultCompanyRole);
