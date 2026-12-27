@@ -577,6 +577,15 @@ function pushRecordedLateAt(prior: MergeTrackingItem | undefined, head: string, 
   return Math.min(missingSinceOf(prior, head) ?? now, now);
 }
 
+/** The push clock the row holds, when it holds one. */
+const priorPushAt = (prior: MergeTrackingItem | undefined): number | undefined => (prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt));
+
+/** The push clock of a head Rovara just pushed: the recorded time (`seed`) when it reads, is not in the future and is later than the last push; else `now`. */
+function newPushAt(seed: number | undefined, prior: MergeTrackingItem | undefined, now: number): number {
+  const usable = seed !== undefined && Number.isFinite(seed) && seed <= now && seed > (priorPushAt(prior) ?? 0);
+  return usable ? seed : now;
+}
+
 /** When the pull request opened, from its tracking row: the row is written when Rovara publishes the pull request. Undefined when the row has no readable time. */
 function openedAtOf(row: Record<string, unknown> | undefined): number | undefined {
   const written = typeof row?.["createdAt"] === "string" ? Date.parse(row["createdAt"]) : NaN;
@@ -596,10 +605,7 @@ export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingI
   const { task, pullRequest, status, prior, now } = input;
   const headByRovara = readHeadByRovara({ prior: prior?.headByRovara, head: status.headRevision, recorded: [pullRequest.headSha, input.recordedHead], pushPending: rovaraPushPending(task.workflow) });
   const newRovaraHead = headByRovara && (prior === undefined || prior.headSha !== status.headRevision);
-  const updatedAt = pushClockSeedOf(task.workflow, prior, input.openedAt);
-  const lastRovaraPushAt = newRovaraHead
-    ? (updatedAt !== undefined && Number.isFinite(updatedAt) && updatedAt <= now && updatedAt > Date.parse(prior?.lastRovaraPushAt ?? "1970-01-01T00:00:00.000Z") ? updatedAt : now)
-    : pushRecordedLateAt(prior, status.headRevision, headByRovara, now) ?? (prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt));
+  const lastRovaraPushAt = newRovaraHead ? newPushAt(pushClockSeedOf(task.workflow, prior, input.openedAt), prior, now) : pushRecordedLateAt(prior, status.headRevision, headByRovara, now) ?? priorPushAt(prior);
   const checksEverSeen = prior?.checksEverSeen === true || status.checks.length > 0;
   // The wait for unreadable checks is kept on the row, for this head only: a new head's checks are a new read.
   // The row already said "no CI" for this very head and nothing has ever reported on the pull request: that answer stays (`trackedCiOf`) until a check of the customer's, a new head or a required check says otherwise.
