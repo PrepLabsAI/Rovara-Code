@@ -454,10 +454,17 @@ describe("every requirements file the reader accepts, and every tox -r target, i
     const changed = await changedTestFiles({ directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha });
     expect(changed.build).toEqual(["ci/deps.in"]);
     expect(changed.sources).toEqual(["src/mod.py"]);
-    // The same file without tox.ini naming it is the project's own code.
-    const plain = await repositoryWithCandidate({ "ci/deps.in": "pytest\n", "src/mod.py": "x = 1\n" }, { "ci/deps.in": "pytest\nfreezegun\n", "src/mod.py": "x = 2\n" });
+    // Before the drift fix this asserted that `ci/deps.in` with no tox.ini naming it was the project's own code (build: []). A dependency list by its NAME (reqs, deps, dependencies, constraints, .txt or .in) is a build file whether or not tox.ini names it, so the guard run decides; a file of another name is still the project's own code.
+    const plain = await repositoryWithCandidate({ "ci/deps.in": "pytest\n", "ci/tools.in": "pytest\n", "src/mod.py": "x = 1\n" }, { "ci/deps.in": "pytest\nfreezegun\n", "ci/tools.in": "pytest\nfreezegun\n", "src/mod.py": "x = 2\n" });
     cleanup.push(plain.directory);
-    expect((await changedTestFiles({ directory: plain.directory, startCommit: plain.startCommit, candidateTreeSha: plain.candidateTreeSha })).build).toEqual([]);
+    const byName = await changedTestFiles({ directory: plain.directory, startCommit: plain.startCommit, candidateTreeSha: plain.candidateTreeSha });
+    expect(byName.build).toEqual(["ci/deps.in"]);
+    expect(byName.sources).toEqual(["ci/tools.in", "src/mod.py"]);
+  });
+
+  it("dependency lists by name (reqs, deps, dependencies, constraints; .txt and .in) are build files; other files of those words are not", () => {
+    for (const path of ["reqs/base.txt", "reqs/dev.in", "deps/runtime.txt", "deps.txt", "ci-deps.txt", "ci/deps.in", "constraints.txt", "constraints-3.11.txt", "dependencies.txt", "dependencies/prod.txt", "svc/reqs.in", "requirements.in", "requirements-dev.in", "base_reqs.txt", "svc/deps/base.in"]) expect(isBuildFile(path), path).toBe(true);
+    for (const path of ["deps.py", "src/deps/helpers.py", "docs/deps.md", "reqs/readme.md", "src/dependency.txt", "reqs.json", "tools.in", "src/constraint.txt", "depsolve.txt", "notes/preqs.md"]) expect(isBuildFile(path), path).toBe(false);
   });
 });
 
@@ -490,17 +497,18 @@ describe("installed package names: the side that gave the credit must have every
     expect(decideTest(credited({}), T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
   });
 
-  it("X2: with no build file changed and a code file changed (no guard run), a package at another version is a difference too; anywhere else only names count", () => {
-    const withVersions = (...entries: string[]): InstalledNames => ({ state: "read", names: entries.map((entry) => entry.split("==")[0]!), versions: entries });
-    const unknownFile = (head: InstalledNames, base: InstalledNames, compareVersions: boolean | undefined) => facts(failed(read({ [T]: "failed" })), { buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head, base, mayAlterTools: true, ...(compareVersions === undefined ? {} : { compareVersions }) } });
-    expect(decideTest(unknownFile(withVersions("a==2", "b==1"), withVersions("a==1", "b==1"), true), T)).toEqual(MISSING);
-    expect(decideCheck(facts(failed({ kind: "none" }, "assertion_failed_on_old"), { newTests: undefined, buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head: withVersions("a==2"), base: withVersions("a==1"), mayAlterTools: true, compareVersions: true } })).verdict).toBe("could_not_run_on_old");
-    // The same versions, a version bump with names only compared, or a list that keeps no versions: the credit stands.
-    expect(decideTest(unknownFile(withVersions("a==1"), withVersions("a==1", "b==1"), true), T)).toEqual(CREDIT);
-    expect(decideTest(unknownFile(withVersions("a==2"), withVersions("a==1"), false), T)).toEqual(CREDIT);
-    expect(decideTest(unknownFile(withVersions("a==2"), withVersions("a==1"), undefined), T)).toEqual(CREDIT);
-    expect(decideTest(unknownFile(names("a"), withVersions("a==1"), true), T)).toEqual(CREDIT);
-    expect(decideTest(unknownFile(withVersions("a==2"), names("a"), true), T)).toEqual(CREDIT);
+  it("onlyCode (drift): two readable lists are not compared when only code files changed; an unreadable list still credits nothing; with a build file changed the lists are compared as before", () => {
+    // Before the drift fix this test was X2 and asserted that with no build file changed and a code file changed a package at ANOTHER VERSION (the same names) refused the credit (`compareVersions`); that comparison is removed, because an unpinned dependency released between the two fetches made an honest change lose its credit.
+    const unknownFile = (head: InstalledNames, base: InstalledNames, onlyCode: boolean | undefined) => facts(failed(read({ [T]: "failed" })), { buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head, base, mayAlterTools: true, ...(onlyCode === undefined ? {} : { onlyCode }) } });
+    // Names that drifted (head has a package B does not, B has one head does not): read as before without onlyCode, ignored with it.
+    expect(decideTest(unknownFile(names("a", "b"), names("a"), undefined), T)).toEqual(MISSING);
+    expect(decideTest(unknownFile(names("a", "b"), names("a"), false), T)).toEqual(MISSING);
+    expect(decideTest(unknownFile(names("a", "b"), names("a"), true), T)).toEqual(CREDIT);
+    expect(decideTest(unknownFile(names("a"), names("a", "z"), true), T)).toEqual(CREDIT);
+    expect(decideCheck(facts(failed({ kind: "none" }, "assertion_failed_on_old"), { newTests: undefined, buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head: names("a", "b"), base: names("a"), mayAlterTools: true, onlyCode: true } })).verdict).toBe("proves_change");
+    // An unreadable list on either side still credits nothing, onlyCode or not.
+    expect(decideTest(unknownFile(UNREADABLE, names("a"), true), T)).toEqual(MISSING);
+    expect(decideTest(unknownFile(names("a"), UNREADABLE, true), T)).toEqual(MISSING);
   });
 
   it("a list that cannot be read credits nothing when the change could have altered the packages, and changes nothing when it could not", () => {

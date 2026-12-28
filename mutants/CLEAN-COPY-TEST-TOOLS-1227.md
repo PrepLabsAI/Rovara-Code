@@ -109,3 +109,17 @@ Four mutants of the fourth pass survived the recheck (no list for pip, no list f
 | N31 | `guardScopes` | the scope is the original commit's alone | killed (flow NB, NP, NR) |
 | N32 | `planOf` | the Python scope is ignored | killed (plan test, flow) |
 | N33 | `planOf` | the scope is used for every stack | SURVIVED first (the plan test used a stack with no commit scope), killed after the test used Bundler |
+
+## Sixth pass (the fifth recheck's NO-GO): drift, dependency lists by name
+
+`compareVersions` and the versions in the lists are gone. When only code files changed, two readable lists are not compared (`onlyCode`); `reqs`/`deps`/`dependencies`/`constraints` `.txt`/`.in` files and `*requirements*.in` are build files by name. Two mutants survived the recheck (the guard scope of the candidate's commit alone, a bare carriage return in the allow-list): tests added.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| N34 | test-proof.ts `installedFactsOf` | `onlyCode` never set | killed (flow DV, DN; unit; runTestProof) |
+| N35 | proof-round.ts `guardScopes` | the scope is the candidate's commit alone | killed (flow NB: three entries in the store, not two) |
+| N36 | dependency-test-tools.ts `lineBreaking` | a bare carriage return is allowed | SURVIVED first (only a carriage return inside a comment was tested, where the comment swallows it), killed after bare `\r` at the start, the end and between two requirements was tested |
+| N37 | fails-without-change.ts `REQUIREMENTS_FILE` | the dependency lists by name are not build files | killed (isBuildFile test, flow NQ, X2) |
+| N38 | test-proof.ts `ONLY_CODE_FILE` | every changed file counts as code | killed (runTestProof: a `.cfg` file keeps the comparison) |
+| N39 | fails-without-change.ts `toolsLack` | `onlyCode` credits an unreadable list | killed |
+| N40 | proof-round.ts `recordToolsOf` | a tool that failed on one side only is not refused | killed (flow V3, V2) |

@@ -301,6 +301,21 @@ describe("runTestProof: BH in B's place (L2, a task the change adds to its build
     expect(await verdicts(lists({ head: names("a", "b"), B: names("a", "b"), BH: names("a") }))).not.toContain("proves_change");
   });
 
+  it("drift: when only code files changed (no build file) two readable lists that differ are not compared; any other changed file keeps the comparison", async () => {
+    const scripts = JSON.stringify({ scripts: { "check-initials": "node --test tests/initials.test.js" } });
+    const first = { "src/code.js": "initials=0\n", "package.json": scripts, "tests/old.test.js": "T old initials 0\n" };
+    const test = { "tests/initials.test.js": "T initialsAB initials 2\n" };
+    const names = (...list: string[]): InstalledNames => ({ state: "read", names: list });
+    const drifted = (phase: Phase): InstalledNames => (phase === "head" ? names("a", "b") : names("a"));
+    const verdicts = async (change: Record<string, string>, installed: (phase: Phase) => InstalledNames) => (await prove(first, { ...change, ...test }, command, {}, "file", installed)).proof.items.filter((item) => item.test === "tests/initials.test.js::initialsAB").map((item) => item.verdict);
+    // Only a code file: the lists drifted (a new name on the candidate's side), the credit stands.
+    expect(await verdicts({ "src/code.js": "initials=2\n" }, drifted)).toEqual(["proves_change"]);
+    // A code file and a file that could alter what is installed (no build-file name, not a known code kind): the comparison stands, so the lists decide.
+    expect(await verdicts({ "src/code.js": "initials=2\n", "src/extra.cfg": "x=1\n" }, drifted)).not.toContain("proves_change");
+    // An unreadable list still credits nothing with only code changed.
+    expect(await verdicts({ "src/code.js": "initials=2\n" }, (phase) => (phase === "B" ? { state: "unreadable" } : names("a")))).not.toContain("proves_change");
+  });
+
   it("with no code change at all, BH is never run in B's place and nothing proves", async () => {
     const { proof } = await prove(start, { "package.json": JSON.stringify({ scripts: { "check-initials": "node --test tests/initials.test.js" } }), "tests/initials.test.js": "T initialsAB initials 0\n" }, command);
     expect(proof.readOnHeadBuild).toBeUndefined();

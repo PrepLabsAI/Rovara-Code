@@ -201,7 +201,7 @@ describe("pip with requirements.txt", () => {
     for (const line of shared) expect(sharedRequirementsText(line), line).toBe(true);
     // A name pip reads as a local archive, and a character that splits a line for pip (a form feed in a comment hides a line after it).
     for (const line of ["evil.tar.gz", "evil.whl", "evil.zip", "evil.tgz==1", "evil.zip[x]>=1", "evil.tar.bz2", "evil.egg"]) expect(sharedRequirementsText(line), line).toBe(false);
-    for (const text of ["flask==1 # note\f-e ./vendor/evil\n", "flask==1\u000bvendor/evil\n", "flask==1 # x\u2028-e ./v\n", "flask==1 # x\u0085-e ./v\n", "flask==1\r-e ./v\n", "flask==1\u0000\n", "flask==1 # x\u001c-e ./v\n"]) expect(sharedRequirementsText(text), JSON.stringify(text)).toBe(false);
+    for (const text of ["flask==1 # note\f-e ./vendor/evil\n", "flask==1\u000bvendor/evil\n", "flask==1 # x\u2028-e ./v\n", "flask==1 # x\u0085-e ./v\n", "flask==1\r-e ./v\n", "flask==1\u0000\n", "flask==1 # x\u001c-e ./v\n", "flask==1 # x\r-e ./vendor/evil\n", "flask==1 # x\r\r-e ./v\n", "flask==1\r", "\rflask==1\n", "flask==1 # x\r", "flask==1\rpytest\n"]) expect(sharedRequirementsText(text), JSON.stringify(text)).toBe(false);
     for (const line of ["zipp==3.19", "pytest-gzip>=1", "tarfile-x==1", "whl-tools"]) expect(sharedRequirementsText(line), line).toBe(true);
     expect(sharedRequirementsText("flask==1\r\nidna==2\r\n")).toBe(true);
     // One own line makes the whole text the commit's own.
@@ -522,16 +522,16 @@ describe("installed names: what a side really has, read from its own environment
 
   it("normalises names, leaves the project's own editable install out (a rename is no difference) and keeps any other editable", () => {
     const text = out("/ws/repo", [{ name: "My_Project", version: "1", editable_project_location: "/ws/repo" }, { name: "Foo.Bar_baz", version: "1" }, { name: "evil", version: "0", editable_project_location: "/ws/repo/vendor/evil" }, { name: "PyTest", version: "8" }]);
-    expect(installedNamesOf(text)).toMatchObject({ state: "read", names: ["evil", "foo-bar-baz", "pytest"] });
+    expect(installedNamesOf(text)).toEqual({ state: "read", names: ["evil", "foo-bar-baz", "pytest"] });
     expect(installedNamesOf(out("/ws/repo/", [{ name: "x", editable_project_location: "/ws/repo" }]))).toMatchObject({ state: "read", names: [] });
     expect(normalisedName("A__b..C--d")).toBe("a-b-c-d");
   });
 
-  it("keeps name==version, and ties every entry to its repository (one repository's packages never stand for another's)", () => {
+  it("ties every entry to its repository (one repository's packages never stand for another's)", () => {
     const text = out("/ws/repo", [{ name: "Foo_bar", version: "1.2" }, { name: "pytest", version: "8.0" }]);
-    expect(installedNamesOf(text)).toEqual({ state: "read", names: ["foo-bar", "pytest"], versions: ["foo-bar==1.2", "pytest==8.0"] });
+    expect(installedNamesOf(text)).toEqual({ state: "read", names: ["foo-bar", "pytest"] });
     const one = inRepository(installedNamesOf(text), "svc/a");
-    expect(one).toEqual({ state: "read", names: ["svc/a\u0000foo-bar", "svc/a\u0000pytest"], versions: ["svc/a\u0000foo-bar==1.2", "svc/a\u0000pytest==8.0"] });
+    expect(one).toEqual({ state: "read", names: ["svc/a\u0000foo-bar", "svc/a\u0000pytest"] });
     // A tool one repository lacks is not hidden by the same name in the other.
     const both = combinedNames([one, inRepository({ state: "read", names: ["pytest", "freezegun"] }, "svc/b")]);
     expect(both).toMatchObject({ state: "read", names: ["svc/a\u0000foo-bar", "svc/a\u0000pytest", "svc/b\u0000freezegun", "svc/b\u0000pytest"] });
@@ -546,6 +546,6 @@ describe("installed names: what a side really has, read from its own environment
   it("several lists are one list of every name, and one that cannot be read makes the whole unreadable", () => {
     expect(combinedNames([{ state: "read", names: ["b", "a"] }, { state: "read", names: ["c", "a"] }])).toEqual({ state: "read", names: ["a", "b", "c"] });
     expect(combinedNames([{ state: "read", names: ["a"] }, { state: "unreadable" }])).toEqual({ state: "unreadable" });
-    expect(combinedNames([])).toEqual({ state: "read", names: [], versions: [] });
+    expect(combinedNames([])).toEqual({ state: "read", names: [] });
   });
 });

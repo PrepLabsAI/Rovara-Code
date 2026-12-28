@@ -293,7 +293,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const buildChanged = perRepository.some(({ changed }) => changed.build.length > 0);
   const sourceChanged = perRepository.some(({ changed }) => changed.source > 0);
   // Deep check 1227: what the candidate has installed, read once (the active side is the candidate's here), beside B's list.
-  const installed = installedFactsOf(await installedOf(options.runners), ran.installed, { buildChanged, sourceChanged });
+  const installed = installedFactsOf(await installedOf(options.runners), ran.installed, { buildChanged, sourceChanged, onlyCode: onlyCodeChanged(buildChanged, perRepository) });
   const changedSources = perRepository.flatMap(({ changed }) => changed.sources);
   const testFilesOnlyAdded = perRepository.every(({ changed }) => changed.changed === 0 && changed.deleted === 0);
   const pending: PendingCheck[] = [];
@@ -428,7 +428,11 @@ async function installedOf(runners: CheckRunners): Promise<InstalledNames | unde
 }
 
 /** The facts' part for the package lists: both sides' lists when the runners keep them, else nothing (the check reads as it always did). */
-const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged, compareVersions: !changed.buildChanged && changed.sourceChanged } });
+const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean; onlyCode: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged, onlyCode: changed.onlyCode } });
+
+/** Deep check 1227: the files that cannot alter what a side installs (code, text, markup, queries): with only these changed, both sides declare the same tools. */
+const ONLY_CODE_FILE = /\.(?:py|pyi|pyx|md|rst|html|css|js|ts|sql)$/u;
+const onlyCodeChanged = (buildChanged: boolean, perRepository: ReadonlyArray<{ changed: Pick<ChangedTests, "sources"> }>): boolean => !buildChanged && perRepository.every(({ changed }) => changed.sources.every((path) => ONLY_CODE_FILE.test(path)));
 
 /** The runners, with each planned id named as its check, keeping the runners' own report of each planned command by its position in the sub-plan (the first command of a check is its result; a rerun is not). */
 function capturingReports(runners: CheckRunners, ids: readonly string[]): { runners: CheckRunners; reports: Map<number, CommandRunReport | undefined> } {

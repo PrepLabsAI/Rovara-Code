@@ -3,12 +3,13 @@
 // over real git checkouts; only the container is a plain process in a temp folder. Skipped when `uv` or `python3` is not on this machine (the same readings are tested without them in `proof/fails-without-change.test.ts` and the unit files).
 import { execFile, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { homeCacheEnvironment } from "../../packages/worker/src/home-cache.js";
+import { dependencyStoreFolder } from "../../packages/worker/src/dependency-store.js";
 import { createProofRound } from "../../packages/worker/src/proof-round.js";
 import { BUILD_FILES_ALONE_NOTE, cleanBuildProof } from "../../packages/worker/src/verification/clean-build-proof.js";
 import { writeFakeWheels } from "../support/fake-python-wheels-1227.js";
@@ -24,6 +25,8 @@ let base: string;
 let wheels: string;
 let uvConfig: string;
 let emptyUvConfig: string;
+let driftVersionConfig: string;
+let driftNameConfig: string;
 
 beforeAll(async () => {
   uvPath = await which("uv");
@@ -39,6 +42,13 @@ beforeAll(async () => {
   await writeFile(uvConfig, `no-index = true\nfind-links = ["${wheels}"]\n`);
   emptyUvConfig = join(base, "empty-uv.toml");
   await writeFile(emptyUvConfig, "\n");
+  // Two later states of the index (deep check 1227, drift): a newer idna, and a newer idna that needs one more package. The original commit's entry keeps what the first round fetched; a candidate resolves afresh.
+  await writeFakeWheels(join(base, "wheels-newer"), [{ name: "idna", version: "3.30", files: { "idna/__init__.py": "__version__ = '3.30'\n" } }]);
+  await writeFakeWheels(join(base, "wheels-newer-name"), [{ name: "idna", version: "3.31", files: { "idna/__init__.py": "__version__ = '3.31'\n" }, requires: ["extra-lib"] }, { name: "extra-lib", version: "1.0", files: { "extra_lib.py": "" } }]);
+  driftVersionConfig = join(base, "uv-newer.toml");
+  driftNameConfig = join(base, "uv-newer-name.toml");
+  await writeFile(driftVersionConfig, `no-index = true\nfind-links = ["${wheels}", "${join(base, "wheels-newer")}"]\n`);
+  await writeFile(driftNameConfig, `no-index = true\nfind-links = ["${wheels}", "${join(base, "wheels-newer-name")}"]\n`);
 }, 120_000);
 afterAll(async () => { await rm(base, { recursive: true, force: true }); });
 
@@ -79,10 +89,10 @@ const onlyTheEntry: Around = (command, _root, actual) => {
   return actual(offline ? { ...command, env: { ...command.env, PIP_FIND_LINKS: "", UV_CONFIG_FILE: emptyUvConfig } } : command);
 };
 
-interface Outcome { /** How many steps of the prefetch (uv, with the network) ran in each round. */ online: number[]; kind: string; reason?: string; items: Array<{ verdict: string; reason?: string; test?: string }>; notes: string[]; runnerMissing?: string; runs: Array<[string, string, number | null | undefined]> }
+interface Outcome { /** How many entries the round left in the dependency store. */ stored?: number; /** How many steps of the prefetch (uv, with the network) ran in each round. */ online: number[]; kind: string; reason?: string; items: Array<{ verdict: string; reason?: string; test?: string }>; notes: string[]; runnerMissing?: string; runs: Array<[string, string, number | null | undefined]> }
 
 /** One case: a committed start, a committed change on top, and the check the project runs; the clean comparison the build step makes. */
-async function go(start: Record<string, string>, change: Record<string, string>, cmd: string[], around?: Around, rounds = 1): Promise<Outcome> {
+async function go(start: Record<string, string>, change: Record<string, string>, cmd: string[], around?: Around, rounds = 1, between?: () => void): Promise<Outcome> {
   const root = await realpath(await mkdtemp(join(base, "case-")));
   const ws = join(root, "ws");
   await mkdir(ws);
@@ -92,8 +102,8 @@ async function go(start: Record<string, string>, change: Record<string, string>,
     await put(ws, start); await git(ws, "add", "-A"); await git(ws, "commit", "-qm", "b");
     const baseCommit = await git(ws, "rev-parse", "HEAD");
     await put(ws, change); await git(ws, "add", "-A"); await git(ws, "commit", "-qm", "c");
-    const candidateCommit = await git(ws, "rev-parse", "HEAD");
-    const tree = await git(ws, "rev-parse", "HEAD^{tree}");
+    let candidateCommit = await git(ws, "rev-parse", "HEAD");
+    let tree = await git(ws, "rev-parse", "HEAD^{tree}");
     const make = () => createProofRound({
       rootPath: ws, repositories: [{ repositoryId: "app", directory: ws, path: ".", baseCommit, candidateCommit, candidateTree: tree }], image: `img@sha256:${"a".repeat(64)}`, dependencyRoot: join(root, "deps"),
       scratch: (prefix) => mkdtemp(join(root, prefix)), newSandbox: ((sideRoot: string) => processSandbox(sideRoot, around, log)) as never,
@@ -102,6 +112,12 @@ async function go(start: Record<string, string>, change: Record<string, string>,
     let outcome: Awaited<ReturnType<typeof cleanBuildProof>> | undefined;
     for (let round = 0; round < rounds; round += 1) {
       log.length = 0;
+      // A second round on the SAME original commit with another candidate (a note file added): the original's entry is kept, the candidate resolves afresh (`between` moves the index to a later state).
+      if (round > 0 && between !== undefined) {
+        between();
+        await put(ws, { "NOTES.md": "note\n" }); await git(ws, "add", "-A"); await git(ws, "commit", "-qm", "n");
+        candidateCommit = await git(ws, "rev-parse", "HEAD"); tree = await git(ws, "rev-parse", "HEAD^{tree}");
+      }
       outcome = await cleanBuildProof({
         makeRound: () => ({ round: make() }), plan: { source: "project", readiness: [{ cwd: ".", executable: cmd[0]!, args: cmd.slice(1), timeoutSeconds: 120 }], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", cmd.join(" "))],
         repositories: [{ repositoryId: "app", directory: ws, startCommit: baseCommit, candidateTreeSha: tree }], candidate: [{ repositoryId: "app", commitSha: candidateCommit, treeSha: tree }], candidateDigest: "a".repeat(64), rootPath: ws,
@@ -110,7 +126,8 @@ async function go(start: Record<string, string>, change: Record<string, string>,
       online.push(log.filter((line) => line.startsWith("ONLINE ")).length);
     }
     const out = outcome as unknown as { kind: string; reason?: string; proof?: { items: Outcome["items"]; originalRuns?: Array<{ side: string; after: string; exitCode?: number | null }> }; notes?: string[]; runnerMissing?: string };
-    return { online, kind: out.kind, ...(out.reason === undefined ? {} : { reason: out.reason }), items: out.proof?.items ?? [], notes: out.notes ?? [], ...(out.runnerMissing === undefined ? {} : { runnerMissing: out.runnerMissing }), runs: (out.proof?.originalRuns ?? []).map((run) => [run.side, run.after, run.exitCode]) };
+    const stored = (await readdir(dirname(dependencyStoreFolder(join(root, "deps"), "x"))).catch(() => [])).filter((name) => /^[0-9a-f]{32}$/u.test(name)).length;
+    return { stored, online, kind: out.kind, ...(out.reason === undefined ? {} : { reason: out.reason }), items: out.proof?.items ?? [], notes: out.notes ?? [], ...(out.runnerMissing === undefined ? {} : { runnerMissing: out.runnerMissing }), runs: (out.proof?.originalRuns ?? []).map((run) => [run.side, run.after, run.exitCode]) };
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -289,14 +306,50 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "idna\n" }), { "ci-deps.txt": "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
   });
 
-  run("T2c the same WITH a code change (ci-deps.txt is no build file, so no guard run is made): the lists alone refuse the credit", async () => {
+  run("T2c the same WITH a code change (ci-deps.txt is a build file by its name, so the guard run decides): the test passes on the old code with the new tool, so no credit", async () => {
     NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "idna\n" }), { ...FIX, "ci-deps.txt": "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
   });
 
-  run("X2 a version bumped in ci-deps.txt (no build file, so no guard run) together with unrelated code: the same names but another version of one is a difference too, so no credit; with the same versions the credit stands", async () => {
+  // X2 (changed after the drift fix). It first asserted: a version bumped in ci-deps.txt with unrelated code and a real test, with no build file changed, was NOT credited (the same names, another version of one, was a difference), and the same change with the same versions was. Now `ci-deps.txt` is a build file by its name, versions are never compared, and the guard run decides: a real fix with a real test proves; a test that needs only the bump does not.
+  run("X2 a version bumped in ci-deps.txt together with a real fix: a real test proves; a test that needs only the bumped version passes on the old code with the new file, so it does not", async () => {
     const files = start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "freezegun==1.4.0\n" });
-    NOT_CREDITED(await go(files, { ...FIX, "ci-deps.txt": "freezegun==1.5.0\n", "tests/test_new.py": REAL }, PYTEST_M));
-    expect(only(await go(files, { ...FIX, "tests/test_new.py": REAL }, PYTEST_M))).toEqual(PROVES);
+    const NEEDS_BUMP = "import importlib.metadata\n\ndef test_bumped():\n    assert importlib.metadata.version('freezegun') == '1.5.0'\n";
+    expect(only(await go(files, { ...FIX, "ci-deps.txt": "freezegun==1.5.0\n", "tests/test_new.py": REAL }, PYTEST_M))).toEqual(PROVES);
+    NOT_CREDITED(await go(files, { ...FIX, "ci-deps.txt": "freezegun==1.5.0\n", "tests/test_new.py": NEEDS_BUMP }, PYTEST_M));
+  });
+
+  // Drift: an unpinned dependency (idna>=3) moves between two rounds on the same original commit: the original's entry (round 1) keeps what it fetched, the second round's candidate resolves afresh. Only code changed, so the lists are not compared.
+  const drifting = (config: () => string): { around: Around; between: () => void } => {
+    let later = false;
+    return { between: () => { later = true; }, around: async (command, root, actual) => actual(later && !oldSource(root) ? { ...command, env: { ...command.env, UV_CONFIG_FILE: config() } } : command) };
+  };
+  run("DV drift of a VERSION between two rounds on the same original commit (idna 3.22 then 3.30): an honest fix keeps its credit in both rounds", async () => {
+    const drift = drifting(() => driftVersionConfig);
+    const outcome = await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, drift.around, 2, drift.between);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  run("DN drift of a NAME between two rounds (the newer idna needs one more package): an honest fix keeps its credit in both rounds", async () => {
+    const drift = drifting(() => driftNameConfig);
+    const outcome = await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, drift.around, 2, drift.between);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  run("DN2 the same name drift with a test that needs only the new tool is still no proof (the tools differ for another reason: the change's own build file)", async () => {
+    const drift = drifting(() => driftNameConfig);
+    NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { "tox.ini": TOX("    freezegun\n"), "tests/test_new.py": FREEZE }, PYTEST_M, drift.around, 2, drift.between));
+  });
+
+  // A tool that failed to install on ONE side only is refused by the round itself (`recordToolsOf`) whatever the lists say, with only code changed.
+  run("V3 only code changed and a declared tool fails to install on the CANDIDATE's side only (every prefetch and offline step): the sides did not have the same tools, nothing is credited", async () => {
+    const around: Around = async (command, root, actual) => {
+      const text = command.args.join(" ");
+      const ran = await actual(command);
+      if (!text.includes("pytest-mock") || oldSource(root)) return ran;
+      return { ...ran, stderr: `${ran.stderr}rovara-test-tools-failed: pytest-mock: error: Failed to fetch: connection reset\n` };
+    };
+    const outcome = await go(start({ "tox.ini": TOX("    pytest-mock\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around);
+    expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change");
   });
 
   run("T3 a test extra under a table header with a trailing comment", async () => {
@@ -419,6 +472,8 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     const outcome = await go(nested("idna\npytest\n"), { "requirements/base.txt": "idna\npytest\nfreezegun\n", "src/mylib/__init__.py": USES, "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry);
     expect(only(outcome)).toEqual(PROVES);
     expect(outcome.runs.map((entry) => entry[0])).toContain("base_with_head_build");
+    // Three entries: the original code's (B and C share it), the candidate's, and the guard run's own (original + candidate). A guard scope of the candidate's commit alone would share the candidate's entry (built from the candidate's code), the original's alone would share B's.
+    expect(outcome.stored).toBe(3);
   });
 
   run("NP a pin bumped in the nested file together with a real fix: the credit stands", async () => {
@@ -428,6 +483,20 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
   });
 
   const RUNTIME = { ...nested("idna\n"), "requirements.txt": "-r deps/runtime.txt\n", "deps/runtime.txt": "idna\npytest\n" };
+  const REQS = (base: string): Record<string, string> => ({ ...nested("idna\npytest\n"), "requirements.txt": "-r reqs/base.txt\n", "reqs/base.txt": base });
+  run("NQ a pin bumped in reqs/base.txt (a build file by its name) together with a real fix: the credit stands", async () => {
+    if (!pipOk) return;
+    const outcome = await go(REQS("idna==2.10\npytest\n"), { ...FIX, "reqs/base.txt": "idna==3.22\npytest\n", "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry);
+    expect(only(outcome)).toEqual(PROVES);
+    expect(outcome.runs.map((entry) => entry[0])).toContain("base_with_head_build");
+  });
+
+  run("NQ2 reqs/base.txt adds freezegun, which the changed code uses: the credit stands; a test that only needs the tool is no proof", async () => {
+    if (!pipOk) return;
+    expect(only(await go(REQS("idna\npytest\n"), { "reqs/base.txt": "idna\npytest\nfreezegun\n", "src/mylib/__init__.py": USES, "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry))).toEqual(PROVES);
+    NOT_CREDITED(await go(REQS("idna\npytest\n"), { "reqs/base.txt": "idna\npytest\nfreezegun\n", "tests/test_new.py": FREEZE }, PYTEST_M, onlyTheEntry));
+  });
+
   run("NR the same through deps/runtime.txt: the change adds freezegun there with the code that uses it: the credit stands", async () => {
     if (!pipOk) return;
     const outcome = await go(RUNTIME, { "deps/runtime.txt": "idna\npytest\nfreezegun\n", "src/mylib/__init__.py": USES, "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry);
