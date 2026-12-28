@@ -471,6 +471,19 @@ export function withEvalCiLine(body: string, line: string | undefined): OwnLineE
  */
 export const withNoCiRanLine = (body: string, said: boolean): OwnLineEdit => withOwnLine(body, said ? PULL_REQUEST_NO_CI_RAN_LINE : undefined, (text) => text === PULL_REQUEST_NO_CI_RAN_LINE);
 
+/**
+ * OP-FIX-PROOFWORDS 1227: the customer's eval line a description's marked block says, and whether the block is as Rovara writes it (one start, one end). The record's text is read this way, so a line written before the record kept one
+ * of its own is found; `line` is undefined when the block says none (or there is no block).
+ */
+export function evalCiLineIn(body: string): { block: boolean; line?: string } {
+  const start = body.indexOf(ROVARA_STATUS_START);
+  const end = body.indexOf(ROVARA_STATUS_END);
+  if (start === -1 || end === -1 || end < start || body.indexOf(ROVARA_STATUS_START, start + 1) !== -1 || body.indexOf(ROVARA_STATUS_END, end + 1) !== -1) return { block: false };
+  const eol = body.includes("\r\n") ? "\r\n" : "\n";
+  const found = body.slice(start + ROVARA_STATUS_START.length, end).split(eol).find((text) => text.startsWith(OWN_LINE_BULLET) && EVAL_CI_LINE_PATTERN.test(text.slice(OWN_LINE_BULLET.length)));
+  return found === undefined ? { block: true } : { block: true, line: found.slice(OWN_LINE_BULLET.length) };
+}
+
 export type OwnLineEdit = { kind: "same" } | { kind: "changed"; body: string } | { kind: "no_block" };
 /** One line of Rovara's own under the "Proven" line of the marked block: only a line `isOwn` knows is ever added, changed or taken out. */
 function withOwnLine(body: string, line: string | undefined, isOwn: (text: string) => boolean): OwnLineEdit {

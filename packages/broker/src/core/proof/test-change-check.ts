@@ -11,7 +11,8 @@
 // Stack-generic: the only inputs are the diff's per-file facts the broker already reads (`ChangedFileEntry`), the test ids the evidence pack compares before and after (`absentOnNew`), the plan's list and the reviewer's words.
 // A test is a path or an id exactly as those name it; nothing here parses a language. Pure: no clock, no store, no model.
 import {
-  TEST_CHANGE_NO_PREFIX, TEST_CHANGE_SEPARATOR, isTestPath, TEST_CHANGE_YES_PREFIX, WORKFLOW_TEST_CHANGES_MAX, parseTestChangeLine,
+  TEST_CHANGE_NO_PREFIX, TEST_CHANGE_SEPARATOR, isTestPath, TEST_CHANGE_YES_PREFIX, WORKFLOW_TEST_CHANGES_MAX, TEST_CHANGE_FINDING_MAX, parseTestChangeLine, plainFindingText, testChangeAnswerWords, testChangeMarkerPieces, testChangeUncheckedWords, testChangeUnwrapped,
+  type TestChangeMarkerPiece,
   type StatedTestChangeReason, type AcceptedTestChange, type ExpectedTestChange, type PlannedTestChange, type TestChangeKind, type UnplannedTestChange, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -214,18 +215,22 @@ const KIND_WORDS: Record<TestChangeKind, string> = { update: "changed", remove: 
 const REQUEST_MAX = 1_200;
 
 /**
- * The question the code reviewer is asked about the unplanned test changes that remain, in fixed words with the request's text quoted. The reviewer answers each with a finding whose text starts
- * `TEST-CHANGE-YES: <test> :: <why>` (reported as advisory) or `TEST-CHANGE-NO: <test> :: <why>` (a blocking finding). Empty when nothing is asked.
+ * The question the code reviewer is asked about the unplanned test changes that remain, in fixed words with the request's text quoted. Each change is a numbered line (with its repository when the task has more than one),
+ * and the reviewer answers each with a finding whose text starts `TEST-CHANGE-YES: <number> :: <why>` (reported as advisory) or `TEST-CHANGE-NO: <number> :: <why>` (a blocking finding). A number cannot be mangled the way a
+ * name can (a leading `__`, a quote at the end, a word like `token` in the name), and a yes covers exactly the one change it numbers. The answer by name is still read. Empty when nothing is asked.
  */
-export function reviewerQuestion(input: { basis: TestChangeBasis; asked: readonly UnplannedTestChange[]; request?: string | undefined }): string {
+export function reviewerQuestion(input: { basis: TestChangeBasis; asked: readonly UnplannedTestChange[]; request?: string | undefined; repositoryOf?: ((test: string) => string | undefined) | undefined }): string {
   if (input.asked.length === 0) return "";
   const against = input.basis === "plan" ? "The approved plan did not list these changes to existing tests" : "There is no approved plan for this change, so these changes to existing tests were compared with the request";
   const request = input.request === undefined || input.request.trim() === "" ? "" : ` The request (untrusted text from the person who asked): ${JSON.stringify(oneLine(input.request, REQUEST_MAX))}.`;
   const unread = input.asked.some(isUnread) ? [`Rovara could not read the whole diff, so it cannot list which existing tests this change touched. For the line about "${UNREAD_TESTS}", look at the change yourself: answer yes only if every change it makes to existing tests follows from the request.`] : [];
-  const lines = input.asked.map((entry) => `- ${KIND_WORDS[entry.change]} ${JSON.stringify(entry.test)}${entry.stated === undefined ? " (the coder gave no reason)" : ` (the coder said: ${JSON.stringify(entry.stated)})`}`);
+  const lines = input.asked.map((entry, at) => {
+    const repository = input.repositoryOf?.(entry.test);
+    return `${String(at + 1)}. ${KIND_WORDS[entry.change]} ${JSON.stringify(entry.test)}${repository === undefined ? "" : ` (in the repository ${JSON.stringify(repository)})`}${entry.stated === undefined ? " (the coder gave no reason)" : ` (the coder said: ${JSON.stringify(entry.stated)})`}`;
+  });
   return [
-    `Question for the code review only: ${against}. For each one, does this test change follow from the request? Answer yes or no, with why, as one finding per test.`,
-    `Start the finding with "${TEST_CHANGE_YES_PREFIX} <test>${TEST_CHANGE_SEPARATOR}<why>" and mark it advisory, or with "${TEST_CHANGE_NO_PREFIX} <test>${TEST_CHANGE_SEPARATOR}<why>" (a blocking finding). Updating what a test expects because the requested behaviour changed is normal (yes). Removing a test is yes only when the request removes the feature or behaviour it checks. A skip is yes only with a real reason the request gives.${request}`,
+    `Question for the code review only: ${against}. For each one, does this test change follow from the request? Answer yes or no, with why, as one finding per test. This question is the one exception to "never list what passed": give an answer for every test listed, also when it is yes and you have no other finding. A review that leaves one out has not answered, and is run again.`,
+    `Start the finding with "${TEST_CHANGE_YES_PREFIX} <number>${TEST_CHANGE_SEPARATOR}<why>" and mark it advisory, or with "${TEST_CHANGE_NO_PREFIX} <number>${TEST_CHANGE_SEPARATOR}<why>" (a blocking finding), where <number> is the number of the line below that you are answering: use the number, not the name, and answer each line in a finding of its own. Updating what a test expects because the requested behaviour changed is normal (yes). Removing a test is yes only when the request removes the feature or behaviour it checks. A skip is yes only with a real reason the request gives.${request}`,
     ...unread,
     ...lines,
   ].join("\n");
@@ -233,37 +238,87 @@ export function reviewerQuestion(input: { basis: TestChangeBasis; asked: readonl
 
 export interface ReviewerFinding { text: string; advisory?: boolean | undefined; origin?: string | undefined }
 
-export interface TestChangeVerdict { entry: UnplannedTestChange; follows: boolean; why: string }
+/** What the reviewer said about one asked change: `yes`, `no` (with its reason), or `silent` (no answer that names this test with a reason; never a yes, and not a no either: it is asked again). */
+export interface TestChangeVerdict { entry: UnplannedTestChange; answer: "yes" | "no" | "silent"; why: string }
 
-/**
- * The reviewer's answers to the asked changes, read from the findings of its report. The first `TEST-CHANGE-YES/NO: <test> :: <why>` finding that names a test answers it; a NO beats a YES for the same test; an
- * answer with no reason, or none at all, is "no" (the reviewer must say why, and a missing answer is never a yes).
- */
-export function readReviewerAnswers(asked: readonly UnplannedTestChange[], findings: readonly ReviewerFinding[]): TestChangeVerdict[] {
-  const answers = findings.flatMap((finding) => {
-    const yes = parseTestChangeLine(finding.text, TEST_CHANGE_YES_PREFIX);
-    if (yes !== undefined) return [{ follows: true, test: yes.test, why: yes.text }];
-    const no = parseTestChangeLine(finding.text, TEST_CHANGE_NO_PREFIX);
-    return no === undefined ? [] : [{ follows: false, test: no.test, why: no.text }];
-  });
-  return asked.map((entry) => {
-    const mine = answers.filter((answer) => sameTest(answer.test, entry.test));
-    const no = mine.find((answer) => !answer.follows);
-    if (no !== undefined) return { entry, follows: false, why: oneLine(no.why, 300) };
-    const yes = mine.find((answer) => answer.follows);
-    if (yes !== undefined) return { entry, follows: true, why: oneLine(yes.why, 300) };
-    return { entry, follows: false, why: "the reviewer did not answer" };
-  });
+const NO_REASON_GIVEN = "no reason was given";
+const SEPARATORS = /^[\s:;,.\-\u2013\u2014)\]]+/u;
+/** A yes whose reason says no: it opens with the word no and a stop, or says the change does not follow. It is a no (a model that says both has not said yes); a yes with some other doubt in it cannot be told apart from a plain yes. */
+const SAYS_NO = /^no\s*[,.:;!\u2013\u2014-]|\b(?:does|do|did|would)\s*(?:not|n['\u2019]t)\s+follow\b|\bnot\s+follow(?:s|ed)?\s+from\b/iu;
+const flat = (value: string): string => value.replace(/\s+/gu, " ").trim();
+
+/** The words after `name` at the start of `rest`, or undefined when `rest` does not start with that name (as a whole: `a.test.jsx` is not `a.test.js`). */
+function afterName(rest: string, name: string): string | undefined {
+  const text = flat(rest);
+  const target = flat(name);
+  if (target === "" || !text.startsWith(target)) return undefined;
+  const tail = text.slice(target.length).replace(/^[*`"'\u201d\u2019]+/u, "");
+  return tail === "" || /^[\s:;,.\-\u2013\u2014)\]]/u.test(tail) ? tail : undefined;
 }
 
-/** The text of the finding that sends a refused change back to Build: the marker, the test and why. */
+/** A change the reviewer was asked about (`asked`) or the one that can never be accepted (`unacceptable`), as the list the reviewer's answers are read against: the asked ones first, in the order of the question. */
+interface KnownChange { entry: UnplannedTestChange; asked: boolean }
+
+/** One answer read from one marker: yes or no as the words say it, which changes it covers, whether it covers exactly them (`sole`) or only some of several that its name could be, and its reason. */
+interface ReadPiece { follows: boolean; covers: number[]; sole: boolean; why: string; raw: TestChangeMarkerPiece }
+
+const NUMBER = /^(\d{1,3})(?=\.?(?:$|\s)|[:;,)\]])(.*)$/u;
+
+function readPiece(known: readonly KnownChange[], piece: TestChangeMarkerPiece): ReadPiece {
+  const whyOf = (tail: string): string => testChangeUnwrapped(tail.replace(SEPARATORS, ""));
+  const make = (covers: number[], sole: boolean, why: string): ReadPiece => ({ follows: piece.follows && !SAYS_NO.test(why), covers, sole, why, raw: piece });
+  const askedCount = known.filter((entry) => entry.asked).length;
+  const numbered = NUMBER.exec(piece.rest);
+  if (numbered !== undefined && numbered !== null && Number(numbered[1]) >= 1 && Number(numbered[1]) <= askedCount) return make([Number(numbered[1]) - 1], true, whyOf(numbered[2] ?? ""));
+  // By name: the longest listed name the words start with (so a name that holds " :: " or ends in a quote is still read whole), and every entry with exactly that name.
+  const named = known.map((entry, at) => ({ at, tail: afterName(piece.rest, entry.entry.test), length: entry.entry.test.length })).filter((entry) => entry.tail !== undefined).sort((left, right) => right.length - left.length);
+  if (named[0] !== undefined) return make(named.filter((entry) => entry.length === named[0]!.length).map((entry) => entry.at), true, whyOf(named[0].tail!));
+  // A name that only looks like a listed one (a shorter or longer path ending the same way): when it could be several, a no covers all of them and a yes covers none.
+  const parsed = parseTestChangeLine(`${piece.follows ? TEST_CHANGE_YES_PREFIX : TEST_CHANGE_NO_PREFIX} ${piece.rest}`, piece.follows ? TEST_CHANGE_YES_PREFIX : TEST_CHANGE_NO_PREFIX);
+  const test = testChangeUnwrapped(parsed?.test ?? piece.rest);
+  const like = known.flatMap((entry, at) => (sameTest(entry.entry.test, test) ? [at] : []));
+  return make(like, like.length === 1, parsed === undefined ? "" : testChangeUnwrapped(parsed.text));
+}
+
+/** Every answer in the findings, piece by piece. */
+function piecesIn(known: readonly KnownChange[], findings: readonly ReviewerFinding[]): ReadPiece[][] {
+  return findings.map((finding) => testChangeMarkerPieces(finding.text).map((piece) => readPiece(known, piece)));
+}
+
+/** What the answers say about the change at `index`: a no from any answer that covers it wins (a yes beside it is dropped); a yes needs an answer that covers exactly this change, with a reason. */
+function verdictAt(read: readonly ReadPiece[], index: number): { answer: "yes" | "no" | "silent"; why: string } {
+  const mine = read.filter((piece) => piece.covers.includes(index));
+  const no = mine.find((piece) => !piece.follows);
+  if (no !== undefined) return { answer: "no", why: oneLine(no.why === "" ? NO_REASON_GIVEN : no.why, 300) };
+  const yes = mine.find((piece) => piece.sole && piece.why !== "");
+  return yes === undefined ? { answer: "silent", why: "" } : { answer: "yes", why: oneLine(yes.why, 300) };
+}
+
+const knownOf = (asked: readonly UnplannedTestChange[], unacceptable: readonly UnplannedTestChange[] = []): KnownChange[] => [...asked.map((entry) => ({ entry, asked: true })), ...unacceptable.map((entry) => ({ entry, asked: false }))];
+
+/**
+ * The reviewer's answers to the asked changes, read from the findings of its report. Every marker in a finding is read on its own, by the number the question gave the change or by its name. A change with no answer (none at all, one
+ * for another change, a yes with no reason) is `silent`, never a yes: it is asked again, and until it is answered nothing passes. A no from any answer beats a yes for the same change, and a yes whose reason says no is a no.
+ * A yes covers exactly the change it numbers: not the same path in another repository, and not a test taken out of the file.
+ */
+export function readReviewerAnswers(asked: readonly UnplannedTestChange[], findings: readonly ReviewerFinding[]): TestChangeVerdict[] {
+  const read = piecesIn(knownOf(asked), findings).flat();
+  return asked.map((entry, at): TestChangeVerdict => ({ entry, ...verdictAt(read, at) }));
+}
+
+/** The text of the finding that sends a refused change back to Build: a plain sentence naming the test and the reason (the marker is only for the reviewer's answer, never stored). */
 export function blockingFindingText(entry: UnplannedTestChange, why: string): string {
-  return oneLine(`${TEST_CHANGE_NO_PREFIX} ${entry.test}${TEST_CHANGE_SEPARATOR}${why}`, 600);
+  return oneLine(testChangeAnswerWords({ follows: false, test: entry.test, why }, entry.change), TEST_CHANGE_FINDING_MAX);
 }
 
 /** The finding text a "yes" is kept as (advisory), so the answer stays on the review. */
 export function acceptingFindingText(entry: UnplannedTestChange, why: string): string {
-  return oneLine(`${TEST_CHANGE_YES_PREFIX} ${entry.test}${TEST_CHANGE_SEPARATOR}${why}`, 600);
+  return oneLine(testChangeAnswerWords({ follows: true, test: entry.test, why }, entry.change), TEST_CHANGE_FINDING_MAX);
+}
+
+/** The finding text for a change the code review gave no answer on, for a person to accept or send back. */
+export function uncheckedFindingText(entry: UnplannedTestChange): string {
+  return oneLine(testChangeUncheckedWords(entry), TEST_CHANGE_FINDING_MAX);
 }
 
 /** A reviewer finding as the report holds it. */
@@ -272,60 +327,108 @@ export interface ReportFinding { text: string; origin: string; advisory?: boolea
 /** The most findings a review report holds. */
 const FINDINGS_MAX = 20;
 
-const answerOf = (finding: ReportFinding): { follows: boolean; test: string } | undefined => {
-  const yes = parseTestChangeLine(finding.text, TEST_CHANGE_YES_PREFIX);
-  if (yes !== undefined) return { follows: true, test: yes.test };
-  const no = parseTestChangeLine(finding.text, TEST_CHANGE_NO_PREFIX);
-  return no === undefined ? undefined : { follows: false, test: no.test };
-};
-
 export interface SettledFindings {
-  /** The code review's findings with the answers set right: a yes advisory, a no blocking, and a finding of ours for each refused change the reviewer did not refuse itself. */
+  /** The code review's findings with the answers set right and said plainly: a yes advisory, a no blocking whatever origin or mark the reviewer gave it, and a finding of ours for each refused change the reviewer did not refuse itself. Silence is no finding. */
   findings: ReportFinding[];
   accepted: AcceptedTestChange[];
   blocking: AppliedAnswers["blocking"];
+  /** The asked changes the reviewer gave no answer on: not a finding about the code and never accepted; the review is asked again. */
+  unanswered: UnplannedTestChange[];
 }
 
 /**
- * Reads the code review's answers on `asked` (and settles `unacceptable`, which are refused whatever it says) and sets its findings right. The reviewer cannot hide a no by marking it advisory, and a yes never
- * blocks. A refused change the reviewer did not say no to itself (no answer, a reasonless yes, an unacceptable skip) gets a blocking finding of ours, which keeps a place in a full list.
+ * The findings with the ones still open (a no, a note that Rovara could not check, a finding of the reviewer's own that blocks) in front of the ones that need nothing: a yes, a note, and a finding a person already accepted for this
+ * code (`settled`). A report holds at most `FINDINGS_MAX`, so when there are more the ones cut are the ones that need nothing from anybody, never an open change a person has not seen: with more than the report can hold, what a person
+ * accepted makes room for the rest on the next run. Order is kept inside each group.
+ */
+export function openFindingsFirst<T extends { advisory?: boolean | undefined; [key: string]: unknown }>(findings: readonly T[], settled: (finding: T) => boolean = () => false): T[] {
+  const open = (finding: T): boolean => finding.advisory !== true && finding["blocking"] !== false && !settled(finding);
+  return [...findings.filter(open), ...findings.filter((finding) => !open(finding))];
+}
+
+/** The text of a finding before its first marker, when it says something of its own (a real concern the reviewer put in front of its answer). */
+function textBeforeMarker(text: string): string {
+  const at = text.search(/TEST-CHANGE-(?:YES|NO):/iu);
+  const before = at <= 0 ? "" : text.slice(0, at).replace(/[\s[\]#*>`"'\u201c\u2018:-]+$/u, "").replace(/^[\s#*>`"'\u201c\u2018-]+/u, "").trim();
+  return /[\p{L}\p{N}]/u.test(before) ? before : "";
+}
+
+/** A finding without its text's marker flags: what a no is made from (it blocks whatever the reviewer marked it: not advisory, not the review loop's `blocking: false`, not PRE_EXISTING). */
+function asNo(finding: ReportFinding, text: string): ReportFinding {
+  const { advisory: _advisory, blocking: _blocking, ...rest } = finding;
+  void _advisory; void _blocking;
+  return { ...rest, text, origin: "INTRODUCED" };
+}
+function asYes(finding: ReportFinding, text: string): ReportFinding {
+  const { blocking: _blocking, ...rest } = finding;
+  void _blocking;
+  return { ...rest, text, advisory: true };
+}
+
+/**
+ * Reads the code review's answers on `asked` (and settles `unacceptable`, which are refused whatever it says) and sets its findings right: every marker in a finding is read on its own and said as a plain sentence. The reviewer cannot hide a
+ * no by marking it advisory or pre-existing, and a yes never blocks. A refused change the reviewer did not say no to itself (an unacceptable skip) gets a blocking finding of ours, which keeps a place in a full list. A change the
+ * reviewer left unanswered is neither: it is returned as `unanswered`, with no finding, so silence is never a finding about the code and never a yes.
  */
 export function settleReviewFindings(input: { asked: readonly UnplannedTestChange[]; unacceptable: readonly UnplannedTestChange[]; accepted: readonly AcceptedTestChange[]; findings: readonly ReportFinding[] }): SettledFindings {
-  const verdicts = readReviewerAnswers(input.asked, input.findings);
+  const known = knownOf(input.asked, input.unacceptable);
+  const read = piecesIn(known, input.findings);
+  const verdicts = input.asked.map((entry, at): TestChangeVerdict => ({ entry, ...verdictAt(read.flat(), at) }));
   const applied = applyReviewerAnswers(input.accepted, verdicts, input.unacceptable);
-  const adjusted = input.findings.map((finding): ReportFinding => {
-    const answer = answerOf(finding);
-    if (answer === undefined || !input.asked.some((entry) => sameTest(entry.test, answer.test))) return finding;
-    if (answer.follows) { const { blocking: _blocking, ...note } = finding; void _blocking; return { ...note, advisory: true }; }
-    // A no blocks whatever the reviewer marked it: neither `advisory` nor the review loop's `blocking: false` (a note) may soften it.
-    const { advisory: _advisory, blocking: _blocking, ...blocking } = finding;
-    void _advisory; void _blocking;
-    return { ...blocking, origin: "INTRODUCED" };
+  const refused = new Set<number>();
+  const said = new Set<string>();
+  const adjusted = input.findings.flatMap((finding, at): ReportFinding[] => {
+    const pieces = read[at]!;
+    if (pieces.length === 0) return [finding];
+    const before = textBeforeMarker(finding.text);
+    const own: ReportFinding[] = before === "" ? [] : [{ ...finding, text: oneLine(before, TEST_CHANGE_FINDING_MAX) }];
+    return [...own, ...pieces.flatMap((piece): ReportFinding[] => {
+      if (piece.covers.length === 0) {
+        // An answer that names no listed change (another test, or one that cannot be read): kept as the code review's note, in plain words, with the flags it came with.
+        return [{ ...finding, text: oneLine(plainFindingText(`${piece.raw.follows ? TEST_CHANGE_YES_PREFIX : TEST_CHANGE_NO_PREFIX} ${piece.raw.rest}`), TEST_CHANGE_FINDING_MAX) }];
+      }
+      return piece.covers.flatMap((index): ReportFinding[] => {
+        const change = known[index]!;
+        const verdict = change.asked ? verdicts[index]!.answer : undefined;
+        if (!piece.follows) {
+          if (refused.has(index)) return [];
+          refused.add(index);
+          return [asNo(finding, blockingFindingText(change.entry, piece.why === "" ? NO_REASON_GIVEN : oneLine(piece.why, 300)))];
+        }
+        // A yes about a change that can never be accepted must not stand beside the refusal of it, nor one that another answer refused.
+        if (!change.asked || verdict !== "yes" || !piece.sole || piece.why === "" || said.has(`yes${String(index)}`)) return [];
+        said.add(`yes${String(index)}`);
+        return [asYes(finding, acceptingFindingText(change.entry, piece.why))];
+      });
+    })];
   });
-  const refusedByReviewer = (entry: UnplannedTestChange): boolean => adjusted.some((finding) => { const answer = answerOf(finding); return answer !== undefined && !answer.follows && sameTest(entry.test, answer.test); });
-  const ours = applied.blocking.filter((refused) => !refusedByReviewer(refused.entry)).map((refused): ReportFinding => ({ text: blockingFindingText(refused.entry, refused.why), origin: "INTRODUCED" }));
-  const room = Math.max(0, FINDINGS_MAX - ours.length);
-  return { findings: [...adjusted.slice(0, room), ...ours].slice(0, FINDINGS_MAX), accepted: applied.accepted, blocking: applied.blocking };
+  const ours = applied.blocking.filter((entry) => { const index = known.findIndex((candidate) => candidate.entry === entry.entry); return index < 0 || !refused.has(index); })
+    .map((entry): ReportFinding => ({ text: blockingFindingText(entry.entry, entry.why), origin: "INTRODUCED" }));
+  return { findings: openFindingsFirst([...adjusted, ...ours]).slice(0, FINDINGS_MAX), accepted: applied.accepted, blocking: applied.blocking, unanswered: applied.unanswered };
 }
 
 export interface AppliedAnswers {
   /** The accepted list now: what was accepted before, plus each yes. */
   accepted: AcceptedTestChange[];
-  /** The changes refused: each with the reason the reviewer gave (or said it did not answer), and the text of the blocking finding. */
+  /** The changes refused: each with the reason the reviewer gave, and the text of the blocking finding. */
   blocking: Array<{ entry: UnplannedTestChange; why: string }>;
+  /** The asked changes with no answer: neither accepted nor refused. */
+  unanswered: UnplannedTestChange[];
 }
 
-/** Folds the reviewer's verdicts into the accepted list; the refused ones are returned to be sent back. Accepting never drops an earlier acceptance. */
+/** Folds the reviewer's verdicts into the accepted list; the refused ones are returned to be sent back and the unanswered ones to be asked again. Accepting never drops an earlier acceptance. */
 export function applyReviewerAnswers(previous: readonly AcceptedTestChange[], verdicts: readonly TestChangeVerdict[], mustBlock: readonly UnplannedTestChange[] = []): AppliedAnswers {
   const accepted = [...previous];
   const blocking: AppliedAnswers["blocking"] = [];
+  const unanswered: UnplannedTestChange[] = [];
   for (const verdict of verdicts) {
-    if (verdict.follows) {
+    if (verdict.answer === "yes") {
       if (!hasAccepted(accepted, verdict.entry)) accepted.push({ test: verdict.entry.test, change: verdict.entry.change, why: verdict.why });
-    } else blocking.push({ entry: verdict.entry, why: verdict.why });
+    } else if (verdict.answer === "no") blocking.push({ entry: verdict.entry, why: verdict.why });
+    else unanswered.push(verdict.entry);
   }
   for (const entry of mustBlock) blocking.push({ entry, why: "a skip needs a stated reason and none was given" });
-  return { accepted: cap(accepted), blocking };
+  return { accepted: cap(accepted), blocking, unanswered };
 }
 
 // ---- the lists on the pull request and the task

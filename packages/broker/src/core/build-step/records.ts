@@ -2,7 +2,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L10, the build step: the records the publication and the pushes to an open pull request share.
 import { fromDocument, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
 import { readTask } from "../task-flow/reads.js";
-
+import type { TextSource } from "./description-source.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 
 export const pullRequestRecordKey = (workspace: { pk: string }, repository: string, number: number): { pk: string; sk: string } =>
@@ -24,14 +24,20 @@ export interface PullRequestRecord {
   textsWritten?: string[];
   /** The digest of the text of Rovara's the host was last known to hold. */
   textHeld?: string;
+  /** The digests of texts sent to the host whose call was not answered for (the newest few): the host may hold one of them. Cleared when the host is seen settled. */
+  textSent?: string[];
   /** Since when the host is not known to hold `body`, and when the last write to it began. */
   textOwedAt?: string;
   textPushedAt?: string;
   /** Failed tries in a row to bring the host's text in step, and when the next one is due. */
   textTries?: number;
   textRetryAt?: string;
+  /** The customer's own eval line, as the record says it (`eval-ci.ts`, `description-text.ts` `evalWantedOf`): the line, or "" for one taken out on purpose; absent in a record from before it was kept (the line, if the text has one, is then the record text's). */
+  evalCiLine?: string;
   /** When the host's head was last read for this record. */
   headCheckedAt?: string;
+  /** What the text in `body` was written FROM: the proof's reading when it was written (`description-source.ts`). Read only while `of` is the digest of `body` as it stands: a text written by a build that kept no source is read as having none. */
+  textFrom?: TextSource;
 }
 
 export async function pullRequestRecordOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, repository: string, number: number): Promise<PullRequestRecord | undefined> {

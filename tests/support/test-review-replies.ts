@@ -1,5 +1,6 @@
 // REVIEW PER REQUIREMENT (1214): fixtures for the reviewer that answers each requirement by its id (`test-review.ts` `outcomesOfReply`) and for the kept answers the rule reads, one per requirement (`testReviewKeyForRequirement`).
 import { testReviewKeyForRequirement, type TestReviewOutcome } from "@agentx/contracts";
+import type { KeptReviewOutcome } from "../../packages/broker/src/core/proof/check-test-files.js";
 import { requirementTextDigest } from "../../packages/broker/src/core/build-step/test-review-run.js";
 
 /** The requirements one review prompt shows: the data line between the boundary markers. */
@@ -18,6 +19,10 @@ export function replyForEach(answer: Record<string, unknown> | ((requirement: { 
 /** The kept answers of one check's review, the same outcome under each requirement's own key. */
 export const reviewedFor = (checkId: string, claimIds: readonly string[], outcome: TestReviewOutcome): Record<string, TestReviewOutcome> =>
   Object.fromEntries(claimIds.map((claimId) => [testReviewKeyForRequirement(checkId, claimId), outcome]));
+
+/** Kept answers as `runTestReviews` keeps them now: each one that ran is marked as given on the check's own test files (`KeptReviewOutcome`). */
+export const asKeptNow = (reviews: Readonly<Record<string, TestReviewOutcome>>): Record<string, KeptReviewOutcome> =>
+  Object.fromEntries(Object.entries(reviews).map(([key, outcome]) => [key, outcome.ran ? { ...outcome, scoped: true as const } : outcome]));
 
 type ClaimTree = { id: string; children?: readonly ClaimTree[] | undefined };
 const idsOf = (claims: readonly ClaimTree[]): string[] => claims.flatMap((claim) => [claim.id, ...idsOf(claim.children ?? [])]);

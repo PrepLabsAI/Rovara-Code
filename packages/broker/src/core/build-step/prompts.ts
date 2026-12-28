@@ -2,7 +2,7 @@
 // `workflow-review.ts`) and the public `sendBackProblemsPromptSection`; nothing here names a provider or a store.
 import { createHash } from "node:crypto";
 import {
-  LOGIN_BYPASS_REVIEW_QUESTION, WORKFLOW_REGRESSION_INSTRUCTION, shellCommandText, workflowSelectedChecks,
+  LOGIN_BYPASS_REVIEW_QUESTION, reviewQuestionBlock, type ReviewQuestion, WORKFLOW_REGRESSION_INSTRUCTION, shellCommandText, workflowSelectedChecks,
   type ProjectCommand, type SetupFailureView, type WorkflowCheckPolicy, type WorkflowSendBackProblem, type WorkflowSnapshot, ownerPlanInstructions,
 } from "@agentx/contracts";
 import { inertReplyText } from "../../developer/prompt-text.js";
@@ -14,6 +14,12 @@ export const NO_PUBLISH_NOTE = "Do not push branches or create pull requests; Ag
  * line short. The POSIX convention is a newline at the end of a text file; the note asks for it unless the task says otherwise.
  */
 export const TEXT_FILE_NEWLINE_NOTE = "End every text file you create or rewrite with a single newline character (the POSIX convention), unless the task asks for no trailing newline.";
+
+/**
+ * PLAN ROWS 1227 (D1): where the coder puts the tests it adds. A change whose new tests are appended to an existing test file cannot show "the old tests still pass": Rovara's run of the old tests on the old code leaves out every test of a file the
+ * change edited. So new tests go in a new file; the project's OWN layout rule (its contributing guide, its README, how its tests are organised) comes before this one, and then nothing but new cases is added to the file.
+ */
+export const NEW_TESTS_NOTE = "Put the tests you add in a new test file, named the way the project names its test files, and leave its existing tests as they are, so \"the old tests still pass\" can be shown on the old code: except the existing tests the plan lists as expected to change, and a test a send-back says is outdated. If the project's own layout rules say, or its existing tests show (tests in the same file as the code, one test class per class), that new tests go in the existing file, follow that and add new test cases only.";
 
 /**
  * The plan's checks are a program and its arguments, which AgentX runs directly with no shell. A coder that retypes one into its own shell changes the command (quotes, `$`, `?` and parentheses mean
@@ -98,8 +104,8 @@ export function ownerConstraintsSection(workflow: WorkflowSnapshot, plan: { notC
 export function implementPrompt(plan: { text: string; sha256: string }, approved = true, findTests = false): string {
   const find = findTests ? ` ${FIND_TESTS_NOTE}` : "";
   // A small change's plan went to coding with no approval (the lighter flow): it is never called approved.
-  if (!approved) return `Implement the plan below (no approval needed: small change). Follow its ordered steps, run the listed checks, and report results and limitations. ${NO_PUBLISH_NOTE} ${TEXT_FILE_NEWLINE_NOTE} ${CHECK_COMMAND_NOTE}${find}\n\nPlan (no approval needed: small change; sha256 ${plan.sha256}):\n${plan.text}`;
-  return `Implement the human-approved plan below. Follow its ordered steps, run the listed checks, and report results and limitations. ${NO_PUBLISH_NOTE} ${TEXT_FILE_NEWLINE_NOTE} ${CHECK_COMMAND_NOTE}${find}\n\nApproved plan (sha256 ${plan.sha256}):\n${plan.text}`;
+  if (!approved) return `Implement the plan below (no approval needed: small change). Follow its ordered steps, run the listed checks, and report results and limitations. ${NO_PUBLISH_NOTE} ${TEXT_FILE_NEWLINE_NOTE} ${NEW_TESTS_NOTE} ${CHECK_COMMAND_NOTE}${find}\n\nPlan (no approval needed: small change; sha256 ${plan.sha256}):\n${plan.text}`;
+  return `Implement the human-approved plan below. Follow its ordered steps, run the listed checks, and report results and limitations. ${NO_PUBLISH_NOTE} ${TEXT_FILE_NEWLINE_NOTE} ${NEW_TESTS_NOTE} ${CHECK_COMMAND_NOTE}${find}\n\nApproved plan (sha256 ${plan.sha256}):\n${plan.text}`;
 }
 
 /** A coding run after a send-back (the owner's, or Rovara's own for a block): the problems the checks and reviews found, the plan it keeps to, and the owner's standing words. */
@@ -109,7 +115,7 @@ export function sendBackPrompt(input: { problems: string; plan: { text: string; 
     return plain.replace("keeping to the approved plan.", "keeping to the plan (no approval needed: small change).").replace(`Approved plan (sha256 ${input.plan.sha256}):`, `Plan (no approval needed: small change; sha256 ${input.plan.sha256}):`).replace("The approved plan says these stay", "The plan says these stay");
   }
   const note = input.ownerNote === undefined || input.ownerNote.trim() === "" ? "" : `\n\nOwner note (the owner's own instructions for this step): ${input.ownerNote.trim()}`;
-  return `Address the problems below in the code, keeping to the approved plan. ${NO_PUBLISH_NOTE} ${TEXT_FILE_NEWLINE_NOTE} ${CHECK_COMMAND_NOTE}${input.findTests === true ? ` ${FIND_TESTS_NOTE}` : ""}\n\n${input.problems}${note}${input.constraints}\n\nApproved plan (sha256 ${input.plan.sha256}):\n${input.plan.text}`;
+  return `Address the problems below in the code, keeping to the approved plan. ${NO_PUBLISH_NOTE} ${TEXT_FILE_NEWLINE_NOTE} ${NEW_TESTS_NOTE} ${CHECK_COMMAND_NOTE}${input.findTests === true ? ` ${FIND_TESTS_NOTE}` : ""}\n\n${input.problems}${note}${input.constraints}\n\nApproved plan (sha256 ${input.plan.sha256}):\n${input.plan.text}`;
 }
 
 /** The commands of the project's required checks, the approved plan's proposed ones and the owner's selected optional ones, in that order. */
@@ -123,11 +129,16 @@ export const AUTOMATIC_REVIEW_NOTE = "Started automatically after the selected c
 export const AUTOMATIC_REVIEW_ONLY_NOTE = "Started automatically: no automated check applied to this change.";
 
 /** The review request: the candidate it reads and the rule that it changes nothing. */
-export function reviewPrompt(input: { candidateDigest: string; roles: ReadonlyArray<"CRITIC" | "SECURITY">; testChangeQuestion?: string | undefined; outsidePlanNote?: string | undefined }): string {
+export function reviewPrompt(input: { candidateDigest: string; roles: ReadonlyArray<"CRITIC" | "SECURITY">; testChangeQuestion?: string | undefined; outsidePlanQuestion?: string | undefined }): string {
   const asked = input.roles.length === 2 ? "critic and security reviews" : input.roles[0] === "SECURITY" ? "security review" : "critic review";
-  // N4: the second layer beside the deterministic scan (contracts/src/login-bypass.ts), the same words in every review's request.
-  const question = `\n\n${LOGIN_BYPASS_REVIEW_QUESTION}${input.testChangeQuestion === undefined || input.testChangeQuestion === "" ? "" : `\n\n${input.testChangeQuestion}`}${input.outsidePlanNote === undefined || input.outsidePlanNote === "" ? "" : `\n\n${input.outsidePlanNote} Read those changes: report a finding for any of them that the task does not need (an unrequested change), and none for a change the task needs.`}`;
-  return `Perform the required read-only ${asked} for the task. The current verified candidate digest is ${input.candidateDigest}. Do not edit files. Reviewer findings must be concise and refer to code evidence. The owner retry note is carried separately as untrusted reviewer context.${question}`;
+  // Each question is a block that names the review it is for: the reviewers are sessions of their own, and the worker reads the blocks back out of this prompt for each (`reviewQuestionsSection`).
+  // N4: the sign-in question is the second layer beside the deterministic scan (contracts/src/login-bypass.ts), asked of the code and the security review. The question about a changed test and the one about files the plan did not name are the code review's.
+  const questions: ReviewQuestion[] = [
+    { roles: ["CRITIC", "SECURITY"], text: LOGIN_BYPASS_REVIEW_QUESTION },
+    ...(input.testChangeQuestion === undefined || input.testChangeQuestion === "" ? [] : [{ roles: ["CRITIC" as const], text: input.testChangeQuestion }]),
+    ...(input.outsidePlanQuestion === undefined || input.outsidePlanQuestion === "" ? [] : [{ roles: ["CRITIC" as const], text: input.outsidePlanQuestion }]),
+  ];
+  return `Perform the required read-only ${asked} for the task. The current verified candidate digest is ${input.candidateDigest}. Do not edit files. Reviewer findings must be concise and refer to code evidence. The owner retry note is carried separately as untrusted reviewer context.\n\n${questions.map(reviewQuestionBlock).join("\n\n")}`;
 }
 
 /** A check's command as reviewers read it: the program and its arguments, and the folder it ran in. */

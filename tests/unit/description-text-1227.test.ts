@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { PULL_REQUEST_NO_CI_RAN_LINE as LINE, change, evalCiLine, when, type DocumentStore } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { DESCRIPTION_SETTLE_MS, bodyWithNoCiLine, changeDescription, pushDescription, type DescriptionSink } from "../../packages/broker/src/core/build-step/description-text.js";
+import { DESCRIPTION_SETTLE_MS, bodyWithKeptLines, bodyWithNoCiLine, changeDescription, pushDescription, type DescriptionSink } from "../../packages/broker/src/core/build-step/description-text.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "../../packages/broker/src/core/build-step/records.js";
 import { writeEvalDescription } from "../../packages/broker/src/core/ci-evidence/eval-ci.js";
 import { syncNoCiLine } from "../../packages/broker/src/core/merge/no-ci-line.js";
@@ -15,7 +15,7 @@ const BODY = ["Quote.", "", ROVARA_STATUS_START, "**Proven** 1 of 1 proven.", "*
 const NEWER = BODY.replace("1 of 1", "0 of 1");
 const EVAL = evalCiLine({ outcome: "passed" });
 const PERSON = "\nA person's words.";
-type Writer = "rewrite" | "older_build" | "eval";
+type Writer = "rewrite" | "older_build" | "eval" | "eval_then_rewrite" | "rewrite_then_eval";
 interface Setting { said: boolean; writer: Writer; /** The person edits right after this many steps; 0: never. */ person: number; refuseFirst?: boolean }
 
 /** One order: `sched` says which writer moves at each point where both could (0: the line's pass, 1: the other); 0 past its end. */
@@ -61,6 +61,10 @@ async function play(sched: readonly number[], o: Setting) {
   const other = async (): Promise<void> => {
     const mine = sink(1, true);
     if (o.writer === "eval") { await writeEvalDescription(mine, EVAL); return; }
+    // OP-FIX-PROOFWORDS 1227: the customer's eval line and a rewrite of the whole description together with the "No CI ran" pass: the one that comes first runs alone, the other meets the "No CI ran" pass in every order.
+    const rewriteKeeping = async (sinkOf: DescriptionSink): Promise<void> => { await changeDescription(sinkOf, (record) => ({ body: bodyWithKeptLines(NEWER, record) })); await pushDescription(sinkOf); };
+    if (o.writer === "eval_then_rewrite") { await writeEvalDescription(sink(1, false), EVAL); await rewriteKeeping(mine); return; }
+    if (o.writer === "rewrite_then_eval") { await rewriteKeeping(sink(1, false)); await writeEvalDescription(mine, EVAL); return; }
     if (o.writer === "rewrite") {
       await changeDescription(mine, (record) => ({ body: bodyWithNoCiLine(NEWER, record.noCiLine === true) }));
       await pushDescription(mine);
@@ -109,7 +113,7 @@ async function playOrders(o: Setting, check: (result: Awaited<ReturnType<typeof 
 const lines = (body: string): number => body.split(LINE).length - 1;
 
 describe("two writers of one description, in any order", () => {
-  for (const said of [true, false]) for (const writer of ["rewrite", "older_build", "eval"] as const) {
+  for (const said of [true, false]) for (const writer of ["rewrite", "older_build", "eval", "eval_then_rewrite", "rewrite_then_eval"] as const) {
     it(`the line is ${said ? "written" : "taken out"} while ${writer} writes: the newest text and a true line are the last word, and nothing stays owed`, async () => {
       const played = await playOrders({ said, writer, person: 0 }, ({ host, record, trace }) => {
         expect(lines(host), trace).toBe(said ? 1 : 0);
@@ -118,6 +122,11 @@ describe("two writers of one description, in any order", () => {
         // An older build that finds the line's pass in the middle takes it for a person's edit and leaves its text for its own next pass; it never loses one it wrote.
         if (writer === "rewrite" || (writer === "older_build" && trace.includes("1:PATCH"))) expect(host, trace).toContain("0 of 1 proven");
         if (writer === "eval") expect(host, trace).toContain(EVAL);
+        if (writer === "eval_then_rewrite" || writer === "rewrite_then_eval") {
+          expect(host, trace).toContain(EVAL);
+          expect(host.split(EVAL).length - 1, trace).toBe(1);
+          expect(host, trace).toContain("0 of 1 proven");
+        }
       });
       expect(played).toBeGreaterThan(20);
     }, 240_000);

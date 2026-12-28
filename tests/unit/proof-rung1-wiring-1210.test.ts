@@ -2,7 +2,7 @@
 // fail if the rules are only defined and never called. Each names the mutant it kills.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { replyForEach } from "../support/test-review-replies.js";
+import { asKeptNow, replyForEach } from "../support/test-review-replies.js";
 import { PROOF_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { requirementProofOf } from "../../packages/contracts/src/requirement-proof-rule.js";
@@ -84,6 +84,34 @@ describe("one weak link blocks", () => {
     expect(testRequirementProofOf(input({ ...base, proofItems: [PROVES, item("not_checked", "timed_out", "k2")] }))[0]).toMatchObject({ result: "could_not_check", reason: "test_old_run_unclear" });
   });
 
+  // Kills (W5, 2026-12-27): any answer on one linked check being left out because another check passed its own review; and a check with none of the change's tests being waited for.
+  it("the weakest review of the linked checks wins, also on a check that ran none of the change's tests", () => {
+    const says = (checks: boolean, right = true, real = true): TestReviewOutcome => ({ ran: true, verdict: { checks: answer(checks, "no"), failsForRightReason: answer(right, "no"), real: answer(real, "no") } });
+    const base = { checkProves: { k1: ["c1"], k2: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" as const }, { checkId: "k2", status: "PASS" as const }], proofItems: [PROVES, item("proves_change", "assertion_failed_on_old", "k2")] };
+    const NEW = [input().changedTests[0]!.path];
+    const read = (review: TestReviewOutcome | undefined, over: Partial<TestRequirementInput> = { checkTestFiles: { k1: NEW, k2: [] }, checksWithNoTests: ["k2"] }) => testRequirementProofOf(input({ ...base, ...over, reviews: { "check:k1#claim:c1": says(true), ...(review === undefined ? {} : { "check:k2#claim:c1": review }) } }))[0]!.reason;
+    for (const review of [says(false), says(false, false), says(false, true, false), says(true, false)]) expect(read(review)).toBe("review_failed");
+    for (const failure of ["empty", "outage"]) expect(read({ ran: false, failure })).toBe("review_not_checked");
+    expect(read(says(true))).toBe("test_failed_before_passes_now");
+    // Nothing kept: with no test of its own there is nothing to wait for; with one, the review is still to be asked.
+    // Changed 2026-12-28 (was `review_not_checked`): a check never asked because it has nothing to review does not cancel another undoubted check's own reviewed test; the project's suite beside the check that names the new test read worse than live.
+    expect(read(undefined)).toBe("test_failed_before_passes_now");
+    const NOTHING = { checkTestFiles: { k1: NEW, k2: [] }, checksWithNoTests: ["k2"] };
+    // Neither a doubted check's tests, nor a doubted check with nothing to review, let a review go; and with no other check's tests to review nothing is.
+    for (const over of [{ ...NOTHING, doubtedChecks: ["k1"] }, { ...NOTHING, doubtedChecks: ["k2"] }, { ...NOTHING, doubtedChecks: ["k1", "k2"] }, { checksWithNoTests: ["k1", "k2"] }]) expect(read(undefined, over), JSON.stringify(over)).toBe("review_not_checked");
+    // The other check's own review still decides, and is waited for.
+    const alone = (reviews: TestRequirementInput["reviews"], over: Partial<TestRequirementInput> = {}) => testRequirementProofOf(input({ ...base, ...NOTHING, reviews, ...over }))[0]!.reason;
+    expect(alone({})).toBe("review_not_asked");
+    expect(alone({ "check:k1#claim:c1": says(false) })).toBe("review_failed");
+    expect(alone({ "check:k1#claim:c1": { ran: false, failure: "outage" } })).toBe("review_not_checked");
+    // The one with nothing to review must still have passed, on this code and as measured.
+    expect(alone({ "check:k1#claim:c1": says(true) }, { checkResults: [{ checkId: "k1", status: "PASS" }, { checkId: "k2", status: "FAILED" }] })).toBe("test_failed_now");
+    expect(alone({ "check:k1#claim:c1": says(true) }, { checkResults: [{ checkId: "k1", status: "PASS" }] })).toBe("test_not_run");
+    expect(alone({ "check:k1#claim:c1": says(true) }, { proofItems: [PROVES, item("does_not_prove", "passed_on_old", "k2")] })).toBe("test_passes_without_change");
+    expect(read(undefined, { checkTestFiles: { k1: NEW, k2: NEW }, checksWithNoTests: [] })).toBe("review_not_asked");
+    expect(read(undefined, {})).toBe("review_not_asked");
+  });
+
   it("every linked check proving is Proven", () => {
     const base = { checkProves: { k1: ["c1"], k2: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" as const }, { checkId: "k2", status: "PASS" as const }], proofItems: [PROVES, item("proves_change", "assertion_failed_on_old", "k2")] };
     expect(testRequirementProofOf(input(base))[0]).toMatchObject({ result: "proven" });
@@ -106,6 +134,21 @@ describe("(b): a member is refused when calling the action", () => {
   // Kills: (b) proven by the screen's test (the rendered page with no button says nothing of the server).
   it("a test that only renders the screen does not prove it", () => {
     expect(testRequirementProofOf(refusalInput({ changedTests: [SCREEN_TEST], changedSources: ["src/orders/OrdersPage.tsx"] }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_not_a_refusal" });
+  });
+
+  // Kills (W5, 2026-12-27): the refusal or visual rule passing on a test only ANOTHER check ran.
+  it("the test read is one the requirement's own checks ran, where that is known", () => {
+    const other = refusalInput({ changedTests: [REFUSAL_TEST, SCREEN_TEST], checkTestFiles: { k1: [SCREEN_TEST.path], k2: [REFUSAL_TEST.path] } });
+    expect(testRequirementProofOf(other)[0]).toMatchObject({ reason: "test_not_a_refusal" });
+    expect(testRequirementProofOf({ ...other, checkTestFiles: { k1: [REFUSAL_TEST.path] } })[0]).toMatchObject({ result: "proven" });
+    expect(testRequirementProofOf({ ...other, checkTestFiles: {} })[0]).toMatchObject({ result: "proven" });
+  });
+
+  // Kills: a check left out for having nothing to review (its files are not known) still lending the rule every changed test, a doubted check's too.
+  it("a check with nothing to review lends the refusal rule no other check's test", () => {
+    const two = refusalInput({ checkProves: { k1: ["c2"], k2: ["c2"] }, checkResults: [{ checkId: "k1", status: "PASS" }, { checkId: "k2", status: "PASS" }], proofItems: [PROVES, item("proves_change", "assertion_failed_on_old", "k2")], changedTests: [REFUSAL_TEST, SCREEN_TEST], checksWithNoTests: ["k2"] });
+    expect(testRequirementProofOf({ ...two, checkTestFiles: { k1: [SCREEN_TEST.path] } })[0]).toMatchObject({ reason: "test_not_a_refusal" });
+    expect(testRequirementProofOf({ ...two, checkTestFiles: { k1: [REFUSAL_TEST.path] } })[0]).toMatchObject({ result: "proven" });
   });
 
   // Kills: the refusal test counted as a proof although it passes on the original code (a refusal that is already there proves nothing of the change).
@@ -142,6 +185,14 @@ describe("a review that could not run is not checked, never proven", () => {
     expect(testRequirementProofOf(input({ reviews: { "check:k1#claim:c1": throwing } }))[0]).toMatchObject({ result: "could_not_check", reason: "review_not_checked", review: throwing });
   });
 
+  // Kills (W5): the other changed tests not counted, so a prompt over the limit is sent.
+  it("tests too large to read with the other changed tests beside them are not sent", async () => {
+    let called = 0;
+    const outcome = await reviewRovaraTest({ call: async () => { called += 1; return "{}"; }, model: { model: undefined, sameModelAsChecked: false }, meter: async () => true, requirements: [{ id: "c1", text: "r" }], testDiff: "+x", otherTestDiff: "y".repeat(200_000), results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
+    expect(called).toBe(0);
+    expect(outcome).toEqual({ c1: { ran: false, failure: "too_large" } });
+  });
+
   // Kills: the meter being optional at the call site: a review made with no meter answer.
   it("no call is made when the meter does not allow it", async () => {
     let called = 0;
@@ -157,8 +208,8 @@ const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e7";
 const now = "2026-12-10T12:00:00.000Z";
 const CODE = createCandidateManifest([{ repositoryId: "sample", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
 const cwd = "repo/sample";
-const run = (id: string, label: string) => ({ id, label, command: { cwd, executable: "npx", args: ["vitest", "run", id], timeoutSeconds: 60 } });
-const CHECKS = [run("ui", "Orders page test"), run("api", "Export refusal test")];
+const run = (id: string, label: string, file: string) => ({ id, label, command: { cwd, executable: "npx", args: ["vitest", "run", file], timeoutSeconds: 60 } });
+const CHECKS = [run("ui", "Orders page test", "src/orders/OrdersPage.test.tsx"), run("api", "Export refusal test", "src/orders/export.test.ts")];
 const PLAN: PlanDocument = {
   schemaVersion: 1, title: "Export", why: [{ text: "Admins export orders.", author: "Priya" }], notChanging: [], risks: [], decisions: [],
   claims: [{ id: "1", text: 'Admins see an "Export CSV" button on the orders page' }, { id: "2", text: "A member who calls the export directly is refused" }],
@@ -197,7 +248,8 @@ const baseProof: ProofContext = { plan: PLAN, planOnly: true, testProof, checkBa
 const sources = testSourcesOf(patched);
 /** The review's answers by requirement id, kept under each requirement's own key on both test checks (REVIEW PER REQUIREMENT 1214). */
 const keyedAnswers = (answers: Record<string, TestReviewOutcome>): Record<string, TestReviewOutcome> => Object.fromEntries(Object.entries(answers).flatMap(([claimId, outcome]) => ["ui", "api"].map((checkId) => [testReviewKeyForRequirement(checkId, claimId), outcome])));
-const live = (reviews: Record<string, TestReviewOutcome>): ProofContext => ({ ...baseProof, testRules: { reviews: keyedAnswers(reviews), testSources: sources } });
+const keptNow = (answers: Record<string, TestReviewOutcome>) => asKeptNow(keyedAnswers(answers));
+const live = (reviews: Record<string, TestReviewOutcome>): ProofContext => ({ ...baseProof, testRules: { reviews: keptNow(reviews), testSources: sources } });
 const rowOf = (proof: ProofContext, id: string) => proofParts(workflowOf(), proof, files)!.table.rows.find((row) => row.claimId === id)!;
 const FAILED_REVIEW: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(false, "it fails on a missing import"), real: answer(true) } };
 
@@ -367,7 +419,7 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     const proof = live({ "1": REVIEWED, "2": REVIEWED });
     expect(rowOf(proof, "2")).toMatchObject({ result: "proven" });
     // The refusal check linked to (b) is a screen test: not a refusal.
-    const wrong = { ...proof, testRules: { reviews: keyedAnswers({ "1": REVIEWED, "2": REVIEWED }), testSources: sources.map((source) => (source.path.endsWith("export.test.ts") ? { ...source, source: SCREEN_PATCH.replaceAll("+", "") } : source)) } };
+    const wrong = { ...proof, testRules: { reviews: keptNow({ "1": REVIEWED, "2": REVIEWED }), testSources: sources.map((source) => (source.path.endsWith("export.test.ts") ? { ...source, source: SCREEN_PATCH.replaceAll("+", "") } : source)) } };
     expect(rowOf(wrong, "2").ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "test_not_a_refusal" });
     expect(rowOf(wrong, "1").result).toBe("proven");
   });
@@ -681,7 +733,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     const malformed = world({ call: async () => "I think it is fine" });
     const workflow = workflowOf();
     await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched });
-    expect((await keptOf(malformed.deps))?.reviews["check:ui#claim:1"]).toEqual({ ran: false, failure: "malformed" });
+    expect((await keptOf(malformed.deps))?.reviews["check:ui#claim:1"]).toEqual({ ran: false, failure: "answer_cut_again" });
     const before = malformed.prompts.length;
     expect(await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
     expect(malformed.prompts).toHaveLength(before);

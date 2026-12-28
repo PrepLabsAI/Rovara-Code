@@ -182,8 +182,13 @@ export type PlanCardApproval = z.infer<typeof PlanCardApprovalSchema>;
 /**
  * An approval or merge input in the registry's one form dialect (JOURNEY-CODE: no lane adds another form shape). A text is a text box; a tick is a one-option checkbox choice that sends its `value` (heading and lines above it); a pick_many is a pick-many.
  */
-export function approvalFieldAsInputField(field: PlanCardApprovalField): InputField {
-  if (field.kind === "text") return { kind: "text", id: field.id, label: field.label.slice(0, 120), required: field.required, max: 3_000, multiline: true, ...(field.min === undefined ? {} : { min: field.min }) };
+/**
+ * A field the door asks, and for a `text` the most characters it takes (`maxChars`: an open blocker's reason is held to the gate's one line, 200). The limit is read ONLY here, into the form's own `max`: the served `approval.fields` never carry it
+ * (`PlanCardApprovalFieldSchema` is strict, and a reader that knows the older keys drops the whole card on a new one).
+ */
+export type PlanCardApprovalInput = PlanCardApprovalField & { maxChars?: number | undefined };
+export function approvalFieldAsInputField(field: PlanCardApprovalInput): InputField {
+  if (field.kind === "text") return { kind: "text", id: field.id, label: field.label.slice(0, 120), required: field.required, max: field.maxChars ?? 3_000, multiline: true, ...(field.min === undefined ? {} : { min: field.min }) };
   if (field.kind === "pick_many") {
     const options = (field.options ?? []).slice(0, 100).map((option) => ({ value: option.value.slice(0, 200), label: option.label.slice(0, 120), selected: option.selected }));
     return { kind: "pick-many", id: field.id, label: field.label.slice(0, 120), min: 0, max: Math.max(1, Math.min(100, field.max ?? options.length)), options: options.length === 0 ? [{ value: "none", label: "None" }] : options };

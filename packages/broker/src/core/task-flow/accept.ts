@@ -37,7 +37,7 @@ export interface AcceptInput {
   designReview?: DesignReviewBinding;
   modelSourceId?: string;
   /** Marks the operation built (a preparation made again for a workspace whose volume was released sets `rePrepare`, `re-prepare.ts`). */
-  marks?: Pick<OperationRecord, "rePrepare">;
+  marks?: Pick<OperationRecord, "rePrepare" | "rePrepareFor">;
   now?: string;
   /** Whether to write the request's idempotency record (a start does not: the start's own record covers it). */
   recordRequest?: boolean;

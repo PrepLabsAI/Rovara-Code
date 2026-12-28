@@ -88,7 +88,10 @@ async function recoverQueued(deps: TaskFlowDeps, task: TaskRecord, now: string):
     if (row !== undefined && (Number(row["attempts"]) >= 8 || await queuedTooLong(deps, task, Date.parse(typeof row["createdAt"] === "string" ? row["createdAt"] : ""), Date.parse(now)))) {
       await failQueuedReview(deps, task, "The feedback review did not start before its deadline. Retry, keep the pull request, or close the task.");
     } else if (row === undefined) {
-      await deps.store.transact([{ kind: "check", key: { pk: task.pk, sk: task.sk }, condition: when.and(when.eq("companyId", deps.companyId), when.eq(["workflow", "revision"], wf.revision), when.notExists("closedAt")) }, dispatchRowItem(deps, task.taskId, wf.revision, "REVIEW", now)]);
+      // The review has been queued since this revision began (the workflow's own time), not since the row was last written: a row lost and written again keeps the first time, so the deadline is reached whatever dropped the row.
+      const row = dispatchRowItem(deps, task.taskId, wf.revision, "REVIEW", now);
+      const since = Date.parse(wf.updatedAt) < Date.parse(now) ? wf.updatedAt : now;
+      await deps.store.transact([{ kind: "check", key: { pk: task.pk, sk: task.sk }, condition: when.and(when.eq("companyId", deps.companyId), when.eq(["workflow", "revision"], wf.revision), when.notExists("closedAt")) }, { ...row, item: { ...row.item, createdAt: since } }]);
     }
 }
 

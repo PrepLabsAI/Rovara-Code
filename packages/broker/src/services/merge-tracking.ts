@@ -1021,7 +1021,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const attempts = row.attempts + 1;
     const wait = failureWaitMs(pollMs, attempts, result.reason);
     const nextAttemptAt = isOwnShortfall(result.reason) && wait === pollMs ? ownRetryAt(at) : Math.max(result.retryAt, at + wait);
-    return { nextAttemptAt, attempts, updatedAt: new Date(at).toISOString(), lastAttemptAt: at };
+    // A job cut after it changed something says so (`changed`): the job that finishes the row's pull requests is quiet only by its own reads, never by the one it follows (a task whose earlier pull requests were stated before a
+    // later one changed is read from the first again soon, not after the row's idle wait).
+    return { nextAttemptAt, attempts, updatedAt: new Date(at).toISOString(), lastAttemptAt: at, ...(result.changed === true ? { quiet: 0, changedAt: at } : {}) };
   };
   /**
    * Where a settled row is due next. A row whose read named a time for its answer to change by itself (the end of "is there CI here") is in the woken band, at that time or its next poll, whichever comes first: a
@@ -1530,7 +1532,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       }
       const changed = await trackingVersions(row.taskId) !== versionBefore;
       // Cut after some of its pull requests committed (each whole: standing, then Check): those stand, the rest wrote nothing; the row is read again in one poll for the rest.
-      const result: MergeRecoveryResult = cut ? { kind: "RETRY", retryAt: now() + pollMs, scope: "task", reason: "pass_allowance" } : outcome.result;
+      const result: MergeRecoveryResult = cut ? { kind: "RETRY", retryAt: now() + pollMs, scope: "task", reason: "pass_allowance", ...(changed ? { changed: true as const } : {}) } : outcome.result;
       await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt, requeueOf(row, cut));
       control.phase("notify");
       if (!job.standingRefused) await tellChanged(row.taskId, changed, jobsEnd);

@@ -134,7 +134,8 @@ async function kept(w: World, ids: readonly string[], outcome: { ran: false; fai
  */
 type HeldState = "unasked" | "noted" | "ended";
 async function seed(w: World, state: HeldState): Promise<void> {
-  await kept(w, ASKED, { ran: false, failure: "malformed" });
+  // Kept after two asks (a count of 2): a `malformed` kept after ONE ask is read as owed once more on an open task (OP-RULES 1227, H2).
+  await kept(w, ASKED, { ran: false, failure: "malformed" }, 2);
   if (state === "noted") await noteOwed(w.deps, w.workspace, CODE.digest, [], HELD.map(keyOf));
   if (state === "ended") await w.store.update({ key: verifiedFilesKey(w.workspace, CODE.digest), ops: [{ op: "set", path: ["testReviewGaveUp"], value: true }] as never });
 }
@@ -173,7 +174,7 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
         const askable = !late && state !== "ended";
         if (!askable) expect(outcomes, `${label}: past its time, ended with no call`).toEqual(HELD.map(() => ({ ran: false, failure: TEST_REVIEW_GAVE_UP })));
         else if (reply === "passes") expect(outcomes.every((outcome) => outcome?.ran === true), label).toBe(true);
-        else if (reply === "malformed") expect(outcomes, label).toEqual(HELD.map(() => ({ ran: false, failure: "malformed" })));
+        else if (reply === "malformed") expect(outcomes, label).toEqual(HELD.map(() => ({ ran: false, failure: "answer_cut_again" })));
         else expect(outcomes.every((outcome) => outcome?.ran === false), label).toBe(true);
         // The reviewer is paid at most its attempts for the held rows (one review asks them together); the end itself makes no call.
         expect(w.calls.review, label).toBeLessThanOrEqual(askable ? TEST_REVIEW_ATTEMPTS_MAX : 0);

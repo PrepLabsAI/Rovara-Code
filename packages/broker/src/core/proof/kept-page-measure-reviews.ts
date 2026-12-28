@@ -59,20 +59,27 @@ export function signedInMeasureReviewDigestOf(plan: Pick<PlanDocument, "claims">
 export const measureReviewDigestOf = (family: MeasureReviewFamily, plan: Pick<PlanDocument, "claims">): string | undefined => (family === "sm" ? signedInMeasureReviewDigestOf(plan) : pageMeasureReviewDigestOf(plan));
 
 /** What a kept row holds: the verdicts, how many times they were asked, and what they were asked for. */
-export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number; /** BV9W: when the review was first noted as owed (ISO), from which its own time runs; absent on a row an earlier build wrote. */ owedSince?: string | undefined }
+export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number; /** The digest of the prompt that asked the row; absent on a row written before the prompt was keyed (read as it always was). */ promptDigest?: string | undefined; /** BV9W: when the review was first noted as owed (ISO), from which its own time runs; absent on a row an earlier build wrote. */ owedSince?: string | undefined }
 
 const RowSchema = z.object({
-  candidateDigest: z.string(), measuresDigest: z.string(), policyId: z.string(), attempts: z.number().int().min(0).max(100), verdicts: z.array(PageMeasureReviewVerdictSchema).max(200),
+  candidateDigest: z.string(), measuresDigest: z.string(), policyId: z.string(), promptDigest: z.string().max(100).optional(), attempts: z.number().int().min(0).max(100), verdicts: z.array(PageMeasureReviewVerdictSchema).max(200),
   owedSince: z.string().max(40).optional(),
 }).passthrough();
 
+/**
+ * OP-FIX-PROOFWORDS 1227: whether a kept row was asked under the prompt in force. A row carries the digest of the prompt that asked it (`promptDigest`); one that carries none was written before the prompt was keyed and is kept as it was (no
+ * review already kept is paid for again because of this key: a row is asked again only when its own digest says another prompt asked it). A reader that names no prompt reads every row: the proof of a task that has ENDED names none
+ * (what an ended task kept is never asked again and never turned from Proven to "couldn't check" by a later change of the prompt).
+ */
+const promptMatches = (kept: string | undefined, wanted: string | undefined): boolean => kept === undefined || wanted === undefined || kept === wanted;
+
 /** The kept reviews of exactly this code, these measure checks and requirement words (`measuresDigest`: `pageMeasureReviewDigestOf`) and this policy; undefined when there are none, they were asked for something else, or the row does not read. Never throws. */
-export async function readKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string }, family: MeasureReviewFamily = "pm"): Promise<KeptPageMeasureReviews | undefined> {
+export async function readKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string; promptDigest?: string | undefined }, family: MeasureReviewFamily = "pm"): Promise<KeptPageMeasureReviews | undefined> {
   try {
     const parsed = RowSchema.safeParse(await deps.store.get(measureReviewsKeyOf(family, workspace, at.candidateDigest)));
     if (!parsed.success) return undefined;
     const row = parsed.data;
-    return row.candidateDigest === at.candidateDigest && row.measuresDigest === at.measuresDigest && row.policyId === at.policyId ? { verdicts: row.verdicts, attempts: row.attempts, ...(row.owedSince === undefined ? {} : { owedSince: row.owedSince }) } : undefined;
+    return row.candidateDigest === at.candidateDigest && row.measuresDigest === at.measuresDigest && row.policyId === at.policyId && promptMatches(row.promptDigest, at.promptDigest) ? { verdicts: row.verdicts, attempts: row.attempts, ...(row.promptDigest === undefined ? {} : { promptDigest: row.promptDigest }), ...(row.owedSince === undefined ? {} : { owedSince: row.owedSince }) } : undefined;
   } catch {
     return undefined;
   }
@@ -98,7 +105,7 @@ export async function pageMeasureNotReviewersOf(deps: Pick<TaskFlowDeps, "store"
  * `proof` with the kept measure-check reviews of its code and the reviewer ids that never count, for every read that words the proof. Only for a proof that holds a measure run (with none, every measure row reads "couldn't check"
  * before any review is read). A read that fails leaves the reviews out ("not reviewed": couldn't check); a list of non-reviewers that cannot be read leaves the reviews out too, so no review is ever counted without it.
  */
-export async function withKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "workspaceId">, workflow: Pick<WorkflowSnapshot, "candidate">, proof: ProofContext | undefined, at: { measuresDigest: string | undefined; policyId: string }): Promise<ProofContext | undefined> {
+export async function withKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "workspaceId">, workflow: Pick<WorkflowSnapshot, "candidate">, proof: ProofContext | undefined, at: { measuresDigest: string | undefined; policyId: string; promptDigest?: string | undefined }): Promise<ProofContext | undefined> {
   const candidateDigest = workflow.candidate?.digest;
   // BVW2: the signed-in measure reviews are read beside the signed-out ones, for a proof that holds signed-in measure rows (their own digest, from the plan).
   const signedInDigest = proof?.signedInMeasureRows === undefined || proof.plan === undefined ? undefined : signedInMeasureReviewDigestOf(proof.plan);
@@ -108,8 +115,8 @@ export async function withKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store
     const notReviewers = await pageMeasureNotReviewersOf(deps, task.workspaceId);
     if (notReviewers === undefined) return proof;
     const location = await workspaceKeys(deps, task.workspaceId);
-    const kept = pageDigest === undefined ? undefined : await readKeptPageMeasureReviews(deps, location.workspaceKey, { candidateDigest, measuresDigest: pageDigest, policyId: at.policyId });
-    const keptSignedIn = signedInDigest === undefined ? undefined : await readKeptPageMeasureReviews(deps, location.workspaceKey, { candidateDigest, measuresDigest: signedInDigest, policyId: at.policyId }, "sm");
+    const kept = pageDigest === undefined ? undefined : await readKeptPageMeasureReviews(deps, location.workspaceKey, { candidateDigest, measuresDigest: pageDigest, policyId: at.policyId, promptDigest: at.promptDigest });
+    const keptSignedIn = signedInDigest === undefined ? undefined : await readKeptPageMeasureReviews(deps, location.workspaceKey, { candidateDigest, measuresDigest: signedInDigest, policyId: at.policyId, promptDigest: at.promptDigest }, "sm");
     return { ...proof, pageMeasureNotReviewers: notReviewers, ...(kept === undefined ? {} : { pageMeasureReviews: kept.verdicts }), ...(keptSignedIn === undefined ? {} : { signedInMeasureReviews: keptSignedIn.verdicts }) };
   } catch {
     return proof;

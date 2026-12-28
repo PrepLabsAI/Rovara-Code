@@ -218,7 +218,7 @@ describe("hole 3: a cut answer, then an outage or a not-set-up failure, then a c
   });
   it("an answer after a cut: a pass keeps it, a final failure replaces it, a first cut is as it came", () => {
     expect(outcomeAfterCut(failure(ANSWER_CUT), ran("behaviour"))).toEqual(ran("behaviour"));
-    expect(outcomeAfterCut(failure(ANSWER_CUT), failure("malformed"))).toEqual(failure("malformed"));
+    expect(outcomeAfterCut(failure(ANSWER_CUT), failure("malformed"))).toEqual(failure(ANSWER_CUT_AGAIN));
     expect(outcomeAfterCut(undefined, failure("no_meter"))).toEqual(failure("no_meter"));
     expect(outcomeAfterCut(failure("no_meter"), failure(ANSWER_CUT))).toEqual(failure(ANSWER_CUT));
   });
@@ -265,7 +265,7 @@ describe("who is not held, and what stays as it was", () => {
   // Kills: a settled row changing on any surface: every settled answer reads exactly as it was kept.
   it.each([
     ["a pass", ran("behaviour"), 1],
-    ["a final malformed kept before", failure("malformed"), 1],
+    ["a final malformed kept after more than one ask", failure("malformed"), 2],
     ["a second cut", failure(ANSWER_CUT_AGAIN), 1],
     ["a call sent and not answered", failure("sent_unanswered"), 1],
     ["an outage whose attempts are used", failure("cap"), TEST_REVIEW_ATTEMPTS_MAX],

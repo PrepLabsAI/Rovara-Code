@@ -23,7 +23,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import { pageMeasureReviewDigestOf, pageMeasureReviewsKey, signedInMeasureReviewsKey, readKeptPageMeasureReviews, signedInMeasureReviewDigestOf, type KeptPageMeasureReviews, type MeasureReviewFamily } from "../proof/kept-page-measure-reviews.js";
 import { flatClaims, pageMeasureInputOf, planPageMeasuresOf, planSignedInMeasuresOf, signedInMeasureInputOf } from "../proof/proof-table.js";
 import type { ProofContext } from "../proof/proof-section.js";
-import { pageCheckReviewPrompt, pageMeasureReviewInputsOf, pageReviewChunksOf, reviewPageChecks } from "./page-check-review.js";
+import { PAGE_REVIEW_PROMPT_DIGEST, pageCheckReviewPrompt, pageMeasureReviewInputsOf, pageReviewChunksOf, reviewPageChecks } from "./page-check-review.js";
 import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
 import { TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS, claimReview, meterOf, releaseClaim, reviewCallEstimateMs, reviewCallFits, testReviewClaimKey, type TestReviewRunOutcome } from "./test-review-run.js";
 
@@ -98,7 +98,7 @@ export function signedInMeasureOwedOf(proof: ProofContext | undefined): string[]
   return (read.signedInMeasures ?? []).filter((verdict) => verdict.reason === "review_not_asked").map((verdict) => verdict.claimId);
 }
 
-type OwedAsk = { candidateDigest: string; at: { candidateDigest: string; measuresDigest: string; policyId: string }; inputs: PageMeasureReviewInput[] };
+type OwedAsk = { candidateDigest: string; at: { candidateDigest: string; measuresDigest: string; policyId: string; promptDigest: string }; inputs: PageMeasureReviewInput[] };
 
 /** The inputs awaiting the review of one family: the signed-out rule's over the measure run, or the signed-in rule's over the runner's rows (units counted after the plan's signed-in page units). */
 function familyInputsOf(family: MeasureReviewFamily, input: PageMeasureReviewRunInput, plan: NonNullable<ProofContext["plan"]>, policy: PageMeasurePolicy): PageMeasureReviewInput[] {
@@ -120,7 +120,7 @@ function owedAsk(input: PageMeasureReviewRunInput): OwedAsk | undefined {
   const policy = input.policy ?? DEFAULT_PAGE_MEASURE_POLICY;
   const measuresDigest = family === "sm" ? signedInMeasureReviewDigestOf(plan) : pageMeasureReviewDigestOf(plan);
   const inputs = familyInputsOf(family, input, plan, policy);
-  return measuresDigest === undefined || inputs.length === 0 ? undefined : { candidateDigest, at: { candidateDigest, measuresDigest, policyId: policy.id }, inputs };
+  return measuresDigest === undefined || inputs.length === 0 ? undefined : { candidateDigest, at: { candidateDigest, measuresDigest, policyId: policy.id, promptDigest: PAGE_REVIEW_PROMPT_DIGEST }, inputs };
 }
 
 /** The kept row of a family, as written (each under its own key, with its own entity type). */
@@ -152,11 +152,11 @@ function callTimeOf(deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined,
 }
 
 /** BV9W: notes the review as owed before any ask (a row with no verdict, its `owedSince` now), so its own time runs even when no pass ever has the time to ask it. A row kept for these checks and words is left as it is. */
-async function noteOwed(paying: TaskFlowDeps, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string }, family: MeasureReviewFamily): Promise<void> {
+async function noteOwed(paying: TaskFlowDeps, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string; promptDigest: string }, family: MeasureReviewFamily): Promise<void> {
   if (await readKeptPageMeasureReviews(paying, workspace, at, family) !== undefined) return;
   await paying.store.put({
     item: keptRowItem(family, workspace, at.candidateDigest, { ...at, attempts: 0, verdicts: [], owedSince: new Date(nowOf(paying)).toISOString(), reviewedAt: new Date(nowOf(paying)).toISOString() }) as never,
-    condition: when.or(when.absent(), when.not(when.eq("measuresDigest", at.measuresDigest)), when.not(when.eq("policyId", at.policyId))),
+    condition: when.or(when.absent(), when.not(when.eq("measuresDigest", at.measuresDigest)), when.not(when.eq("policyId", at.policyId)), when.and(when.exists("promptDigest"), when.not(when.eq("promptDigest", at.promptDigest)))),
   }).catch(() => undefined);
 }
 
@@ -186,7 +186,7 @@ async function pageMeasureReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input:
 }
 
 /** Under the claim: the row read again, the owed requirements asked (or, their attempts used or their time past, kept as given up with no call), and every final verdict an earlier ask kept carried over. */
-async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, ask: { input: PageMeasureReviewRunInput; location: DocumentKey; at: { candidateDigest: string; measuresDigest: string; policyId: string }; inputs: readonly PageMeasureReviewInput[]; claimIds: readonly string[] }): Promise<TestReviewRunOutcome> {
+async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, ask: { input: PageMeasureReviewRunInput; location: DocumentKey; at: { candidateDigest: string; measuresDigest: string; policyId: string; promptDigest: string }; inputs: readonly PageMeasureReviewInput[]; claimIds: readonly string[] }): Promise<TestReviewRunOutcome> {
   const { input, at } = ask;
   const family = input.family ?? "pm";
   const fresh = await readKeptPageMeasureReviews(paying, ask.location, at, family);
@@ -201,8 +201,11 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, ask: { inpu
   if (time === undefined) { input.onNeedsTime?.(); log(paying, { event: "page_measure_review.waiting", taskId: task.taskId, family, owed: owed.length }); return "waiting"; }
   const asked = ending ? gaveUp(owed) : await pageMeasureVerdictsOf(paying, task, owed, at.candidateDigest, time.timeoutMs);
   const now = new Date(nowOf(paying)).toISOString();
+  // The prompt is stamped on a row whose every verdict this prompt asked. A row an earlier build wrote (no digest) that keeps verdicts of its own stays as it was: stamping it would make verdicts the earlier prompt asked read as this one's.
+  const { promptDigest, ...atRest } = at;
+  const stamped = kept.length === 0 || fresh?.promptDigest !== undefined ? { promptDigest } : {};
   await paying.store.put({ item: keptRowItem(family, ask.location, at.candidateDigest, {
-    ...at, attempts: ending ? attempts : attempts + 1, verdicts: JSON.parse(JSON.stringify([...kept, ...asked])) as unknown, owedSince: fresh?.owedSince ?? now, reviewedAt: now,
+    ...atRest, ...stamped, attempts: ending ? attempts : attempts + 1, verdicts: JSON.parse(JSON.stringify([...kept, ...asked])) as unknown, owedSince: fresh?.owedSince ?? now, reviewedAt: now,
   }) as never });
   return "reviewed";
 }

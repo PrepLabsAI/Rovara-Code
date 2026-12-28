@@ -8,7 +8,7 @@ import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PlanFacts, PressContext, Performed } from "../types.js";
 import { inert, listOf, textOf } from "./values.js";
 import { taskIsOpen } from "./moves.js";
-import { typedApprovalReason } from "../../design-review/approval.js";
+import { APPROVAL_REASON_MAX, BLOCKER_REASON_MAX, typedApprovalReason } from "../../design-review/approval.js";
 
 /** What a plan decision refused for, as the registry's reasons: the gate's own words are never shown. */
 const REFUSAL_REASON: Record<string, "stale" | "not_yours" | "not_offered"> = {
@@ -104,6 +104,8 @@ export interface ApprovalInput {
   /** For a `pick_many` (`checks`, `trust_checks`): the options to tick and the most that may be ticked; the value sent is the list of the ticked option values. Never required. */
   options?: Array<{ value: string; label: string; selected: boolean }>;
   max?: number;
+  /** For a `text`: the most characters the door takes (the gate's own limit for this input), so a form stops at it and never refuses a typed line for its length. */
+  maxChars?: number;
 }
 /** The value of a ticked "left out" box. */
 export const LEFT_OUT_VALUE = "yes";
@@ -111,8 +113,9 @@ export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | 
   // The inputs the approval REQUIRES come first (a client that draws only the first few fields must never lose one it needs); the optional checks and the doubted checks the door also accepts (never required) follow.
   const inputs: ApprovalInput[] = [];
   if (facts !== undefined) {
-    if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true });
-    else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: facts.design === true ? REASON_WORDS.highDesign : REASON_WORDS.high, required: true });
+    // OP-FIX-PROOFWORDS 1227: each reason input carries the limit of the gate that reads it: an open blocker's line goes on the Proof line (one line of at most `BLOCKER_REASON_MAX`), a high risk reason stays on the approval's record (`APPROVAL_REASON_MAX`).
+    if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true, maxChars: BLOCKER_REASON_MAX });
+    else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: facts.design === true ? REASON_WORDS.highDesign : REASON_WORDS.high, required: true, maxChars: APPROVAL_REASON_MAX });
     if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true, value: LEFT_OUT_VALUE });
     if (raisesLimit(facts)) inputs.push({ id: "limit_ack", kind: "tick", label: limitWords(facts.runLimit!.proposedUsd), required: true, value: String(facts.runLimit!.proposedUsd) });
   }
@@ -154,7 +157,7 @@ function approveFields(env: ActionEnv, task: TaskRecord, facts: PlanFacts | unde
   const inputs = approvalInputsOf(env.plan, facts, task);
   for (const input of inputs) if (input.kind === "pick_many") fields.push(pickManyField(input));
   const reason = inputs.find((input) => input.id === "reason");
-  if (reason !== undefined) fields.push({ kind: "text", id: "reason", label: reason.label, required: true, max: 500 });
+  if (reason !== undefined) fields.push({ kind: "text", id: "reason", label: reason.label, required: true, max: reason.maxChars ?? APPROVAL_REASON_MAX });
   // A plan that leaves parts out is a question put to the person: what it leaves out (each ask and why, as the plan wrote it), then one required tick box. The same list and tick the web card shows.
   const shown = (facts?.notInPlan ?? []).slice(0, 5).map((line) => inert(line, 280)).filter((line) => line !== "");
   const leftOut = inputs.find((input) => input.id === "left_out_ack");

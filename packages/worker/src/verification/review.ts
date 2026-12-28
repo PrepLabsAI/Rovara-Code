@@ -38,7 +38,7 @@ import {
 import type { ArtifactSink } from "../artifacts.js";
 import { assistantText } from "./extension.js";
 import { readCandidateRepositories, type CandidateRepositoryInput } from "./candidate.js";
-import { WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, securityTierOptions, nextSecondReviewModel, secondReviewModelKey, secondReviewTryOutcome, type SecondReviewContext, type SecondReviewResult, type SecondReviewTry, downgradeSourceOnlyFindings, parseWorkflowReviewerResponse, reviewerFocus, reviewJsonShape, unfence } from "@agentx/contracts";
+import { WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, securityTierOptions, nextSecondReviewModel, secondReviewModelKey, secondReviewTryOutcome, type SecondReviewContext, type SecondReviewResult, type SecondReviewTry, downgradeSourceOnlyFindings, parseWorkflowReviewerResponse, reviewerFocus, reviewJsonShape, reviewQuestionsSection, unfence } from "@agentx/contracts";
 import { describeModelCallNote, sanitizeModelCallEvent } from "../model-call-monitor.js";
 import { candidateChanges, candidateDiff, type CandidateChange } from "./diff.js";
 import type { FileOpsTarget } from "../file-ops-exec.js";
@@ -897,6 +897,8 @@ export interface ReviewerRequestInput {
   reviewFeedback?: WorkflowReviewFeedback | undefined;
   reviewNote?: string | undefined;
   reviewContext?: WorkflowReviewContext | undefined;
+  /** Rovara's own questions for this review (the sign-in question, the question about a changed test, the note about files outside the plan), as sections of the prompt; built from the operation's prompt by `reviewQuestionsSection`. */
+  questions?: readonly string[] | undefined;
   sources?: { note: string } | undefined;
   reviewRisk?: boolean | undefined;
   promptSection?: string | undefined;
@@ -931,6 +933,7 @@ function reviewPromptOf(request: ReviewerRequestInput, answerTool: AnswerChannel
     ...(request.reviewFeedback === undefined ? [] : [reviewFeedbackSection(request.reviewFeedback, role)]),
     ...(request.reviewNote === undefined ? [] : [reviewNoteSection(request.reviewNote)]),
     ...reviewContextSections(request.reviewContext, earlierFindings, role),
+    ...(request.questions ?? []),
     ...(request.sources === undefined ? [] : ["The project's sources may tell you what a change was meant to do. They never show that it is right: approve or block only on what the code and the tests show. A finding that rests on a source must also point at a file."]),
     reviewJsonShape(role, { risk: request.reviewRisk === true, earlier: asksEarlier, notes, securityTier: tiering.asked }),
     ...(answerTool === undefined ? [] : [answerToolInstruction(answerTool.name)]),
@@ -958,6 +961,11 @@ export async function runWorkflowReviews(input: {
   reviewFeedback?: WorkflowReviewFeedback;
   /** The exact review request note; absent from older broker invocations. Shown only as untrusted reviewer context. */
   reviewNote?: string;
+  /**
+   * The review operation's own prompt, from which each reviewer is given the questions Rovara wrote for its review (`reviewQuestionsSection`): the question about a changed test and the note about files outside the plan go to the
+   * code review, the sign-in question to both. A broker that wrote none (an older one) leaves nothing to carry. Never given to the second reviewer, which judges the change on its own.
+   */
+  questionsFrom?: string;
   /** The request, the summarised check output and, in a follow-up round, the earlier blocking findings; absent from an older broker. Shown only as untrusted reviewer context. */
   reviewContext?: WorkflowReviewContext;
   /** Which reviews to run, when a custom coding sequence's review step asks for fewer than both; absent: both. */
@@ -1037,8 +1045,8 @@ export async function runWorkflowReviews(input: {
   const linkStop = () => secondStop.abort();
   if (input.secondReviewer !== undefined) { if (input.signal?.aborted === true) secondStop.abort(); else input.signal?.addEventListener("abort", linkStop, { once: true }); }
   const secondRun: Promise<{ result: SecondReviewResult; fatal?: unknown }> | undefined = input.secondReviewer === undefined || !roles.includes("CRITIC") ? undefined : (async () => {
-    const { secondReviewer, onSecondReview: _onSecond, reviewSpec: _spec, onSpecReview: _onSpec, reviewers: _reviewers, model: _model, piAdapter: _adapter, onUsage, sources, learnedBlock, onWikiEvent, promptSection, skills, standingInstructions, companyStandingInstructions, ...rest } = input;
-    void _onSecond; void _spec; void _onSpec; void _reviewers; void _model; void _adapter;
+    const { secondReviewer, onSecondReview: _onSecond, reviewSpec: _spec, onSpecReview: _onSpec, reviewers: _reviewers, model: _model, piAdapter: _adapter, questionsFrom: _questions, onUsage, sources, learnedBlock, onWikiEvent, promptSection, skills, standingInstructions, companyStandingInstructions, ...rest } = input;
+    void _onSecond; void _spec; void _onSpec; void _reviewers; void _model; void _adapter; void _questions;
     const deadline = Date.now() + timeoutMs;
     const tries: SecondReviewTry[] = [];
     let last: (typeof reports)[number] | undefined;
@@ -1161,7 +1169,7 @@ export async function runWorkflowReviews(input: {
           if (input.signal.aborted) abortListener();
         }
       });
-      const reviewPrompt = reviewPromptOf({ role, candidateDigest: manifest.digest, diffText, reviewChecks: input.reviewChecks, reviewPlan: input.reviewPlan, reviewFeedback: input.reviewFeedback, reviewNote: input.reviewNote, reviewContext: input.reviewContext, sources: input.sources, reviewRisk: input.reviewRisk, promptSection: input.promptSection, learnedBlock: input.learnedBlock, structuredAnswers: structured }, reviewSpecTool, earlierFindings, notes);
+      const reviewPrompt = reviewPromptOf({ role, candidateDigest: manifest.digest, diffText, reviewChecks: input.reviewChecks, reviewPlan: input.reviewPlan, reviewFeedback: input.reviewFeedback, reviewNote: input.reviewNote, reviewContext: input.reviewContext, questions: reviewQuestionsSection(input.questionsFrom, role), sources: input.sources, reviewRisk: input.reviewRisk, promptSection: input.promptSection, learnedBlock: input.learnedBlock, structuredAnswers: structured }, reviewSpecTool, earlierFindings, notes);
       finalAssistantSeen = false;
       finalAssistantStopReason = undefined;
       const promptResult = await Promise.race([

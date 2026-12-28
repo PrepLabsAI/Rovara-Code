@@ -75,7 +75,8 @@ function stateWords(expectation: Extract<PageMeasureExpectation, { kind: "state"
 function accessibleWords(expectation: Extract<PageMeasureExpectation, { kind: "accessible" }>): string {
   const { test } = expectation;
   switch (test.op) {
-    case "hasName": return `checks the accessible name of ${pageMeasureLocatorWords(test.by)}`;
+    // OP-FIX-PROOFWORDS 1227: the name the check asks for is said (as a text check says its text), never only the element.
+    case "hasName": return `checks the accessible name of ${pageMeasureLocatorWords(test.by)}: "${test.name}"`;
     case "hasRole": return `checks ${pageMeasureLocatorWords(test.by)} is a ${test.role}`;
     case "contrastAtLeast": return `measures the contrast of ${pageMeasureLocatorWords(test.by)}: at least ${String(test.ratio)} to 1`;
     case "targetAtLeast": return `measures the size of ${pageMeasureLocatorWords(test.by)}: at least ${String(test.px)} px`;

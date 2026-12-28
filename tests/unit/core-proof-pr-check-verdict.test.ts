@@ -60,6 +60,20 @@ describe("the Check says the description's words", () => {
   });
 });
 
+describe("the Check's accepted findings say a changed test's answer in plain words", () => {
+  it("a finding a person accepted that an older build stored as the reviewer's marker is listed as a sentence, in the verdict's text and in the description", () => {
+    const scenario = SCENARIOS.find((entry) => entry.name === "green-clean")!.build();
+    const workflow = scenario.inputs.workflow;
+    const digest = workflow.candidate!.digest;
+    const raw = "TEST-CHANGE-NO: test/notes.test.js :: the reviewer did not answer";
+    const withAccepted = { ...workflow, acceptedFindings: [{ candidateDigest: digest, role: "CRITIC" as const, fingerprint: "f".repeat(64), text: raw, reason: "checked by hand", actorId: "a".repeat(64), at: "2026-12-27T10:00:00.000Z" }] };
+    const verdict = workflowPullRequestCheckVerdict(SCENARIO_TASK, withAccepted, SCENARIO_PLAN_TEXT(), scenario.inputs.context, scenario.inputs.proofLines)!;
+    const shown = JSON.stringify(verdict);
+    expect(shown).toContain("Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing");
+    expect(shown).not.toMatch(/TEST-CHANGE/u);
+  });
+});
+
 describe("TEST-RESULT-HONESTY: the heading of a task without a Testing view says what the checks skipped", () => {
   const withSkips = (items: Array<{ kind: "check" | "not_selected"; id: string; text: string; reason: string }>) => {
     const scenario = SCENARIOS.find((entry) => entry.name === "green-clean")!.build();

@@ -5,14 +5,15 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // the artifact to submit. The cited code is read afterwards (`store.ts`), so a slow code host never holds a plan up.
 import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, planQualityFinding, type PlanDocument, type WorkflowCheckProposal, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planRepairSuffix, planUnreadableCategory } from "@agentx/contracts";
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
+import { rowsSentBackOf, type RowsSentBack } from "../../developer/plan-row-checks.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
 import { estimateTier } from "../decisions/change-tier.js";
 import { planFiles } from "../decisions/plan-facts.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import {
-  PLAN_AUTO_REVISIONS_MAX, PLAN_SELF_CHECK_NOTES_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
-  type DroppedCheckWhy, type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
+  PLAN_AUTO_REVISIONS_MAX, PLAN_SELF_CHECK_NOTES_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRowsSentBackOf, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
+  type DroppedCheckWhy, type PlanSelfCheckArtifactType, type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
 } from "../../developer/plan-self-check.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
@@ -106,10 +107,16 @@ function planDocsOnly(workflow: NonNullable<TaskRecord["workflow"]>, plan: PlanD
 
 /** The page facts the plan self-check rules need: whether the app starts, and the pages a page requirement is checked on when its own words name none (the app's pages from the profile, and the paths the request names). */
 interface AppFacts { appStarts: boolean; appPages: string[]; signUp?: boolean; /** BV3: the planner was asked for measure checks. */ pageMeasures?: boolean; /** BVW2: the planner was asked for signed-in measure checks. */ signedInMeasures?: boolean; /** The test commands Get ready verified: a plan that runs another test runner is flagged (`unverified-runner`). */ verifiedTests?: Array<{ command: string; path: string }> }
-type PlanNeeds = { docsOnly: boolean; appStarts?: boolean; appPages?: string[]; signUp?: boolean; pageMeasures?: boolean; signedInMeasures?: boolean; verifiedTests?: Array<{ command: string; path: string }> };
+/** PLAN ROWS 1227: what the row checks read besides the plan: the person's request, whether this is the first version (no owner comment has shaped it), and what an earlier revision of it was sent back for. */
+type RowFacts = { request?: string; firstPlan: boolean; rowsSentBack: ReturnType<typeof planRowsSentBackOf> };
+const rowFactsOf = (task: TaskRecord, at: { used: number; kind: PlanSelfCheckArtifactType; version: number }): RowFacts => ({
+  ...(task.requestText === undefined ? {} : { request: task.requestText }), firstPlan: at.version === 1,
+  rowsSentBack: at.used > 0 ? planRowsSentBackOf(task.planRowsSentBack, at.kind, at.version) : { keepIds: [] },
+});
+type PlanNeeds = { docsOnly: boolean; request?: string; firstPlan?: boolean; rowsSentBack?: RowFacts["rowsSentBack"]; appStarts?: boolean; appPages?: string[]; signUp?: boolean; pageMeasures?: boolean; signedInMeasures?: boolean; verifiedTests?: Array<{ command: string; path: string }> };
 
 /** What the plan self-check rules need of the task: whether the change is documents only, and (rung 2) whether the project's app starts, which makes a page requirement with no page check worth a warning. */
-const needsOf = (docsOnly: boolean, app: AppFacts): PlanNeeds => ({ docsOnly, ...(app.appStarts ? { appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}), ...(app.signUp === true ? { signUp: true } : {}) } : {}), pageMeasures: app.appStarts && app.pageMeasures === true, signedInMeasures: app.appStarts && app.signedInMeasures === true, ...(app.verifiedTests === undefined || app.verifiedTests.length === 0 ? {} : { verifiedTests: app.verifiedTests }) });
+const needsOf = (docsOnly: boolean, app: AppFacts, rows: RowFacts): PlanNeeds => ({ docsOnly, ...(rows.request === undefined || rows.request.trim() === "" ? {} : { request: rows.request }), firstPlan: rows.firstPlan, ...(rows.rowsSentBack.keepIds.length === 0 ? {} : { rowsSentBack: rows.rowsSentBack }), ...(app.appStarts ? { appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}), ...(app.signUp === true ? { signUp: true } : {}) } : {}), pageMeasures: app.appStarts && app.pageMeasures === true, signedInMeasures: app.appStarts && app.signedInMeasures === true, ...(app.verifiedTests === undefined || app.verifiedTests.length === 0 ? {} : { verifiedTests: app.verifiedTests }) });
 
 /** Whether the app is known to start and which pages it has, asked only for a coding plan that is being checked. */
 async function appFactsToCheck(deps: TaskFlowDeps, task: TaskRecord, run: { kind: string; selfCheckOn: boolean }): Promise<AppFacts> {
@@ -140,8 +147,9 @@ export async function processPlanAnswer(
   const used = planRevisionsUsed(task.planSelfCheck, kind, version);
   const revisionLeft = used < PLAN_AUTO_REVISIONS_MAX && deps.planSelfCheck !== false;
   // A revision asked for a plan that parsed carries that plan's readable checks: if the revision's own cannot be read they are put back (`withEarlierChecks`), never lost.
-  const askAgain = (prompt: string, lastReadable?: PlanSelfCheckState["lastReadable"]): StepOutcome => ({
+  const askAgain = (prompt: string, lastReadable?: PlanSelfCheckState["lastReadable"], sentBack?: RowsSentBack): StepOutcome => ({
     kind: "plan_again", prompt, selfCheck: revisionState(kind, version, used, lastReadable, workflow.revision),
+    ...(sentBack === undefined || sentBack.keepIds.length === 0 ? {} : { rowsSentBack: { artifactType: kind, version, ...sentBack } }),
   });
   const unreadable = (errors: string[]): StepOutcome => revisionLeft
     ? askAgain(planUnreadablePrompt(errors))
@@ -172,6 +180,8 @@ export async function processPlanAnswer(
   // Why the rules did not run, when they did not: kept in the record as "not checked". A plan whose `checks` member was not read (a task with no check policy) cannot be judged: every claim would look unproved.
   // Rung 2: whether the project's app is known to start (the planner was asked for page checks exactly then).
   const app = await appFactsToCheck(deps, task, { kind, selfCheckOn });
+  // PLAN ROWS 1227: the request is read for rows the person asked for; detail rows are read in a first plan only (a plan written after the owner's comments may keep anything on purpose), and the rows a send-back asked to tag keep are remembered for the revision.
+  const rowFacts = rowFactsOf(task, { used, kind, version });
   let skipped: PlanSelfCheckSkipReason | undefined = !selfCheckOn ? "disabled" : kind !== "plan" ? "not-a-coding-plan" : read.plan.checks === undefined ? "checks-not-read" : undefined;
   if (skipped === undefined) {
     try {
@@ -181,7 +191,7 @@ export async function processPlanAnswer(
       const outcome = readPlanDryRunOutcome({
         events: proposed.length === 0 ? [] : await operationEvents(deps, input.operation), planText: answer.content, proposed, workerFeatures: [PLAN_DRY_RUN_FEATURE],
       });
-      findings = [...planQualityFindings(plan, { kind: "plan", needs: needsOf(planDocsOnly(workflow, plan, iso(deps)), app) }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
+      findings = [...planQualityFindings(plan, { kind: "plan", needs: needsOf(planDocsOnly(workflow, plan, iso(deps)), app, rowFacts) }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
       logKindWarnings(deps, task.taskId, kindWarningsOf(plan, planDocsOnly(workflow, plan, iso(deps))));
       notes = [...kept.notes, ...selfCheckNotes(outcome)];
       tried = outcome.status === "TRIED" ? outcome.results.map((result) => ({ checkId: result.checkId, class: result.class })) : [];
@@ -194,9 +204,9 @@ export async function processPlanAnswer(
     }
     // Every Code planner is asked for the plan-quality members (the prompt carries the guidance), so every revisable finding counts.
     const revisable = autoRevisableFindings(findings, true);
-    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), checksToKeep(plan));
+    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), checksToKeep(plan), rowsSentBackOf(revisable));
     // The one revision is spent (or there is nothing to revise): a check Rovara wrote and then flagged is Rovara's mistake, never the person's to judge. It is dropped here, before the person is asked, and said so in plain words.
-    ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, needsOf(planDocsOnly(workflow, plan, iso(deps)), app)));
+    ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, needsOf(planDocsOnly(workflow, plan, iso(deps)), app, rowFacts)));
   }
 
   const prefix = planDocumentPrefix(task, answer.artifact.id);

@@ -2,7 +2,7 @@
 //  1. as cut text: requirement 2 is stopped at the whole text (every cut point of replies built with their positions is held against an oracle in `test-review-cut-start-1225`);
 //  2. through the whole review pass, as a cut answer whose later asks would all pass: 2 is never asked again and never ends Proven;
 //  3. as a whole reply (not cut): exactly what mainline does, calls and kept answers, pinned from a run on mainline (`tests/fixtures/whole-replies-mainline-1225.json`; set CUT_RECORD=<path> and run this file in a checkout
-//     of mainline to write it again). A reply that does not read is the final "malformed" after ONE call: nothing here asks it again.
+//     of mainline to write it again). A reply that does not read is final after ONE call (kept as `answer_cut_again` since OP-RULES 1227; the fixture was `malformed` on mainline): nothing here asks it again.
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TierReviewAnswerCut } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
@@ -59,10 +59,10 @@ describe("as a whole reply: what mainline does", () => {
     expect(Object.keys(mainline)).toHaveLength(SHAPES.length);
     expect(now).toEqual(mainline);
   });
-  // The fixture is read for what it says, not only matched: a reply that does not read is one call and the final "malformed".
-  it("a reply that does not read is one call, the final malformed, never asked again", async () => {
+  // The fixture is read for what it says, not only matched: a reply that does not read is one call and final.
+  it("a reply that does not read is one call, final, never asked again", async () => {
     const end = await viaPass(() => "Here is my review: it looks fine, 1 and 3 pass.");
-    expect(end).toMatchObject({ calls: 1, kept: { "1": "malformed", "2": "malformed", "3": "malformed" } });
+    expect(end).toMatchObject({ calls: 1, kept: { "1": "answer_cut_again", "2": "answer_cut_again", "3": "answer_cut_again" } });
     expect(end.result).not.toBe("proven");
     void PASSED; void reply;
   });

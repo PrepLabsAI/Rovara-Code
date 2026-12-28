@@ -8,7 +8,7 @@
 // anything is forbidden and matches by `canonicalModelName`, so another route to a forbidden model is forbidden too.
 import { isBatchVariant } from "./model-variants.js";
 import {
-  SECOND_REVIEW_CANDIDATES_MAX, SecondOpinionSchema, secondReviewDidNotRunLine, ungatedBlockingFindings, modelCompany, narrowedSecondReviewModels, secondReviewModelKey, secondReviewVerdictHolds,
+  SECOND_REVIEW_CANDIDATES_MAX, SecondOpinionSchema, plainFindingText, secondReviewDidNotRunLine, ungatedBlockingFindings, modelCompany, narrowedSecondReviewModels, secondReviewModelKey, secondReviewVerdictHolds,
   type AcceptedFindingRef, type ModelCompany, type ModelIdentifier, type ModelSelection, type SecondOpinion, type SecondOpinionUnavailableReason, type SecondReviewChoice, type SecondReviewMode, type SecondReviewModelRef,
   type SecondReviewReplayRun, type SecondReviewSkipReason, type SecondReviewVerdict, type VerdictSecondReview, type WorkflowReviewReport,
 } from "@agentx/contracts";
@@ -295,7 +295,7 @@ export function secondOpinionPrLines(opinion: SecondOpinion, accepted?: readonly
   if (blocking.length === 0) return [];
   return [
     `Second review (${inertLine(`${opinion.report.provider}/${opinion.report.version}`, 80)}): ${String(blocking.length)} blocking ${blocking.length === 1 ? "finding" : "findings"}`,
-    ...blocking.slice(0, SECOND_OPINION_PR_FINDINGS_MAX).map((finding) => `- ${inertLine(finding.text, SECOND_OPINION_PR_LINE_MAX)}${finding.file === undefined ? "" : ` (${inertLine(finding.file, 120)}${finding.line === undefined ? "" : `:${String(finding.line)}`})`}`),
+    ...blocking.slice(0, SECOND_OPINION_PR_FINDINGS_MAX).map((finding) => `- ${inertLine(plainFindingText(finding.text), SECOND_OPINION_PR_LINE_MAX)}${finding.file === undefined ? "" : ` (${inertLine(finding.file, 120)}${finding.line === undefined ? "" : `:${String(finding.line)}`})`}`),
   ];
 }
 
@@ -310,7 +310,7 @@ export function secondOpinionPrStatus(opinion: SecondOpinion, accepted?: readonl
   if (opinion.report === undefined) return undefined;
   const blocking = ungatedBlockingFindings(opinion.report, accepted);
   if (blocking.length === 0) return { state: "agreed" };
-  return { state: "blocking", count: blocking.length, model: `${opinion.report.provider}/${opinion.report.version}`, findings: blocking.slice(0, SECOND_OPINION_PR_FINDINGS_MAX).map((finding) => ({ text: finding.text, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) })) };
+  return { state: "blocking", count: blocking.length, model: `${opinion.report.provider}/${opinion.report.version}`, findings: blocking.slice(0, SECOND_OPINION_PR_FINDINGS_MAX).map((finding) => ({ text: plainFindingText(finding.text), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) })) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------

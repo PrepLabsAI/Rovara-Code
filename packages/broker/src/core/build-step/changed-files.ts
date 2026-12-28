@@ -34,7 +34,7 @@ import { strengthenTestsAfterReview } from "./test-strengthening.js";
 import { approvedCodingPlan } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsKey, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
-import { bodyWithNoCiLine, changeDescription, pushDescription, type DescriptionSink } from "./description-text.js";
+import { bodyWithKeptLines, changeDescription, keepTextSource, pushDescription, type DescriptionSink } from "./description-text.js"; import { followDecision, followMarkAfter, followMarksOf, pendingOf, proofReadingOf, type FollowMark, type ProofReading } from "./description-source.js"; import { pullRequestRecordOf } from "./records.js";
 import { commandText } from "../proof/documented-command-text.js";
 import { setupReachedOf, type DocumentedCommandSetup } from "../proof/documented-commands.js";
 import { environmentOfPins } from "../environment/derive.js";
@@ -235,12 +235,14 @@ async function alreadyVerified(deps: TaskFlowDeps, task: TaskRecord, input: { wo
   if (kept === undefined) return undefined;
   if (keptRowIsHalf(workflow, kept)) return await droppedHalfReviews(deps, location.workspaceKey, candidate.digest) ? undefined : unavailable(deps, task, "half_row_not_dropped");
   await clearEndMark(deps, { key: verifiedFilesKey(location.workspaceKey, candidate.digest), kept });
+  // The proof is gathered ONCE for the pass: the look at the reviews owed, the follow of the texts and the retry of a text read the same inputs (`proofLookOf`), each dropped where the pass writes something the proof reads.
+  const look = proofLookOf(deps, task, { workflow, candidate, kept });
   // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept; Lane R: by the review pass, when this is the merge job.
-  await owedReviewsOfVerified(deps, task, { workflow, candidate, kept, location, beforeRequest, pass });
+  await owedReviewsOfVerified(deps, task, { workflow, candidate, kept, location, beforeRequest, pass }, look);
   // P6 (C9): a requirement the settled review said the test does not check starts the builder's one strengthening round (never more than once a task; `test-strengthening.ts`).
-  await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest });
+  if ((await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest })).started) look.drop();
   // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
-  await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
+  await retryDescriptions(deps, task, { workflow, candidate, kept: await followProofInTexts(deps, task, { workflow, candidate, kept, location, pass, look }), location, beforeRequest, look });
   return "already";
 }
 
@@ -378,17 +380,18 @@ async function firstTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: Tes
 const reviewsByPassMark = (pass: VerifyPassOptions): { testReviewsByPass?: true } => (pass.reviewsOwed === undefined ? {} : { testReviewsByPass: true });
 
 /** A verified code's owed reviews: asked here (the publication's own verify, `reviewOwedTests`), or, Lane R, only noted for the review pass when this is the merge job. */
-async function owedReviewsOfVerified(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
+async function owedReviewsOfVerified(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput, look: ProofLook): Promise<void> {
+  // The publication asks the review here and keeps its answer, and reads the proof again after each write it makes: it never reads the pass's one gathering of it (`look`), which is for the merge job's look, where nothing is written.
   if (input.pass.reviewsOwed === undefined) await reviewOwedTests(deps, task, input);
-  else await noteReviewsOwed(deps, task, input, input.pass.reviewsOwed);
+  else await noteReviewsOwed(deps, task, input, input.pass.reviewsOwed, look);
 }
 
 /**
  * Lane R: the merge job's read of a verified code's reviews: when one may still be owed (none given up on, and the kept row not settled), the task goes on the review pass's due list; nothing is asked or counted here. A
  * read that fails puts it on the list too (the pass reads again).
  */
-async function noteReviewsOwed(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput, reviewsOwed: () => Promise<void>): Promise<void> {
-  const owed = (): Promise<boolean> => reviewsOwedNow(deps, task, input);
+async function noteReviewsOwed(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput, reviewsOwed: () => Promise<void>, look: ProofLook): Promise<void> {
+  const owed = (): Promise<boolean> => reviewsOwedNow(deps, task, input, look);
   // BV9P review F2: the test reviews ended (W9/D2) or settled do not end a picture check the proof still owes: a held row always has its task on the pass's due list.
   if (input.kept["testReviewGaveUp"] === true) { if (await owed()) await reviewsOwed(); return; }
   const state = await reviewsStateOf(deps, input.location.workspaceKey, input.candidate.digest, owed).catch(() => "unread" as const);
@@ -399,9 +402,9 @@ async function noteReviewsOwed(deps: TaskFlowDeps, task: TaskRecord, input: Swee
  * BV9P review F2, BV9W: whether the proof every surface reads (`descriptionInputsOf`, the same `proofWithKeptTestRules`) still owes an owed review a row (`owed-reviews.ts`: a picture check, a measure review, and, Issue 5, a test
  * review the table holds whatever the kept row says): exactly the rows the table can hold. A read that fails says owed (the pass then looks, and finds nothing to ask if there is none).
  */
-async function reviewsOwedNow(deps: TaskFlowDeps, task: TaskRecord, input: Pick<SweepReviewInput, "workflow" | "candidate" | "kept">): Promise<boolean> {
+async function reviewsOwedNow(deps: TaskFlowDeps, task: TaskRecord, input: Pick<SweepReviewInput, "workflow" | "candidate" | "kept">, look?: ProofLook): Promise<boolean> {
   try {
-    return anyReviewHeld(input.workflow, (await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept, input.workflow))).proof, keptReadOf(input.kept));
+    return anyReviewHeld(input.workflow, (await (look?.inputs() ?? descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept, input.workflow)))).proof, keptReadOf(input.kept));
   } catch {
     return true;
   }
@@ -531,18 +534,22 @@ async function writeDescription(deps: TaskFlowDeps, task: TaskRecord, entry: Des
   // MR3b and MR4: the order lines are about the whole task; each description adds the words about its own repository's CI.
   const mergeOrderLines = await deps.mergeOrderLines?.(task, entry.repositoryId).catch(() => []) ?? [];
   const written = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
+  // OP-FIX-DESCRIPTION 1227: what this text is written from, kept with it (`description-source.ts`), so a later pass can tell that the proof reads differently now.
+  const reading = proofReadingOf(workflow, inputs.proof, read);
   const sink: DescriptionSink = {
     host: entry.host, store: deps.store, companyId: deps.companyId, workspaceId: task.workspaceId, repositoryId: entry.repositoryId, number: entry.number, scope: { orgId: deps.companyId }, beforeRequest,
     ref: { repository: { url: entry.url }, id: String(entry.number), url: entry.url_ }, now: () => (deps.now?.() ?? new Date()).getTime(),
   };
-  // The line merge tracking wrote ("No CI ran on this pull request", `no-ci-line.ts`) is kept: only tracking, which reads the CI, takes it out.
+  // The lines merge tracking wrote ("No CI ran on this pull request", `no-ci-line.ts`; the customer's own eval result, `eval-ci.ts`) are kept as the record says them: only tracking, which reads the CI, takes them out.
   const record = await changeDescription(sink, (now) => {
-    const body = now.noCiLine === true ? bodyWithNoCiLine(written, true) : written;
+    const body = bodyWithKeptLines(written, now);
     return body === now.body ? undefined : { body };
   });
-  // The text the host is known to hold is this text: nothing to ask it (a text that stays owed while a review is, is asked again each pass).
+  // The text the record holds is now the one the proof reads: its source is kept (nothing is sent to the host for it).
+  if (reading !== undefined && record !== undefined && record.body === bodyWithKeptLines(written, record)) await keepTextSource(sink, record, reading);
+  // The text the host is known to hold is this text: nothing to ask it (a text that stays owed while a review is, is asked again each pass). A pull request that ended meanwhile is never written.
   if (record?.textOwedAt === undefined) return;
-  await pushDescription(sink);
+  await pushDescription(sink, { openOnly: true });
 }
 
 /** Brings each listed pull request's description up to date (only one nobody edited since Rovara wrote it). Returns the numbers whose update FAILED (not those left alone because a person edited them), and whether a failure was the pass's own allowance. */
@@ -569,9 +576,9 @@ async function updateDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: {
 }
 
 /** The descriptions a verified task still owes (the numbers its row keeps): asked again with the pass's allowance, at most `DESCRIPTION_TRIES_MAX` times for a host that fails. Never throws but for a code host's rate limit. */
-async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<void> {
-  const { workflow, candidate, kept, location, beforeRequest } = input;
-  const pending = Array.isArray(kept["descriptionPending"]) ? (kept["descriptionPending"] as unknown[]).filter((value): value is number => typeof value === "number") : [];
+async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined; look?: ProofLook | undefined }): Promise<void> {
+  const { workflow, candidate, kept, location, beforeRequest, look } = input;
+  const pending = pendingOf(kept);
   const tries = typeof kept["descriptionTries"] === "number" ? kept["descriptionTries"] : 0;
   if (pending.length === 0 || tries >= DESCRIPTION_TRIES_MAX || deps.codeHosts === undefined) return;
   try {
@@ -582,12 +589,75 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
       if (definition !== undefined) hosts.push({ host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
     }
     const files = Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [];
-    const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow));
+    const inputs = await (look?.inputs() ?? descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow)));
     await writeTextsAndSettle(deps, task, { workflow, candidate, inputs, hosts, read: { files, complete: kept["complete"] === true }, location, beforeRequest, tries });
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "build_step.description_retry_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
+}
+
+/**
+ * The proof as every surface reads it (`descriptionInputsOf`), gathered once for a pass and shared by what reads it in turn: the look at the reviews owed, the follow of the texts and the retry of a text. Each of those read it on its
+ * own before, and every read is several calls to the store. `drop` after a step that writes something the proof reads (a review asked and kept), so no step reads a proof gathered before such a write. A read that fails is not kept.
+ */
+interface ProofLook { inputs(): Promise<DescriptionInputs>; drop(): void }
+function proofLookOf(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown> }): ProofLook {
+  let held: Promise<DescriptionInputs> | undefined;
+  return {
+    inputs: () => (held ??= descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept, input.workflow)).catch((error: unknown) => { held = undefined; throw error; })),
+    drop: () => { held = undefined; },
+  };
+}
+
+/**
+ * OP-FIX-DESCRIPTION 1227: the ONE place the texts follow the proof, whatever moved it. Each open pull request's text was written FROM a reading of the proof (`textFrom`, `description-source.ts`); when the proof reads differently now (a
+ * new release's rules, a record that could be read again, an end, a kept review: any cause), the text is marked owed on the verified row (`descriptionPending`, a fresh round of tries for this new difference), and the bounded retry
+ * (`retryDescriptions`, `DESCRIPTION_TRIES_MAX`) writes it in the same pass. Never from a proof whose reads failed (`descriptionsHeld`'s own test, here too: no reading, no mark); a merged or closed pull request is not listed; a text a person
+ * edited is theirs (`updateDescriptions`). A pass where the reading is the one the text was written from asks the host nothing, and writes nothing but a missing source. A pull request with no recorded source is marked once. Returns the row as it
+ * now stands. Never throws (a mark that is not kept is made again by the next pass).
+ */
+async function followProofInTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; pass?: VerifyPassOptions; look?: ProofLook | undefined }): Promise<Record<string, unknown>> {
+  const { workflow, candidate, kept, location, look } = input;
+  const open = (workflow.pullRequests ?? []).filter((entry) => !pullRequestEnded(entry));
+  if (open.length === 0 || deps.codeHosts === undefined) return kept;
+  try {
+    const inputs = await (look?.inputs() ?? descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow)));
+    // A proof whose reads failed says nothing of what is owed: no text is written from it, so none is marked from it either.
+    if (inputs.proof?.readsFailed === true || inputs.linesFailed) return kept;
+    const reading = proofReadingOf(workflow, inputs.proof, keptReadOf(kept));
+    if (reading === undefined) return kept;
+    const { owed, marks } = await differingTexts(deps, task, { open, reading, marks: followMarksOf(kept), pending: pendingOf(kept) });
+    if (owed.length === 0) return kept;
+    const pending = [...new Set([...pendingOf(kept), ...owed])];
+    const marked = await (input.pass?.paidStore ?? deps.store).update({
+      key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("descriptionPending", pending), change.set("descriptionTries", 0), change.set("descriptionFollow", JSON.parse(JSON.stringify(marks)) as never)], condition: when.present(),
+    });
+    log(deps, { event: "build_step.description_follow_marked", taskId: task.taskId, numbers: owed, kept: marked.applied });
+    return marked.applied ? { ...kept, descriptionPending: pending, descriptionTries: 0, descriptionFollow: marks } : kept;
+  } catch (error) {
+    // Only reads of the store and the proof are made here, and a code host that is rate limited is met by the retry right after, which asks it itself.
+    log(deps, { event: "build_step.description_follow_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return kept;
+  }
+}
+
+/** The numbers of the open pull requests whose recorded text was written from another reading than `reading`, and the marks as they are once those are marked. A pull request with no record is none (nothing to write). */
+async function differingTexts(deps: TaskFlowDeps, task: TaskRecord, input: { open: NonNullable<WorkflowSnapshot["pullRequests"]>; reading: ProofReading; marks: Record<string, FollowMark>; pending: number[] }): Promise<{ owed: number[]; marks: Record<string, FollowMark> }> {
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  const marks = { ...input.marks };
+  const owed: number[] = [];
+  for (const entry of input.open) {
+    const record = await pullRequestRecordOf(deps, task.workspaceId, entry.repositoryId, entry.number);
+    const decision = record === undefined ? undefined : followDecision(record, input.reading, marks[String(entry.number)], nowMs, input.pending.includes(entry.number));
+    if (decision?.mark !== true) {
+      if (decision?.why === "slowed") log(deps, { event: "build_step.description_follow_slowed", taskId: task.taskId, number: entry.number });
+      continue;
+    }
+    owed.push(entry.number);
+    marks[String(entry.number)] = followMarkAfter(marks[String(entry.number)], input.reading, decision, nowMs);
+  }
+  return { owed, marks };
 }
 
 /**
@@ -604,7 +674,7 @@ async function unlessAllOpen(deps: TaskFlowDeps, task: TaskRecord, input: { work
 
 /** OP-MUSTFIX 1225 (L2): every pull request is open again (a closed one was reopened), so the once-only mark of the rewrite an end makes (`rewriteTextsOfMixedTask`) is cleared: the next end is marked and its texts rewritten again. Best effort; no read (the row is the one in hand). */
 async function clearEndMark(deps: TaskFlowDeps, input: { key: ReturnType<typeof verifiedFilesKey>; kept: Record<string, unknown> }): Promise<void> {
-  if (input.kept["descriptionEndMarked"] !== true) return;
+  if (input.kept["descriptionEndMarked"] === undefined) return;
   await deps.store.update({ key: input.key, ops: [change.remove("descriptionEndMarked")], condition: when.present() }).catch(() => undefined);
 }
 
@@ -623,8 +693,9 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
     const key = verifiedFilesKey(location.workspaceKey, candidate.digest);
     const row = await deps.store.get(key);
     if (row === undefined) return "not_applicable";
-    const kept = row["descriptionEndMarked"] === true ? row : await markEndTexts(deps, task, { workflow, candidate, row, key, numbers: open.map((entry) => entry.number) });
-    if (kept !== undefined) await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
+    const look = proofLookOf(deps, task, { workflow, candidate, kept: row });
+    const kept = endMarkIsCurrent(row) ? row : await markEndTexts(deps, task, { workflow, candidate, row, key, numbers: open.map((entry) => entry.number), look });
+    if (kept !== undefined) await retryDescriptions(deps, task, { workflow, candidate, kept: await followProofInTexts(deps, task, { workflow, candidate, kept, location, look }), location, beforeRequest, look });
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "build_step.mixed_text_rewrite_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
@@ -635,14 +706,27 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
 /** Whether a row's verdict is one the end of the task made final: a test review never asked, a browser check's review never asked, a picture check that did not run (`review-owed.ts` `withEndedReviews`). OP-SMOKEFIX 1227: the last two read like the first. */
 const endedReadOf = (verdict: ProofRow["ruleVerdict"]): boolean => verdict !== undefined && ((verdict.kind === "test" && verdict.reason === "review_not_checked") || ((verdict.kind === "page" || verdict.kind === "signed_in") && verdict.reason === "review_gave_up") || verdict.reason === VISION_NOT_RUN_REASON);
 
-/** The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept. */
-async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; row: Record<string, unknown>; key: ReturnType<typeof verifiedFilesKey>; numbers: readonly number[] }): Promise<Record<string, unknown> | undefined> {
-  const { workflow, candidate, row, key, numbers } = input;
-  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(row, workflow));
+/**
+ * OP-FIX-PROOFWORDS 1227: the reading of an end that a mark was made for, carried BY the mark (`descriptionEndMarked`): 2 is the one that covers a test review, a browser check's review and a picture check (`endedReadOf`). A row marked by the first
+ * release (the mark is `true`) was made for the test review alone and owed nothing for the others, so it is read once more: no model is asked, and the host is asked only when a text is owed. The rule is the mark's own value, so a mark
+ * an older build clears or writes again can never leave a rule behind that makes a later older mark look current.
+ */
+export const END_TEXT_RULE = 2;
+/** Whether the row's mark was made for the reading this build gives an end. */
+const endMarkIsCurrent = (row: Record<string, unknown>): boolean => row["descriptionEndMarked"] === END_TEXT_RULE;
+
+/**
+ * The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept.
+ * OP-FIX-PROOFWORDS 1227: a reading that could not be made (a record of the proof or of a line of the text could not be read) says nothing of what is owed, so it is no mark: the next pass reads again.
+ */
+async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; row: Record<string, unknown>; key: ReturnType<typeof verifiedFilesKey>; numbers: readonly number[]; look: ProofLook }): Promise<Record<string, unknown> | undefined> {
+  const { workflow, row, key, numbers } = input;
+  const inputs = await input.look.inputs();
+  if (inputs.proof?.readsFailed === true || inputs.linesFailed) return undefined;
   const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => endedReadOf(entry.ruleVerdict)) === true;
   const owed = unasked ? { descriptionPending: [...numbers], descriptionTries: 0 } : {};
-  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
-  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: true } : undefined;
+  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", END_TEXT_RULE), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
+  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: END_TEXT_RULE } : undefined;
 }
 
 /** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */
@@ -909,7 +993,7 @@ async function hostDiffsOf(deps: TaskFlowDeps, task: TaskRecord, pullRequests: N
   }
 }
 
-interface SweepReviewInput { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined; pass: VerifyPassOptions }
+interface SweepReviewInput { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined; pass: VerifyPassOptions}
 
 /**
  * Asks the owed reviews from the patches the publication kept and, when one was kept, rewrites the descriptions with the new words. W9: a follow-up head whose diff was not kept has its files read from the host (as

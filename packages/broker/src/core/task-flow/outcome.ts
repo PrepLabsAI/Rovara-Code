@@ -1,6 +1,6 @@
 // Lane L6a, task flow core: what the worker's terminal result meant, already read. The callback layer reads the worker's artifacts and checks them
 // (Cloud's `aws/broker/terminal-result.ts`, not ported here: there is no object-storage port yet) and hands the flow one of these.
-import type { PlanSelfCheckState } from "../../developer/plan-self-check.js";
+import type { PlanRowsSentBack, PlanSelfCheckState } from "../../developer/plan-self-check.js";
 import type { PlanDocument, PlanUnreadableCategory, PlannerAnswersRecord, SetupOutcome, Stop, WorkflowArtifact, WorkflowCheckProposal, WorkflowReviewBase } from "@agentx/contracts";
 
 export type StepOutcome =
@@ -16,7 +16,7 @@ export type StepOutcome =
   /** A planning run whose answer could not be read as the plan document it was asked for: the problems found (the document reader's own words, at most five). Retry planning tells the planner. */
   | { kind: "plan_unreadable"; errors: string[]; category: PlanUnreadableCategory; autoRetried?: true }
   /** A planning run's answer was not shown: the planner is asked again by itself, once, with `prompt` (what was unreadable, or the plan's findings). `selfCheck` is the budget this spent. */
-  | { kind: "plan_again"; prompt: string; selfCheck: PlanSelfCheckState }
+  | { kind: "plan_again"; prompt: string; selfCheck: PlanSelfCheckState; /** PLAN ROWS 1227: what this revision was sent back for, kept in its own task attribute (`planRowsSentBack`), never in `selfCheck`. */ rowsSentBack?: PlanRowsSentBack }
   /**
    * A coding run, or a rerun of the checks: what the worker reported (the code it ended on, the code its checks ran on, the check report). It is the worker's word, so the build step
    * reads it against its schemas and the task's recorded start before it believes any of it (Cloud's `completedWorkflowItems`).

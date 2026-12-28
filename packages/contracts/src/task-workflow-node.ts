@@ -2,24 +2,25 @@ import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { DigestSchema } from "./workflow-dependencies.js";
 import { testStrengthKept } from "./mutation-auto.js";
 import {
-  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, TEST_STRENGTHEN_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
+  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, TEST_STRENGTHEN_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, PREPARATION_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
 } from "./rovara-code.js";
 import { INTENT_NOT_WAITING_MESSAGE } from "./errors.js";
 import { stopRecordOf } from "./stop-record.js";
-import { blockStopMember, reviewBlockStop } from "./typed-stop-words.js";
+import { reviewGateOfReport } from "./review-gate.js";
+import { blockStopMember, reviewBlockStop, reviewStopOf } from "./typed-stop-words.js";
 import type { TypedStop } from "./typed-stop.js";
 import { designReviewActive, designReviewAwaitsDesign, rearmedDesignReview, workflowIsDesignReviewing } from "./design-review-state.js";
 import { redactText } from "./redaction.js";
 import type { WorkflowFeedbackShownSchema, WorkflowAcceptedFindingSchema, WorkflowFeedbackBundleRefSchema, WorkflowFeedbackReviewRefSchema, WorkflowFeedbackApprovalBindingSchema, WorkflowFeedbackThreadObservationSchema, WorkflowStageSchema, WorkflowStateSchema, WorkflowProgramSchema, WorkflowCheckPolicySchema, WorkflowPathSchema, WorkflowReviewPhaseSchema, WorkflowCanvasLineageSchema, WorkflowCanvasCloseoutSchema, WorkflowCanvasCloseoutAttemptSchema, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WorkflowReviewBaseSchema} from "./task-workflow.js";
 import { BASE_MERGED_RETRIES_PER_DAY, BASE_MERGED_RETRY_REASON, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_ACTION_LIMIT, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_SEND_BACK_LIMIT, type WORKFLOW_AUTO_STAGES, WorkflowDecisionRecordSchema, withoutCheckMarks } from "./task-workflow.js";
-import { rovaraWords, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WORKFLOW_METADATA_BUDGET_BYTES, workflowMetadataBytes, openSecondReviewFindings, ActorIdSchema, isAutoPublishFailedReason, isStepNotRunReason, CandidateRepositorySchema, CandidateManifestSchema, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowPullRequestSchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, FeedbackIdSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowArtifactSchema, WorkflowDecisionSchema, WorkflowCheckProposalSchema, WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck, type WorkflowCheckPolicy, WorkflowSnapshotShapeSchema, WorkflowAnswerSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, workflowIsReviewOnly, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, WorkflowReviewReportSchema, reviewCleared, PROGRAM_ROUNDS_MAX, WorkflowPullRequestUpdateFailureSchema, WorkflowFeedbackReviewSchema, ReviewedWorkflowFeedbackSchema, reviewFindingBlocks, findingAccepted, blockingFindings, workflowFindingFingerprint, WORKFLOW_ACCEPTED_FINDINGS_MAX , type WorkflowDefinitionVersion } from "./task-workflow.js";
+import { rovaraWords, FEEDBACK_SHOWN_MAX_ROUNDS, FEEDBACK_SHOWN_MAX_IDS, WORKFLOW_METADATA_BUDGET_BYTES, workflowMetadataBytes, openSecondReviewFindings, ActorIdSchema, isAutoPublishFailedReason, isStepNotRunReason, CandidateRepositorySchema, CandidateManifestSchema, repositoriesNeedingPullRequest, VerificationResultsSchema, workflowCheckResultCleared, WorkflowPullRequestSchema, FeedbackCommentRefSchema, WorkflowFeedbackBundleMetadataSchema, FeedbackIdSchema, WorkflowFeedbackFindingRefSchema, WorkflowFeedbackReviewMetadataSchema, WorkflowFeedbackNoteSchema, WorkflowFeedbackDecisionSchema, WorkflowArtifactSchema, WorkflowDecisionSchema, WorkflowCheckProposalSchema, WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck, type WorkflowCheckPolicy, WorkflowSnapshotShapeSchema, WorkflowAnswerSchema, WORKFLOW_DECISION_ANSWERS_MAX, WORKFLOW_DECISION_COMMENTS_MAX, workflowIsReviewOnly, WORKFLOW_BLOCK_REASONS, CHECKS_NOT_PASSED_REASON, WorkflowReviewReportSchema, reviewCleared, PROGRAM_ROUNDS_MAX, WorkflowPullRequestUpdateFailureSchema, WorkflowFeedbackReviewSchema, ReviewedWorkflowFeedbackSchema, reviewFindingBlocks, findingAccepted, blockingFindings, workflowFindingFingerprint, WORKFLOW_ACCEPTED_FINDINGS_MAX , type WorkflowDefinitionVersion, type WorkflowReviewReport } from "./task-workflow.js";
 import { isRunLimitBlockReason } from "./run-estimate.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { WorkflowProposedCheckInputSchema, workflowCheckCommandText, feedbackReplacementCheckProblem, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS } from "./workflow-check-input.js";
 import { E2EQualifiedRoundSchema } from "./e2e.js";
 import { isNoCodeChangedReason, type NoChangeFindings } from "./no-change-findings.js";
-import { unplannedTestChangeProblems } from "./test-changes.js";
+import { plainFindingText, testChangeNamedAs, testChangeSentenceOf, unplannedTestChangeProblems, type UnplannedTestChange } from "./test-changes.js";
 import { loginBypassProblems } from "./login-bypass.js";
 import { OVERRIDE_REASON_MAX, OVERRIDE_REASON_MIN } from "./override.js";
 
@@ -1031,6 +1032,57 @@ export function completeWorkflowBuild(currentInput: unknown, now: string): Workf
   return WorkflowSnapshotSchema.parse({ ...withoutBlockReason, revision: current.revision + 1, stage: "IMPLEMENT", state: "READY", programStepId: move.step.id, updatedAt: now });
 }
 
+/** The names of the changed tests a person accepted the code review's finding about, for the code the workflow holds only (an acceptance is for the code it was made on). */
+export function acceptedTestChangeNames(workflow: Pick<WorkflowSnapshot, "candidate" | "acceptedFindings">): Set<string> {
+  const digest = workflow.candidate?.digest;
+  return new Set((workflow.acceptedFindings ?? []).filter((entry) => entry.role === "CRITIC" && entry.candidateDigest === digest)
+    .flatMap((entry) => { const sentence = testChangeSentenceOf(plainFindingText(entry.text)); return sentence === undefined ? [] : [sentence.test]; }));
+}
+
+/**
+ * The changed tests the code review was asked about on the code the workflow holds and has said nothing about: asked, and no finding of the code review of this code is about the test (a no, or the note that Rovara could
+ * not check it, accepted or not), and no acceptance of such a finding by a person stands for it on this code (a report holds only so many findings, so what a person accepted on an earlier run is still theirs). The record
+ * keeps every change still open, so this is read from the record, the reviews and the acceptances together.
+ */
+export function unansweredTestChangeList(workflow: Pick<WorkflowSnapshot, "testChanges" | "candidate" | "reviews" | "acceptedFindings">): UnplannedTestChange[] {
+  const record = workflow.testChanges;
+  const digest = workflow.candidate?.digest;
+  if (record?.candidateDigest === undefined || record.candidateDigest !== digest) return [];
+  const said = acceptedTestChangeNames(workflow);
+  for (const review of (workflow.reviews ?? []).filter((entry) => entry.role === "CRITIC" && entry.candidateDigest === digest)) {
+    for (const finding of review.findings) { const sentence = testChangeSentenceOf(plainFindingText(finding.text)); if (sentence !== undefined) said.add(sentence.test); }
+  }
+  return (record.asked ?? []).filter((entry) => !said.has(testChangeNamedAs(entry.test)));
+}
+
+/** The first of them and how many, for the stop's words. Undefined when none. */
+function unansweredTestChanges(workflow: Pick<WorkflowSnapshot, "testChanges" | "candidate" | "reviews" | "acceptedFindings">): { first: string; count: number } | undefined {
+  const open = unansweredTestChangeList(workflow);
+  return open.length === 0 ? undefined : { first: open[0]!.test, count: open.length };
+}
+
+/**
+ * A code review that found nothing blocking (or whose findings a person accepted) still does not clear while a changed test it was asked about has no answer: `holds` says it for one stored review, and `asReport` says such a
+ * review as the one that gave no answer, so the stop is the same "could not check" stop the person's acceptance path writes. A review by a model whose findings are notes only is never held (its silence is a note).
+ */
+function unansweredReviewHold(workflow: Pick<WorkflowSnapshot, "testChanges" | "candidate" | "reviews" | "acceptedFindings">): { holds: (entry: WorkflowReviewReport) => boolean; asReport: (entry: WorkflowReviewReport) => { role: string; status: string; failureReason?: string | undefined; usageUnrecorded?: boolean | undefined } } {
+  const open = unansweredTestChangeList(workflow).length > 0;
+  const holds = (entry: WorkflowReviewReport): boolean => open && entry.role === "CRITIC" && entry.status !== "UNKNOWN" && entry.status !== "FAILED" && entry.status !== "INTERRUPTED" && reviewGateOfReport(entry) === undefined;
+  return { holds, asReport: (entry) => (holds(entry) ? { role: "CRITIC", status: "UNKNOWN", failureReason: "RESPONSE_MISSING" } : entry) };
+}
+
+/**
+ * Which run of the code review of this code that Rovara started itself is ending: 1 (the first) or 2 (its own automatic retry, recorded as a decision at the revision before the one the review runs at), or 3 (a later
+ * one). A run a PERSON started (Retry the review, or a review they asked for) is always the last round, whatever this says: the broker knows it from the run's request id (`reviewRunWasAutomatic`) and passes it on.
+ * Read from the workflow the review ran on (RUNNING).
+ */
+export function codeReviewRound(workflow: Pick<WorkflowSnapshot, "decisions" | "candidate" | "revision">): 1 | 2 | 3 {
+  const digest = workflow.candidate?.digest;
+  const retries = workflow.decisions.filter((decision) => decision.source === "AUTO_RETRY" && decision.auto?.stage === "REVIEW" && decision.auto.candidateDigest === digest && !isBaseMergedRetry(decision));
+  if (retries.length === 0) return 1;
+  return retries.some((decision) => decision.workflowRevision + 1 === workflow.revision) ? 2 : 3;
+}
+
 /**
  * Records one review of the current code. `options.secondReviewBlocks` (SR-1, switch `cr`, `on`): a second review by another AI company blocked this code. When every review this step asked for has cleared, that
  * block decides the move instead: without a program the step stays blocked with the second review's reason, and in a program the move is "findings" (back to the step the review sends findings to, the round counted,
@@ -1054,11 +1106,13 @@ export function submitWorkflowReview(currentInput: unknown, reportInput: unknown
   const stored = current.definitionVersion === "1.1.0" ? report.data : withoutRisk;
   const reviews = [...(current.reviews ?? []).filter((entry) => entry.role !== report.data.role), stored];
   // A review also stands when the owner accepted every finding that blocked it, for this candidate.
-  const firstClear = roles.every((role) => reviews.some((entry) => entry.role === role && reviewCleared(entry, current.acceptedFindings)));
+  const hold = unansweredReviewHold({ ...current, reviews });
+  const clears = (entry: WorkflowReviewReport): boolean => reviewCleared(entry, current.acceptedFindings) && !hold.holds(entry);
+  const firstClear = roles.every((role) => reviews.some((entry) => entry.role === role && clears(entry)));
   const heldBySecond = options.secondReviewBlocks === true && firstClear;
   const complete = firstClear && !heldBySecond;
   // The reviews that hold the change back, named as the owner knows them, whichever review was recorded last.
-  const notCleared = roles.filter((role) => reviews.some((entry) => entry.role === role && !reviewCleared(entry, current.acceptedFindings)));
+  const notCleared = roles.filter((role) => reviews.some((entry) => entry.role === role && !clears(entry)));
   const failed = notCleared.length > 0 || heldBySecond;
   const blockReason = heldBySecond ? SECOND_REVIEW_BLOCK_REASON : reviewNotPassedReason(notCleared);
   const { blockReason: _priorBlockReason, blockStop: _priorBlockStop, ...withoutBlockReason } = current;
@@ -1069,7 +1123,8 @@ export function submitWorkflowReview(currentInput: unknown, reportInput: unknown
   // coding (until the step's rounds are spent), a pass goes on to the step after it. An unfinished review (a timeout, an
   // unreadable answer) is no round at all: the step stays blocked for the owner to retry, as it does without a program.
   const allIn = program !== undefined && roles.every((role) => reviews.some((entry) => entry.role === role));
-  const findingsOnly = failed && notCleared.every((role) => reviews.some((entry) => entry.role === role && entry.status === "FINDINGS"));
+  // A change held only because a changed test nobody answered is not a round of findings: nothing goes back to coding for it.
+  const findingsOnly = failed && notCleared.every((role) => reviews.some((entry) => entry.role === role && entry.status === "FINDINGS" && !reviewCleared(entry, current.acceptedFindings)));
   if (program !== undefined && allIn && current.programStepId !== undefined && (complete || findingsOnly)) {
     const rounds = { ...(current.programRounds ?? {}), [current.programStepId]: Math.min((current.programRounds?.[current.programStepId] ?? 0) + 1, PROGRAM_ROUNDS_MAX) };
     const move = complete ? nextProgramStep(program, current.programStepId, "done") : nextProgramStep(program, current.programStepId, "findings", rounds[current.programStepId], heldBySecond ? ["CRITIC"] : notCleared);
@@ -1086,7 +1141,7 @@ export function submitWorkflowReview(currentInput: unknown, reportInput: unknown
     state: complete ? "READY" : failed ? "BLOCKED" : "WAITING",
     ...(complete ? {} : failed ? { blockReason } : {}),
     // A review that did not answer is a stop with a typed reason (read from the recorded failure reason, never from words); one held back by findings is a gate and has none.
-    ...reviewBlockStop({ complete, failed, heldBySecond }, blockReason, reviews.filter((entry) => notCleared.includes(entry.role))),
+    ...reviewBlockStop({ complete, failed, heldBySecond }, blockReason, reviews.filter((entry) => notCleared.includes(entry.role)).map(hold.asReport), unansweredTestChanges({ ...current, reviews })),
     reviews,
     updatedAt: now,
   });
@@ -1640,6 +1695,24 @@ export function startWorkflowBranchSync(currentInput: unknown, input: { reposito
 }
 
 /**
+ * A person's ask for one more try of a merge of the base Rovara gave up on (`syncFailures` at its stop): the same head is tried once more, and a failure of that try stops again (a count one short of the stop; how many failures of the preparation in a row there were is not in the workflow, so a failed try there stops again at once). The workflow waits for the merge (WAITING); a task that was blocked at the merge wait is let go on by the same step. Undefined when the workflow records no stop to give one more try to.
+ */
+export function oneMoreSyncTry(currentInput: unknown, now: string): WorkflowSnapshot | undefined {
+  const current = validSnapshot(currentInput);
+  const failures = current.syncFailures;
+  if (failures === undefined || current.stage !== "WAIT_FOR_MERGE" || current.branchSync !== undefined) return undefined;
+  // Only a give-up: a quiet one (WAITING with the count at the stop) or the blocked one in the give-up's own words. Any other block, or a count below the stop, is not Rovara's give-up and is left to its own way out.
+  const gaveUp = current.state === "WAITING" ? failures.count >= SYNC_FAILURES_MAX : current.state === "BLOCKED" && isBranchSyncGiveUpReason(current.blockReason);
+  if (!gaveUp) return undefined;
+  const { blockReason: _blockReason, ...rest } = current;
+  void _blockReason;
+  return WorkflowSnapshotSchema.parse({
+    ...rest, revision: current.revision + 1, state: "WAITING", updatedAt: now,
+    syncFailures: { headSha: failures.headSha, count: Math.max(0, SYNC_FAILURES_MAX - 1)},
+  });
+}
+
+/**
  * The owner's Retry of the ask (the branch conflicts and Rovara is set to suggest): WAIT_FOR_MERGE/BLOCKED becomes WAITING with a go-ahead for the heads the open pull requests hold now. The rounds
  * already used stay counted; the next conflict decision for one of those heads starts the merge whatever the autonomy. Also the Retry of a merge that failed for real twice: one more try.
  */
@@ -1653,10 +1726,10 @@ export function retryWorkflowBranchSync(currentInput: unknown, now: string): Wor
   const { blockReason: _blockReason, ...rest } = current;
   void _blockReason;
   if (giveUp) {
-    // After the merge failed for real twice: one more try, and a failure of it stops again.
-    const head = current.syncFailures?.headSha;
-    if (head === undefined) throw new WorkflowTransitionError("no head is recorded for the merge that failed");
-    return WorkflowSnapshotSchema.parse({ ...rest, syncFailures: { headSha: head, count: Math.max(0, SYNC_FAILURES_MAX - 1) }, revision: current.revision + 1, state: "WAITING", updatedAt: now });
+    // After Rovara gave up on the merge: one more try, and a failure of it stops again.
+    const again = oneMoreSyncTry(current, now);
+    if (again === undefined) throw new WorkflowTransitionError("no head is recorded for the merge that failed");
+    return again;
   }
   const heads = [...new Set((current.pullRequests ?? []).filter((pullRequest) => pullRequest.state === "OPEN" || pullRequest.state === "UNKNOWN").flatMap((pullRequest) => pullRequest.headSha === undefined ? [] : [pullRequest.headSha]))];
   if (heads.length === 0) throw new WorkflowTransitionError("no open pull request has a recorded head to give a go-ahead for");
@@ -1670,24 +1743,43 @@ export function startWorkflowBranchSyncRun(currentInput: unknown, now: string): 
   return WorkflowSnapshotSchema.parse({ ...current, revision: current.revision + 1, state: "RUNNING", updatedAt: now });
 }
 
-/** A merge of the base branch that pushed nothing (it did not start, was not needed, failed, or the branch moved): the task waits for the merge again, as it was. */
-export function endWorkflowBranchSync(currentInput: unknown, now: string, options: { failed?: "real" | "transient" } = {}): WorkflowSnapshot {
+type SyncFailureKind = "real" | "transient" | "preparation";
+type SyncFailures = NonNullable<WorkflowSnapshot["syncFailures"]>;
+
+/** The wait before the next try of a merge that failed for a reason that is no fault of the merge: 5 minutes, twice as long each time, at most `SYNC_BACKOFF_MINUTES.max`. */
+function syncRetryAfter(now: string, delayed: number): string {
+  return new Date(Date.parse(now) + Math.min(SYNC_BACKOFF_MINUTES.max, SYNC_BACKOFF_MINUTES.first * 2 ** Math.min(20, delayed - 1)) * 60_000).toISOString();
+}
+
+/**
+ * The counts for the head after one more failure of `kind`: the counts of another head start again. Only fields every reader of the snapshot already knows are written: a failure of the preparation (`inARow`, kept by the caller beside
+ * the workspace, which no older reader parses strictly) delays the next try like GitHub's, and at `PREPARATION_FAILURES_MAX` in a row sets `count` to the stop, as a merge that failed for good does.
+ */
+function failuresAfter(prior: SyncFailures | undefined, head: string, kind: SyncFailureKind, now: string, inARow: number): SyncFailures {
+  const same = prior?.headSha === head ? prior : undefined;
+  const transient = kind === "transient" ? (same?.transient ?? 0) + 1 : same?.transient;
+  const delayed = kind === "transient" ? transient : kind === "preparation" ? inARow : undefined;
+  const stopped = kind === "preparation" && inARow >= PREPARATION_FAILURES_MAX;
+  const retryAfter = delayed !== undefined && !stopped ? syncRetryAfter(now, delayed) : kind === "preparation" ? undefined : same?.retryAfter;
+  return {
+    headSha: head,
+    count: stopped ? SYNC_FAILURES_MAX : Math.min(SYNC_FAILURES_MAX, (same?.count ?? 0) + (kind === "real" ? 1 : 0)),
+    ...(transient === undefined ? {} : { transient: Math.min(1000, transient) }),
+    ...(retryAfter === undefined ? {} : { retryAfter }),
+  };
+}
+
+/**
+ * A merge of the base branch that pushed nothing (it did not start, was not needed, failed, or the branch moved): the task waits for the merge again, as it was. A merge that failed is counted for the head it was for (a different
+ * head starts again): "real" (the merge itself) counts toward the stop at `SYNC_FAILURES_MAX`; "transient" (GitHub, a lost machine) only delays the next try, by twice as long each time, and never stops; "preparation" (the
+ * workspace's preparation made again failed) delays the same way and stops at `PREPARATION_FAILURES_MAX` failures in a row (`preparationInARow`, which the caller keeps on the workspace record: nothing new is stored in the
+ * snapshot, which older brokers and Cloud parse strictly). The stop is `count` at `SYNC_FAILURES_MAX`, as for a merge that failed.
+ */
+export function endWorkflowBranchSync(currentInput: unknown, now: string, options: { failed?: SyncFailureKind; preparationInARow?: number } = {}): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
   if (current.stage !== "WAIT_FOR_MERGE" || (current.state !== "READY" && current.state !== "RUNNING") || current.branchSync === undefined) throw new WorkflowTransitionError("no merge of the base branch is under way");
   const { branchSync, syncFailures: prior, ...rest } = current;
-  // A merge that failed is counted for the head it was for (a different head starts again). A failure of the merge itself counts toward the stop; one that is not (GitHub, a lost machine) only
-  // delays the next try, by twice as long each time.
-  const head = branchSync.expectedHeadCommit;
-  const same = prior?.headSha === head ? prior : undefined;
-  const transient = options.failed === "transient" ? (same?.transient ?? 0) + 1 : same?.transient;
-  const failures = options.failed === undefined ? prior : {
-    headSha: head,
-    count: Math.min(SYNC_FAILURES_MAX, (same?.count ?? 0) + (options.failed === "real" ? 1 : 0)),
-    ...(transient === undefined ? {} : { transient: Math.min(1000, transient) }),
-    ...(options.failed === "transient"
-      ? { retryAfter: new Date(Date.parse(now) + Math.min(SYNC_BACKOFF_MINUTES.max, SYNC_BACKOFF_MINUTES.first * 2 ** Math.min(20, transient! - 1)) * 60_000).toISOString() }
-      : same?.retryAfter === undefined ? {} : { retryAfter: same.retryAfter }),
-  };
+  const failures = options.failed === undefined ? prior : failuresAfter(prior, branchSync.expectedHeadCommit, options.failed, now, options.preparationInARow ?? 1);
   return WorkflowSnapshotSchema.parse({ ...rest, ...(failures === undefined ? {} : { syncFailures: failures }), revision: current.revision + 1, state: "WAITING", updatedAt: now });
 }
 
@@ -2825,7 +2917,8 @@ function failedCheckProblems(workflow: WorkflowSnapshot, checks: ReadonlyArray<{
 /** A review finding as a send-back problem: its text, then "(file:line)" when the reviewer named where. */
 export function workflowFindingProblem(role: "CRITIC" | "SECURITY", finding: { text: string; file?: string | undefined; line?: number | undefined }): WorkflowSendBackProblem {
   const where = finding.file === undefined ? "" : ` (${finding.file}${finding.line === undefined ? "" : `:${finding.line}`})`;
-  return { source: REVIEW_ROLE_NAMES[role], text: `${finding.text}${where}` };
+  // The same plain words the owner reads (`openReviewFindings`), so the problem a person's note was written for is found again here, and the coder is never given the reviewer's answer marker.
+  return { source: REVIEW_ROLE_NAMES[role], text: `${plainFindingText(finding.text)}${where}` };
 }
 
 /** How many of the owner's plan-review instructions a coding run is given (the newest). */
@@ -2908,7 +3001,7 @@ export function openReviewFindings(workflow: WorkflowSnapshot): WorkflowOpenFind
       for (const finding of blockingFindings(review, workflow.acceptedFindings)) {
         const findingId = workflowFindingFingerprint(role, finding);
         if (!open.has(findingId)) {
-          open.set(findingId, { findingId, role, text: finding.text, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
+          open.set(findingId, { findingId, role, text: plainFindingText(finding.text).slice(0, 600), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
         }
       }
     }
@@ -2917,7 +3010,7 @@ export function openReviewFindings(workflow: WorkflowSnapshot): WorkflowOpenFind
   for (const finding of openSecondReviewFindings(workflow)) {
     const findingId = workflowFindingFingerprint("CRITIC", finding);
     if (!open.has(findingId)) {
-      open.set(findingId, { findingId, role: "CRITIC", text: `second review: ${finding.text}`, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
+      open.set(findingId, { findingId, role: "CRITIC", text: `second review: ${plainFindingText(finding.text)}`.slice(0, 600), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
     }
   }
   return [...open.values()];
@@ -2958,6 +3051,14 @@ export const WorkflowResolveFindingsInputSchema = z.object({
 }).strict();
 
 export type WorkflowResolveFindingsInput = z.infer<typeof WorkflowResolveFindingsInputSchema>;
+
+/** Whether the reviews are clear once the person's acceptances are in, and if not the reason and typed stop to keep: a changed test nobody answered holds the change at the review with the words that say what Rovara could not check. */
+function reviewHold(workflow: WorkflowSnapshot, input: { firstReviewsClear: boolean; secondOpen: boolean; firstReason: string | undefined }): { clear: boolean; reason: string | undefined; stop: Record<string, unknown> } {
+  const unanswered = input.firstReviewsClear && !input.secondOpen ? unansweredTestChanges(workflow) : undefined;
+  const reason = reviewNotPassedReason(["CRITIC"]);
+  if (unanswered !== undefined) return { clear: false, reason, stop: blockStopMember(reason, reviewStopOf([{ role: "CRITIC", status: "UNKNOWN", failureReason: "RESPONSE_MISSING" }], unanswered)) };
+  return { clear: input.firstReviewsClear && !input.secondOpen, reason: input.firstReviewsClear ? SECOND_REVIEW_BLOCK_REASON : input.firstReason, stop: {} };
+}
 
 /**
  * The owner resolves every blocking review finding of the current code: each is accepted with a reason (recorded for
@@ -3023,14 +3124,16 @@ export function resolveWorkflowReviewFindings(
     review.role === role && review.candidateDigest === candidateDigest && reviewCleared(review, acceptedFindings)));
   // SR-1: a second review that blocked holds the change until each of its findings is resolved too; accepting the first review's findings alone never clears it.
   const secondOpen = openSecondReviewFindings(withAccepted).length > 0;
-  const reviewsClear = firstReviewsClear && !secondOpen;
+  // A changed test the code review was asked about and has said nothing on is not settled by accepting other findings: the change stays at the review, with the words that say what Rovara could not check.
   const { blockReason: firstReason, secondReviewBlock: _secondBlock, ...unblocked } = withAccepted;
   void _secondBlock;
-  const blockReason = firstReviewsClear ? SECOND_REVIEW_BLOCK_REASON : firstReason;
+  const hold = reviewHold(withAccepted, { firstReviewsClear, secondOpen, firstReason });
+  const reviewsClear = hold.clear;
+  const blockReason = hold.reason;
   // With a program, the reviews this step asked for are clear: the program goes on to its next step.
   const advanced = reviewsClear && current.program !== undefined ? advanceStage(current, "PULL_REQUEST") : undefined;
   return WorkflowSnapshotSchema.parse({
-    ...(reviewsClear ? unblocked : { ...withAccepted, blockReason }), revision: current.revision + 1,
+    ...(reviewsClear ? unblocked : { ...withAccepted, blockReason, ...hold.stop }), revision: current.revision + 1,
     ...(!reviewsClear ? { blockReason } : advanced === undefined ? { stage: "PULL_REQUEST", state: "READY" } : programArrival(withAccepted, advanced)),
     decisions: [...current.decisions, decision], updatedAt: options.now,
   });

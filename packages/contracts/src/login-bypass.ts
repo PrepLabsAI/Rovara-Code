@@ -46,6 +46,18 @@ export const isLoginBypassHold = (blockReason: string | undefined): boolean => b
 export const LOGIN_BYPASS_REVIEW_PREFIX = "LOGIN-BYPASS:";
 export const LOGIN_BYPASS_REVIEW_QUESTION = `Also answer one question about sign-in: does this change ADD a way to skip, short-circuit or fake sign-in outside the tests (a condition on an environment value or a debug flag that skips authentication or returns a user or admin, a dev or test sign-in route, an import of a function that signs or mints a session, a file named like a session helper)? If it does, report a blocking finding that starts with "${LOGIN_BYPASS_REVIEW_PREFIX}" and names the file; a way the repository already had, or one that lives only in the tests, is not one. If it does not, report nothing about it.`;
 
+/**
+ * Whether a finding is the code or security review answering the sign-in question with a bare "no" (`LOGIN-BYPASS: none`, `LOGIN-BYPASS: no`): such an answer is no finding. Only the bare answer is read: a "no" with any words after
+ * it may go on to name a real problem ("none. Passwords are now written to the log"), and no list of words can tell the two apart, so it stays a finding. So does an answer that names a file (`file`) or a line.
+ */
+export function loginBypassAnswerSaysNone(finding: { text: string; file?: unknown; line?: unknown }): boolean {
+  if (finding.file !== undefined || finding.line !== undefined) return false;
+  const text = finding.text.replace(/\s+/gu, " ").trim().replace(/^[*_`"'#>\-[\s]+/u, "");
+  if (!text.toUpperCase().startsWith(LOGIN_BYPASS_REVIEW_PREFIX)) return false;
+  const rest = text.slice(LOGIN_BYPASS_REVIEW_PREFIX.length).replace(/^[\s*_`"']+/u, "").replace(/[\s*_`"'\]]+$/u, "");
+  return /^(?:none|no|nothing|n\/a|not applicable|none found|nothing found|no bypass|no bypass found)[\s.!]*$/iu.test(rest);
+}
+
 export const LOGIN_BYPASS_KINDS = ["auth_skip_flag", "dev_sign_in_route", "session_signing_import", "session_helper_file", "stand_in_switch"] as const;
 export type LoginBypassKind = (typeof LOGIN_BYPASS_KINDS)[number];
 export interface LoginBypassFinding { path: string; kind: LoginBypassKind }
