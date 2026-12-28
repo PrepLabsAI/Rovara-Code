@@ -343,7 +343,9 @@ describe("the requirements shown to the reviewer are redacted", () => {
 describe("a test review only for a check the row's rule reads", () => {
   // Kills: linkedChecksOf inheriting every check named for a parent: a non-suite check of the parent was asked on its parts' account (their words in its prompt), a review the parts' rule never reads.
   it("a parent's own non-suite test check is reviewed for the parent only, never on its parts' account", async () => {
-    const plan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, proves: { "proposed-1": ["1", "2"], "proposed-2": ["1"] }, expectOnBase: { "proposed-1": "fail", "proposed-2": "fail" } } };
+    // Its command names the test file it runs: a check that ran none of the change's tests is shown none, so it is not asked.
+    const own = { ...LINT, command: { ...LINT.command, executable: "sh", args: ["scripts/run-one.sh", "tests/test_version.py"] } };
+    const plan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, proposed: [SUITE, own], proves: { "proposed-1": ["1", "2"], "proposed-2": ["1"] }, expectOnBase: { "proposed-1": "fail", "proposed-2": "fail" } } };
     const measured = { ...(stampedProof as object), items: [
       { checkId: "readiness:0", label: SUITE.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" },
       { checkId: "readiness:1", label: LINT.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" },

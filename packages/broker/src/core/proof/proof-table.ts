@@ -7,7 +7,9 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
-import { noteReviewedProof, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
+import { argWordsOf, insideRepository, namesTestFile, normalFolder, runsPartOfSuite, underFolder } from "./check-command.js";
+import { answersThatCount, checkScopeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
+import { noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
@@ -111,6 +113,8 @@ export interface ProofRow {
   implementationDetail?: true;
   /** OP-HOLD 1225: the row is held as "being reviewed" because a requirement BELOW it still owes a review (`review-owed.ts`), not its own: the asker's own list of held rows (`testReviewHeldOf`) leaves it out. Absent: not held for a part. */
   reviewOwedBelow?: true;
+  /** The doubted checks without which this row only waits for the review of its other checks (`settleDoubts`): the asker asks for it. */
+  reviewOwedWithout?: readonly string[];
   /** BV9: the picture check's read of this row (`vision-lower.ts`), when one was kept: shown beside the pictures; it can only flag or lower the row, never raise it. Absent: no read. */
   vision?: { outcome: VisionRowOutcome; signal: VisionSignal; kind: VisionRowKind; words: string };
 }
@@ -140,7 +144,7 @@ export interface ProofRuleVerdict {
  */
 export interface ProofTestRules {
   /** The independent review of the test per requirement id (`reviewRovaraTest`); a requirement with no entry has not been asked (it reads "nobody has reviewed Rovara's test yet", never proven). */
-  reviews: Readonly<Record<string, TestReviewOutcome | undefined>>;
+  reviews: Readonly<Record<string, KeptReviewOutcome | undefined>>;
   /** The text the change added to its test files, for the rules that read the test (naming, a refusal). Absent for a file: it is read as having no text. */
   testSources: readonly ChangedTestSource[];
   /** The non-test files the change touched: a test is about the change when it imports one of them. */
@@ -249,6 +253,10 @@ export interface ProofTableInput {
   designLinks?: ReadonlyMap<string, readonly string[]> | undefined;
   /** Rung 1: the rules for a test Rovara wrote in its own change, and the review they rest on. Absent: the table is exactly as it was. */
   testRules?: ProofTestRules | undefined;
+  /** The changed test files each check ran (`check-test-files.ts`), by check id; a check that is not known has none here. Set by `buildProofTable` from the whole plan, so a table built without some checks reads the others' files the same way. */
+  checkTestFiles?: Readonly<Record<string, readonly string[]>> | undefined;
+  /** The checks with no changed test file to be reviewed on (`TestRequirementInput.checksWithNoTests`). */
+  checksWithNoTests?: readonly string[] | undefined;
   /**
    * FALSE PROVEN 1213: the change's files, the host's COMPLETE list (repository and path). A process requirement is shown by the project's whole-suite run only when the change edits no file that sets up how that suite runs (`SUITE_SETUP_FILE`):
    * otherwise the run may be of the change's own script, not the project's suite. Absent (the list is not known or not complete): it is never shown by the run.
@@ -666,6 +674,9 @@ function notProvenReasonOf(madeByRovara: boolean, doubtedPass: boolean, replyRea
   return doubtedPass ? "doubted_by_plan_check" : replyReason;
 }
 
+/** Why a check's scripted replies keep it from Proven: none when it has none, or they count. */
+const replyReasonOf = (replies: AgentRepliesStatus | undefined): ProofEvidence["notProvenReason"] => (replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined);
+
 /** Owner decision 12-13: how a passing check's Rovara-made fakes read. `docsFake` (the service) only when EVERY fake that answered it is an approved one drafted from public API docs; `madeByRovara` for any other. */
 function fakeReadingOf(dependencies: ProofTableInput["checkDependencies"] extends ReadonlyMap<string, infer Value> | undefined ? Value | undefined : never, passed: boolean): { madeByRovara: boolean; docsFake: string | undefined; field: { docsFake?: string } } {
   const made = (dependencies ?? []).filter((dependency) => dependency.trust === "made_by_rovara");
@@ -1041,10 +1052,6 @@ export function testsWeakenedOf(files: readonly ChangedFileEntry[] | undefined):
 // A requirement that is ONLY "the tests pass" is `isSuitePassRequirement` (contracts, test-requirement-proof.ts): the run record judges it, like "the suite is run" (`isWholeSuiteRequirement`). Re-exported for the callers that read it here.
 export { isSuitePassRequirement };
 
-const normalFolder = (path: string): string => path.replace(/^(?:\.\/)+/u, "").replace(/\/+$/u, "").replace(/^\.$/u, "");
-/** The folder inside its repository a check runs in: a check's folder is `repo/<name>` and below (a bare `.` is the workspace itself). */
-const insideRepository = (cwd: string): string => { const folder = normalFolder(cwd); const match = /^repo\/[^/]+(?:\/(.*))?$/u.exec(folder); return match === null ? folder : (match[1] ?? ""); };
-const underFolder = (path: string, folder: string): boolean => { const inner = normalFolder(folder); return inner === "" || path === inner || path.startsWith(`${inner}/`); };
 const samePlannedPath = (left: string, right: string): boolean => { const a = normalFolder(left); const b = normalFolder(right); return a !== "" && b !== "" && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)); };
 
 /**
@@ -1160,36 +1167,6 @@ interface SuiteFacts {
 }
 /** The plan's runs of the test suite, each with the folder it runs in (`SuiteFacts.checks`). */
 const suiteRunsOf = (plan: PlanDocument): ReadonlyMap<string, string> => new Map([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check)).map((check) => [check.id, check.command.cwd] as const));
-/** The words of a check's arguments, a shell wrapper's script text split too (`sh -c "pytest -k slow"`). */
-const argWordsOf = (args: readonly string[]): string[] => args.flatMap((arg) => arg.split(/\s+/u)).filter((word) => word !== "");
-/** A test file named by a check's own arguments (a path, or `path::name`): such a check runs a test of the code, not the project's whole suite. */
-const namesTestFile = (check: { command: { args: readonly string[] } }): boolean => argWordsOf(check.command.args).some((arg) => isTestPath(arg.replace(/::.*$/u, "").replace(/:\d+$/u, "")));
-/** An argument that runs only PART of a suite: a name or path filter, a marker, only the changed or last-failed tests, a shard (`-k`, `-t`, `--filter`, `--grep`, `-run`, `--testPathPattern`, `--onlyChanged`, `--shard`...). */
-const FILTER_ARG = /^(?:-k|-t|-g|-run|--filter|--grep|--fgrep|--testNamePattern|--test-name-pattern|--test-skip-pattern|--test-only|--test-shard|--test_filter|--testPathPattern|--testPathPatterns|--testMatch|--findRelatedTests|--onlyChanged|--changed|--related|--only|--spec|--project|--tests|--lf|--last-failed|--sw|--stepwise|--shard|--selectProjects|--deselect|--ignore|--ignore-glob|--testPathIgnorePatterns|--exclude|--skip)(?:=|$)/u;
-/** The arguments of `cargo test` / libtest that take a value after them (`-- --test-threads 4`): that value is not a test name. */
-const LIBTEST_VALUE_FLAG = /^--(?:test-threads|format|color|logfile|report-time|ensure-time|shuffle-seed)$/u;
-/** `cargo test -- <name>` (E2E 1215 X3: `cargo test --lib -- tests::truncate_`): after the bare `--`, a word that is not a flag is a libtest name filter and runs only the tests whose name has it. Also cargo's own `--test <target>` (one integration test), which is not node's plain `--test` (run the test runner). */
-/** The `cargo test` options that take a value after them (`-p core`, `--features x`): that value is not a test name. */
-const CARGO_VALUE_FLAG = /^(?:-p|--package|-F|--features|--bin|--example|--bench|--target|--target-dir|--manifest-path|-j|--jobs|--profile|--color|--message-format|--config|-Z|--lockfile-path)$/u;
-const cargoFilters = (words: readonly string[]): boolean => {
-  const cargoAt = words.findIndex((word) => /(?:^|\/)cargo$/u.test(word));
-  if (cargoAt < 0) return false;
-  const rest = words.slice(cargoAt + 1);
-  if (rest.some((word) => word === "--test" || word.startsWith("--test="))) return true;
-  const testAt = rest.indexOf("test");
-  if (testAt < 0) return false;
-  const dashes = rest.indexOf("--");
-  const end = dashes < 0 ? rest.length : dashes;
-  // Combined review 1215: `cargo test truncate_` (the name before any `--`) is the same libtest name filter as `cargo test -- truncate_`.
-  if (testAt < end && rest.slice(testAt + 1, end).some((word, index, before) => !word.startsWith("-") && !CARGO_VALUE_FLAG.test(before[index - 1] ?? ""))) return true;
-  if (dashes < 0 || dashes < testAt) return false;
-  return rest.slice(dashes + 1).some((word, index, after) => !word.startsWith("-") && !LIBTEST_VALUE_FLAG.test(after[index - 1] ?? ""));
-};
-/** A check that runs only part of a suite: a filter argument, `cargo test -- <name>`, or pytest's `-m <marker>` (after `pytest`, so `python -m pytest` is not one). Node's plain `--test` is the test runner, not a filter. */
-const runsPartOfSuite = (check: { command: { executable?: string | undefined; args: readonly string[] } }): boolean => {
-  const words = [...(check.command.executable === undefined ? [] : [check.command.executable]), ...argWordsOf(check.command.args)];
-  return cargoFilters(words) || words.some((word, index) => FILTER_ARG.test(word) || (word === "-m" && words.slice(0, index).some((before) => /(?:^|\/)pytest$/u.test(before))));
-};
 /**
  * The plan's runs of the project's WHOLE test suite: the project's own verified checks (`alsoRun`, set by Rovara from Get ready, never by the planner) that run tests, name no test file and filter nothing. A check the plan PROPOSED is never one,
  * whatever its command or kind (a planner could propose `true` with kind `test`).
@@ -1536,6 +1513,8 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     weakening: (matching ? proof.weakening ?? [] : []).flatMap((entry) => { const checkId = checkIdOfProofItem(entry.checkId, recorded); return checkId === undefined ? [] : [{ checkId, skippedBefore: entry.skippedBefore, skippedAfter: entry.skippedAfter, absentOnNewCount: entry.absentOnNewCount }]; }),
     changedTests: [...rules.testSources, ...(input.changedTestFiles ?? []).filter((file) => !sourced.has(file.path)).map((file) => ({ path: file.path, source: "" }))],
     changedSources: rules.changedSources,
+    ...(input.checkTestFiles === undefined ? {} : { checkTestFiles: input.checkTestFiles }),
+    ...(input.checksWithNoTests === undefined ? {} : { checksWithNoTests: input.checksWithNoTests }),
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
     ...(input.noPictures === true ? { noPictures: true } : {}),
@@ -1546,6 +1525,25 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
 
 /** The one rule's verdict (`requirementProofOf`, the weakest evidence wins) per requirement that evidence of a kind it judges is linked to (rung 1: a test in the change, a scenario; rung 2: a signed-out page check); none when no kind is live. */
 export function ruleVerdictsOf(input: ProofTableInput, proof: TestProof | undefined): ReadonlyMap<string, RequirementProofVerdict> {
+  const read = ruleVerdictsRead(input, proof);
+  const filled = withMissingChecks(proof, input.recordedCheckIds);
+  if (filled === undefined) return read;
+  const whole = ruleVerdictsRead(input, filled);
+  return new Map([...read].map(([claimId, verdict]) => { const other = whole.get(claimId); return [claimId, verdict.result === "proven" && other !== undefined && other.result !== "proven" ? other : verdict] as const; }));
+}
+
+/**
+ * A proof that says something of some recorded checks and nothing of the others, with the others as not checked; undefined for any other proof. The rule ignores such a proof WHOLE, so a bad result it holds went unseen and a requirement could
+ * read Proven beside it: it is Proven only where the filled reading proves it too. The filled reading alone would make rows Proven that never were, so it only ever lowers. A proof whose items are all of checks that run no test hides nothing.
+ */
+function withMissingChecks(proof: TestProof | undefined, recorded: readonly string[] | undefined): TestProof | undefined {
+  if (proof === undefined || recorded === undefined || proof.items.every((item) => item.verdict === "not_applicable") || proofMatchesRecorded(proof, recorded)) return undefined;
+  const named = new Set(proof.items.map((item) => item.checkId));
+  const missing = recorded.map((_, index) => `readiness:${String(index)}`).filter((checkId) => !named.has(checkId));
+  return { ...proof, items: [...proof.items, ...missing.map((checkId) => ({ checkId, label: checkId, granularity: "check" as const, verdict: "not_checked" as const, reason: "infrastructure" as const }))] };
+}
+
+function ruleVerdictsRead(input: ProofTableInput, proof: TestProof | undefined): ReadonlyMap<string, RequirementProofVerdict> {
   const tagged = ruleVerdictsWith(input, proof, input.plan);
   if (!flatClaims(input.plan.claims).some((claim) => tagOf(claim) !== undefined)) return tagged;
   // Batch B2, review 1216: a requirement to keep and one of new behaviour are proven by OPPOSITE measurements (a test that passed on the unchanged code, or one that failed there), so no single keep reading is the stricter one for
@@ -1696,8 +1694,25 @@ function keptBeforeOf(proof: TestProof | undefined, recorded: readonly string[] 
   return new Set([...passedBefore, ...controlKeptChecksOf(runs)]);
 }
 
+/** The input with the reviews that count for the check they are kept under, and the changed test files each check ran. Decided once, from the whole plan, before any table is built. */
+function withCheckScope(input: ProofTableInput): ProofTableInput {
+  const rules = input.testRules;
+  if (rules === undefined) return input;
+  const scope = checkScopeOf({ ...input, doubtedCheckIds: doubtsOfInput(input).map((doubt) => doubt.checkId) });
+  const repositoryOf = new Map((input.changedTestFiles ?? []).map((file) => [file.path, file.repository]));
+  const sources = rules.testSources.map((file) => ({ repository: repositoryOf.get(file.path), path: file.path, text: file.source }));
+  const files = [...sources, ...(input.changedTestFiles ?? []).filter((file) => !rules.testSources.some((source) => source.path === file.path)).map((file) => ({ repository: file.repository, path: file.path }))];
+  const ranBy = [...new Set([...scope.checks.keys(), ...Object.keys(input.plan.checks?.proves ?? {})])].map((checkId) => [checkId, testFilesOfCheck(scope, checkId, files)?.map((file) => file.path)] as const);
+  return {
+    ...input, testRules: { ...rules, reviews: answersThatCount(rules.reviews, scope, sources) },
+    checkTestFiles: Object.fromEntries(ranBy.flatMap(([checkId, own]) => (own === undefined ? [] : [[checkId, own]]))),
+    // With no test text at all there is nothing a check's own files could be told from.
+    ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
+  };
+}
+
 export function buildProofTable(input: ProofTableInput): ProofTable {
-  const { rows, notTested } = reviewedTableOf(input);
+  const { rows, notTested } = reviewedTableOf(withCheckScope(input));
   return { rows, notTested };
 }
 
@@ -1780,7 +1795,8 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
   const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
     doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
   const settledDoubts: SettledDoubts = { held: new Map(), aside: new Map() };
-  const tableWithout = tablesWithout(input, settles);
+  const tableWithout = tablesWithout(input, settles && proofHidesNothing(input, proof));
+  const boundInput: ProofTableInput = { ...input, testProof: proof };
   const reviewedOwn = new Set<string>();
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
@@ -1849,6 +1865,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
     const checksUsed: string[] = [];
     const notes: string[] = [];
     const passes: RowPass[] = [];
+    const doubtHolds = doubtHoldsFor(claim.id, ancestors, covered);
     const setAsideChecks: Array<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }> = [];
     const ruled = verdictFromParts(claim);
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
@@ -1866,13 +1883,18 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
       const state = stateOfCheck(checkId);
       // The caveat model: the check's caveats are notes on this requirement; one that could not run (or a fake answered and failed) is set aside, never lowering what other evidence proved (owner 2026-12-13).
       const caveat = caveatReadingOf(input, checkId, state);
-      if (caveat.setAside) { setAsideChecks.push({ evidence: { kind: "check", label: labelOfCheck.get(checkId) ?? checkId, state }, notes: caveat.notes, countedNotes: caveat.countedNotes }); continue; }
+      if (caveat.setAside) {
+        const left: ProofEvidence = { kind: "check", label: labelOfCheck.get(checkId) ?? checkId, state };
+        setAsideChecks.push({ evidence: left, notes: caveat.notes, countedNotes: caveat.countedNotes });
+        passes.push({ checkId, item: left, doubted: doubtHolds(checkId), replyReason: undefined });
+        continue;
+      }
       notes.push(...caveat.notes);
       // Owner decision 12-13: when EVERY Rovara-made fake that answered the check is an approved one drafted from public API docs, it is added evidence (it can be Proven, labelled); any other keeps the old rule.
       const { madeByRovara, docsFake, field: docsField } = fakeReadingOf(input.checkDependencies?.get(checkId), state === "passed");
       const replies = state === "passed" && provesChange.has(checkId) ? replyStatus(checkId, input, replyStatuses) : undefined;
-      const replyReason = replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined;
-      const doubtedPass = isDoubtedPass(state, doubtHoldsFor(claim.id, ancestors, covered), checkId);
+      const replyReason = replyReasonOf(replies);
+      const doubtedPass = isDoubtedPass(state, doubtHolds, checkId);
       const reason = notProvenReasonOf(madeByRovara, doubtedPass, replyReason);
       const label = labelOfCheck.get(checkId) ?? checkId;
       if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
@@ -1886,7 +1908,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
         ...noteOfResult(resultOf.get(checkId)),
       };
       evidence.push(item);
-      passes.push({ checkId, item, doubted: doubtedPass, replyReason });
+      passes.push({ checkId, item, doubted: doubtHolds(checkId), replyReason, repliesOpen: replyReasonOf(replyStatus(checkId, input, replyStatuses)) !== undefined, notes: caveat.notes });
     }
     // The runs of the whole suite are this requirement's evidence even when the plan did not name them for it (they are the process it asks for).
     addProcessEvidence({ processClaim, claim, wholeSuiteRuns, checksUsed, evidence, notes, leftOutTest, labelOf: (checkId) => labelOfCheck.get(checkId) ?? checkId, stateOf: stateOfCheck });
@@ -1928,18 +1950,26 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
     // A part left out that is not proven (and did not fail: a failure decides the parent) says it does not decide it.
     markDetails(leftOutNotProven(childResults, deciding));
     const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), partVerdictsOf(result !== underRule, heldBack.map((entry) => ({ claimId: entry.child.id, verdict: weakenedClaims.get(entry.child.id) }))));
+    noteReviewedProof(reviewedOwn, input, claim.id, ruleVerdicts.get(claim.id), passes);
+    const settledRow = settleDoubts(boundInput, passes, { claimId: claim.id, proven: result === "proven", covered, planned: [claim.id, ...ancestors], proves, evidence, reason: ruled?.reason, resultOf: (id) => rows.find((row) => row.claimId === id)?.result }, settledDoubts, tableWithout);
+    // Only its weak doubted checks kept the row from Proven: it reads as the table without them does, and so do the parts that table left out of its decision.
+    if (settledRow.instead !== undefined) {
+      const { row, leftOut } = settledRow.instead;
+      markDetails(leftOutNotProven(childResults, childResults.filter(({ child }) => !leftOut.has(child.id))));
+      rows.push(row);
+      return row.result;
+    }
+    notes.push(...settledRow.notes);
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
-    noteReviewedProof(reviewedOwn, input, claim.id, ruleVerdicts.get(claim.id), passes);
-    notes.push(...settleDoubts(passes, { claimId: claim.id, proven: result === "proven", covered, planned: [claim.id, ...ancestors], proves }, settledDoubts, tableWithout));
     const rowNotes = rowNotesOf(notes, ruled);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
     const notProvenWhy = whyNotProvenOf(claim, ancestors, result, heldByRule, evidence, checksUsed, childResults);
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
-    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }), ...notesField(rowNotes) });
+    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }), ...(settledRow.reviewOwedWithout === undefined ? {} : { reviewOwedWithout: settledRow.reviewOwedWithout }), ...notesField(rowNotes) });
     const gap = claimGapOf(claim.id, requirement, result, result === "not_tested" ? claimNotTestedReason(evidence, staticOnly.has(claim.id), isWholeSuiteRequirement(claim.text)) : partlyReason(partChildren.map((entry) => entry.child.id), linkedDidNotRun));
     if (gap !== undefined) notTested.push(gap);
     return result;
