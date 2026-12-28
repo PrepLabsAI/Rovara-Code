@@ -19,7 +19,8 @@ import { loadWorkflowDocument, type LoadedDocument } from "../../developer/plan-
 import { PlanCardRulesError, planOneScreenSalvaging } from "../../developer/plan-one-screen.js";
 import { designCardFactsOf } from "../design-review/card-source.js";
 import { gradeApprovalRisk } from "../design-review/decision.js";
-import { designNotRunLine } from "../design-review/not-run.js";
+import { NO_REVIEWER_CHECKED_WORDS, designNotRunLine } from "../design-review/not-run.js";
+import { reviewCoverage } from "../decisions/design-facts.js";
 import { planChangeFilesOf, planFactsOf } from "../decisions/plan-risk.js";
 import { alsoApprovingOf, type PlanFakeLine } from "./also-approving.js";
 import type { AutoRecord } from "../test-env/auto-services.js";
@@ -228,12 +229,15 @@ export function designCheckOf(workflow: WorkflowSnapshot): PlanCardView["planChe
   if (notRun !== undefined) return { lines: [line(notRun, false)], verdict: "The design check did not run." };
   if (review.status !== "done" && review.status !== "stopped_at_cap") return undefined;
   const facts = designCardFactsOf(review, []);
+  const coverage = reviewCoverage(facts.reviewers);
   const lines = [
     ...facts.blockers.map((blocker) => line(`${blocker.section}: ${blocker.text}`, true)),
     ...(facts.majors === 0 ? [] : [line(`${String(facts.majors)} open major ${facts.majors === 1 ? "finding" : "findings"} the planner did not settle.`, false)]),
     ...facts.disagreements.map((entry) => line(`The planner and a reviewer differ at ${entry.section}: ${entry.text}`, false)),
     ...(review.status === "stopped_at_cap" ? [line("The review stopped at its cost limit.", false)] : []),
-    ...(facts.reviewers.verified < facts.reviewers.planned ? [line(`${String(facts.reviewers.verified)} of ${String(facts.reviewers.planned)} reviewers could be checked, so the review ran only in part.`, false)] : []),
+    // "In part" is for a review some of whose reviewers were checked: when none could be, it says what the design panel says ("No reviewer could be checked."), never "0 of 3 ... ran only in part".
+    ...(coverage === "partial" ? [line(`${String(facts.reviewers.verified)} of ${String(facts.reviewers.planned)} reviewers could be checked, so the review ran only in part.`, false)] : []),
+    ...(coverage === "none" ? [line(NO_REVIEWER_CHECKED_WORDS, false)] : []),
   ].filter((entry) => entry.text !== "").slice(0, 8);
   if (lines.length > 0) return { lines, verdict: planCheckVerdictOf(lines) };
   return facts.reviewers.verified > 0 ? { lines: [line(`${String(facts.reviewers.verified)} fresh ${facts.reviewers.verified === 1 ? "reviewer" : "reviewers"} read the design and found no open problems.`, false)], verdict: "No problems found." } : undefined;

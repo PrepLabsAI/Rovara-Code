@@ -18,6 +18,9 @@ const REASON_WORDS: Record<NotRunReason, string> = {
   switched_off: "it was switched off",
 };
 
+/** The one sentence for a review that ran with no reviewer that could be checked (the design panel and the plan card say it the same way). */
+export const NO_REVIEWER_CHECKED_WORDS = "No reviewer could be checked.";
+
 /** "Design review did not run: <reason>", or undefined when the review ran (or there is none, or it ended some other way). */
 export function designNotRunLine(review: Pick<WorkflowDesignReview, "status" | "notRunReason"> | undefined): string | undefined {
   if (review === undefined || review.status !== "not_run") return undefined;
