@@ -9,7 +9,8 @@ export type MergeRecoveryResult =
   /** `nextAt` (a tracking row only): when the row must be looked at again if nothing wakes it sooner. */
   | { kind: "OBSERVED"; nextAt?: number }
   /** `reason`: why the pass failed, as a fixed class (never the error's own words); the sweep logs it and no more. */
-  | { kind: "RETRY"; retryAt: number; scope: "task" | "github-global"; reason?: PassFailureClass }
+  /** `changed`: the job was cut after it changed something (the sweep sets it): the row is not quiet, and the job that finishes it settles after a short wait. */
+  | { kind: "RETRY"; retryAt: number; scope: "task" | "github-global"; reason?: PassFailureClass; changed?: true }
   | { kind: "TERMINAL"; release: "confirmed" | "queued" }
   | { kind: "MISSING" };
 

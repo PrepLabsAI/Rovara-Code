@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { change, companyScoped } from "@agentx/contracts";
 import { PROMPT_CHECKS_ARTIFACT, promptCaseOutcomeOf, promptChecksDigestOf, type PromptChecksArtifact, type PromptCheck, type PromptRunner } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { inRowRead, rowTaskReads } from "../../packages/broker/src/core/merge/row-task-read.js";
+import { inRowRead, rowShared, rowTaskReads } from "../../packages/broker/src/core/merge/row-task-read.js";
 import { promptChecksOfTask } from "../../packages/broker/src/core/proof/prompt-checks-reader.js";
 import { taskKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import { PassBudgetExhausted } from "../../packages/broker/src/core/sessions/sweep.js";
@@ -187,4 +187,121 @@ describe("one hourly merge job of a task with 160 operations (the beta case)", (
     expect(cost.bytes).toBeLessThan(MERGE_JOB_MAX.bytes);
     expect(cost.phases["commit"]!.bytes).toBeLessThan(50_000);
   }, 120_000);
+});
+
+describe("the row's share (rowShared)", () => {
+  const record = (id: string) => ({ pk: `DEVTASK#${id}`, sk: "META" });
+  const bump = (store: MemoryDocumentStore, id: string, revision: number) => store.update({ key: record(id), ops: [change.set(["workflow", "revision"], revision)] });
+  async function shares() {
+    const store = new MemoryDocumentStore({});
+    for (const id of ["a", "b"]) await store.put({ item: { ...record(id), workflow: { revision: 1, candidate: { digest: "x" } } } });
+    return { store, rows: rowTaskReads(store) };
+  }
+
+  it("a writer that lands during the read: the list read before it is not used under the new revision", async () => {
+    const { store, rows } = await shares();
+    let reads = 0;
+    await inRowRead(async () => {
+      const read = async () => {
+        reads += 1;
+        const answer = [reads];
+        // The task's revision moves while the first read is running: the fence was taken before it, so the answer is kept under the old one.
+        if (reads === 1) await bump(store, "a", 2);
+        return answer;
+      };
+      expect(await rowShared(rows, "k", record("a"), read)).toEqual([1]);
+      expect(await rowShared(rows, "k", record("a"), read)).toEqual([2]);
+      expect(await rowShared(rows, "k", record("a"), read)).toEqual([2]);
+    });
+  });
+
+  it("the fence is read from the store, past the row's kept record, and does not replace that record", async () => {
+    const { store, rows } = await shares();
+    let reads = 0;
+    await inRowRead(async () => {
+      await rows.get(record("a"));
+      await rowShared(rows, "k", record("a"), async () => ++reads);
+      await bump(store, "a", 2);
+      // The row's own record of the task is as old as its first read; the fence saw the store.
+      expect(((await rows.get(record("a")))!["workflow"] as { revision: number }).revision).toBe(1);
+      expect(await rowShared(rows, "k", record("a"), async () => ++reads)).toBe(2);
+    });
+  });
+
+  it("a read that throws keeps nothing, and an older answer is not used after it", async () => {
+    const { store, rows } = await shares();
+    await inRowRead(async () => {
+      await rowShared(rows, "k", record("a"), async () => "old");
+      await bump(store, "a", 2);
+      await expect(rowShared(rows, "k", record("a"), async () => { throw new Error("cut"); })).rejects.toThrow("cut");
+      expect(await rowShared(rows, "k", record("a"), async () => "new")).toBe("new");
+    });
+  });
+
+  it("a slow read begun under an older revision that ends after a newer one does not answer for the newer", async () => {
+    const { store, rows } = await shares();
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    await inRowRead(async () => {
+      const slow = rowShared(rows, "k", record("a"), async () => { await gate; return "old"; });
+      await new Promise((done) => setTimeout(done, 5));
+      await bump(store, "a", 2);
+      expect(await rowShared(rows, "k", record("a"), async () => "new")).toBe("new");
+      release();
+      await slow;
+      expect(await rowShared(rows, "k", record("a"), async () => "again")).toBe("again");
+    });
+  });
+
+  it("rows that run at once do not see each other's answers, what a caller changes of an answer never reaches the next, and a fence read that fails throws", async () => {
+    const { store, rows } = await shares();
+    const seen: Array<[string, string]> = [];
+    await Promise.all(["a", "b"].map((id) => inRowRead(async () => {
+      for (let turn = 0; turn < 3; turn += 1) {
+        const answer = (await rowShared(rows, "k", record("a"), async () => [id]))!;
+        seen.push([id, answer[0]!]);
+        answer[0] = "changed by the caller";
+        await new Promise((done) => setTimeout(done, 1));
+      }
+    })));
+    expect(seen.every(([id, got]) => id === got)).toBe(true);
+    await inRowRead(async () => {
+      await rowShared(rows, "k", record("a"), async () => 1);
+      store.get = async () => { throw new Error("cut"); };
+      await expect(rowShared(rows, "k", record("a"), async () => 2)).rejects.toThrow("cut");
+    });
+  });
+
+  it("what is stored is a copy: a change to the answer the first read returned does not change the next answer", async () => {
+    const { rows } = await shares();
+    await inRowRead(async () => {
+      const first = (await rowShared(rows, "k", record("a"), async () => ({ ids: ["x"] })))!;
+      first.ids.push("changed after it was returned");
+      expect(await rowShared(rows, "k", record("a"), async () => ({ ids: ["never read"] }))).toEqual({ ids: ["x"] });
+    });
+  });
+
+  it("an answer of undefined (a read that could not be made) is not kept", async () => {
+    const { rows } = await shares();
+    let reads = 0;
+    await inRowRead(async () => {
+      expect(await rowShared(rows, "k", record("a"), async () => { reads += 1; return undefined; })).toBeUndefined();
+      expect(await rowShared(rows, "k", record("a"), async () => { reads += 1; return undefined; })).toBeUndefined();
+      expect(reads).toBe(2);
+    });
+  });
+
+  it("nothing is shared when there is no fence: a task that is not stored, or one with no workflow revision, reads every time", async () => {
+    const { store, rows } = await shares();
+    await store.put({ item: { ...record("bare"), workflow: {} } });
+    let reads = 0;
+    await inRowRead(async () => {
+      for (const id of ["missing", "bare"]) {
+        const before = reads;
+        await rowShared(rows, `k-${id}`, record(id), async () => ++reads);
+        await rowShared(rows, `k-${id}`, record(id), async () => ++reads);
+        expect(reads - before).toBe(2);
+      }
+    });
+  });
 });

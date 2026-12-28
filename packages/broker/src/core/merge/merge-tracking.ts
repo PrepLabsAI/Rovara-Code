@@ -45,7 +45,6 @@ import {
   type ReadyHold,
   type PipelineReportParser,
   type TransactItem,
-  type UpdateOp,
   type WorkflowSnapshot,
 } from "@agentx/contracts";
 import {
@@ -922,15 +921,6 @@ function resumeAtOf(deps: Pick<MergeTrackingDependencies, "jobProgress">, at: nu
   return at + (before !== undefined && after !== undefined && after.commits > before.commits ? 1 : 0);
 }
 
-/** Whether the pull requests before the cursor a pass resumes at (`resumeAt`, past the first) were left stated from items that a pull request read after them has since changed (`since`). */
-const staleBefore = (resumeAt: number | undefined, since: boolean): boolean => resumeAt !== undefined && resumeAt > 0 && since;
-
-/** What moves the row's cursor to `value` and its "left stated from old items" flag to `changedBefore`: only what differs. */
-function cursorOps(row: Record<string, unknown> | undefined, value: number, changedBefore: boolean): UpdateOp[] {
-  const flagged = row?.["trackingChanged"] === true;
-  return [...((row?.["trackingCursor"] ?? 0) === value ? [] : [change.set(["trackingCursor"], value)]), ...(flagged === changedBefore ? [] : [changedBefore ? change.set(["trackingChanged"], true) : change.remove("trackingChanged")])];
-}
-
 export async function trackTask(deps: MergeTrackingDependencies, taskId: string): Promise<TrackOutcome> {
   const first = await deps.loadTask(taskId);
   if (first === undefined || first.closedAt !== undefined || first.releasedAt !== undefined || first.orgId === undefined || !tracksMerge(first.workflow)) {
@@ -952,12 +942,9 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
   const pullRequests = listed.slice(cursor);
   const budget = deps.budget === undefined ? undefined : rowBudget(deps.budget, trackingRequestCap(pullRequests.length));
   const standings = new Map<string, Promise<RepositoryStanding>>();
-  // A pass cut after a pull request changed leaves the ones before the cursor stated from the items as they were: `trackingChanged` (only where the cursor is past the first pull request) carries that to the pass that resumes, which then says the task changed and is read again from the start.
-  const carried = row?.["trackingChanged"] === true;
-  const setCursor = async (value: number, changedBefore: boolean): Promise<void> => {
-    const ops = cursorOps(row, value, changedBefore);
-    if (row === undefined || ops.length === 0) return;
-    await (deps.cursorStore ?? deps.store).update({ key: rowKey, ops, condition: when.present() }).catch(() => undefined);
+  const setCursor = async (value: number): Promise<void> => {
+    if (row === undefined || (row["trackingCursor"] ?? 0) === value) return;
+    await (deps.cursorStore ?? deps.store).update({ key: rowKey, ops: [change.set(["trackingCursor"], value)], condition: when.present() }).catch(() => undefined);
   };
   let changed = false;
   let anyNotOpen = false;
@@ -968,7 +955,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
       return await step();
     } catch (error) {
       const resume = resumeAtOf(deps, cursor + position, before, error);
-      if (resume !== undefined) await setCursor(resume, staleBefore(resume, changed || carried || resume > cursor + position));
+      if (resume !== undefined) await setCursor(resume);
       throw error;
     }
   };
@@ -1005,10 +992,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     // An action changed the workflow: the other pull requests are decided on the next pass, from the workflow as it now is.
     if (one.acted || cutAt !== undefined) break;
   }
-  const resumeAt = cutAt !== undefined && cutAt < listed.length ? cutAt : undefined;
-  await setCursor(resumeAt ?? 0, staleBefore(resumeAt, changed || carried));
-  // The pass that finishes what a cut one left says so when that one changed a pull request (once: the flag is gone), so the ones before the cursor are read again.
-  changed ||= resumeAt === undefined && carried;
+  await setCursor(cutAt !== undefined && cutAt < listed.length ? cutAt : 0);
   // The replies a landed push of an automatic comment fix left to send: a courtesy, so a failure is logged and never fails the pass (a rate limit goes up to the sweep).
   if (deps.sendFeedbackReplies !== undefined) {
     const fresh = await deps.loadTask(taskId);
