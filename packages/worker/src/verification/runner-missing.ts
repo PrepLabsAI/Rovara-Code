@@ -83,8 +83,11 @@ export function missingRunnerOf(entry: Pick<CheckEntry, "exitCode" | "output">, 
   return { runner: runner === "py.test" ? "pytest" : runner, line: redactText(first).slice(0, 200) };
 }
 
-/** The end of an output as one redacted line: redacted before it is cut, so a cut never leaves half a secret. */
-export const tailOf = (output: string, max: number): string => redactText(output.replace(ANSI, "")).replace(/\s+/gu, " ").trim().slice(-max);
+/** The folder of the round's checkout in an interpreter's or a module's path (everything before `/.venv/`, `/node_modules/` or `/vendor/`): never shown, it is a scratch folder of the worker. */
+const WORKSPACE_PREFIX = /(^|[\s'"(=])\/[^\s'"():]*?(?=\/(?:\.venv|node_modules|vendor)\/)/gu;
+
+/** The end of an output as one redacted line: the workspace folder is named `<workspace>`, and it is redacted before it is cut, so a cut never leaves half a secret. */
+export const tailOf = (output: string, max: number): string => redactText(output.replace(ANSI, "").replace(WORKSPACE_PREFIX, "$1<workspace>")).replace(/\s+/gu, " ").trim().slice(-max);
 
 /** The sentence a clean copy's missing runner gets (kept in the proof's clean re-run note and on the timeline): what happened, what Rovara does and does not install, and the end of what the run printed. */
 export function missingRunnerNote(input: { label: string; runner: string; output: string; installNote?: string | undefined }): string {
@@ -92,8 +95,8 @@ export function missingRunnerNote(input: { label: string; runner: string; output
   const said = [
     `The check "${label}" ran no test on the clean copy: its test runner ${input.runner} is not installed there, so the new tests were not compared with the original code.`,
     "Rovara installs only the test tools a project declares (tox.ini, a test extra or group, a test requirements file) and never guesses one.",
-    ...(input.installNote === undefined ? [] : [input.installNote.slice(0, 120)]),
-    `It printed: "${tailOf(input.output, 90)}"`,
+    ...(input.installNote === undefined ? [] : [input.installNote.slice(0, 150)]),
+    `It printed: "${tailOf(input.output, 80)}"`,
   ];
   return said.join(" ").slice(0, NOTE_MAX);
 }

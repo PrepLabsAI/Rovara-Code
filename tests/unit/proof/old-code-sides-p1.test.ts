@@ -4,7 +4,7 @@
 import { rm } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { TestProofSchema, TestProofWriteSchema, type CommandRun, type ProjectCommand, type TestProof } from "../../../packages/contracts/src/index.js";
-import { decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, LOAD_FAILURE_ON_OLD, PASSED_ON_OLD, UNRECOGNIZED_ON_OLD, type CheckFacts, type SideRun } from "../../../packages/worker/src/verification/fails-without-change.js";
+import { decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, needsHeadBuild, LOAD_FAILURE_ON_OLD, PASSED_ON_OLD, UNRECOGNIZED_ON_OLD, type CheckFacts, type SideRun } from "../../../packages/worker/src/verification/fails-without-change.js";
 import { changesOldTests, controlRunOf, untouchedTest, type ControlRunInput, type ReadReport } from "../../../packages/worker/src/verification/old-code-control.js";
 import { runTestProof, serializeTestProof } from "../../../packages/worker/src/verification/test-proof.js";
 import { sidesRunner } from "../../support/old-code-sides-fake.js";
@@ -149,8 +149,14 @@ describe("BH replaces B when the check needs the change's build files", () => {
 
   it("per test, BH replaces B only when every reading is 'could not run'", () => {
     const perTest = l2Facts({ newTests: ["t::a", "t::b"], base: side({ text: LOAD_FAILURE_ON_OLD, tests: { kind: "read", statuses: new Map([["t::a", "failed"]]), complete: true, failedOutside: false } }) });
-    expect(decideTest(perTest, "t::a").verdict).toBe("proves_change");
-    expect(headBuildReplacesBase(perTest)).toBe(false);
+    // Deep check 1227: B's credit for "t::a" is confirmed by BH (the same tools as head) or it is none: with no BH it is "could not run" (and BH is wanted). The test still reads as B's credit once BH confirms it.
+    expect(decideTest(perTest, "t::a").verdict).toBe("could_not_run_on_old");
+    expect(needsHeadBuild(perTest)).toBe(true);
+    // With no confirmed credit every reading is "could not run", so BH (the same tools as head) is the one that is read in B's place.
+    expect(headBuildReplacesBase(perTest)).toBe(true);
+    // A reading B still holds that is not "could not run" keeps B: a test that PASSED in B stays B's.
+    const mixed = l2Facts({ newTests: ["t::a", "t::b"], base: side({ text: LOAD_FAILURE_ON_OLD, tests: { kind: "read", statuses: new Map([["t::a", "failed"], ["t::b", "passed"]]), complete: true, failedOutside: false } }) });
+    expect(headBuildReplacesBase(mixed)).toBe(false);
   });
 
   // PROPERTY: BH with no code change never credits (it holds head's files); with a code change, its credit needs a test that ran and failed there or a missing name the change added, never a load failure alone or an unclear run.

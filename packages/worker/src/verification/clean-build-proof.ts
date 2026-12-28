@@ -179,8 +179,10 @@ function runnerMissingWords(entries: readonly CheckEntry[], commands: readonly P
   for (const [at, entry] of entries.entries()) {
     if (entry.after !== "failed" || missingRunnerOf(entry, commands[at]) === undefined) continue;
     const found = missingRunnerOf(entry, commands[at])!;
-    const install = roundNotesOf(round).find((note) => note.startsWith(TEST_TOOLS_FAILURE_PREFIX));
-    return missingRunnerNote({ label: entry.label, runner: found.runner, output: entry.output, installNote: install });
+    // The round's note for tools that could not be installed (their names and the real reason) rides along: it is why the runner is missing when the project declared it.
+    const failure = roundNotesOf(round).find((note) => note.startsWith(TEST_TOOLS_FAILURE_PREFIX));
+    const reasons = failure === undefined ? undefined : /\((.*)\)$/u.exec(failure)?.[1];
+    return missingRunnerNote({ label: entry.label, runner: found.runner, output: entry.output, installNote: reasons === undefined ? undefined : `Not installed: ${reasons}.` });
   }
   return undefined;
 }

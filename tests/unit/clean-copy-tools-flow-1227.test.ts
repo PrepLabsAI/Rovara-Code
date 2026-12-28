@@ -1,0 +1,255 @@
+// DEEP CHECK 1227: the clean copy installs the declared test tools, and a test counts as failed before only when both sides had the same tools. The cases of the independent review (A to L) as permanent tests with NO NETWORK:
+// a folder of tiny local wheels (`tests/support/fake-python-wheels-1227.ts`) and a real `uv` that can read nothing else (`UV_CONFIG_FILE` with `no-index`). The real round (`createProofRound`) and the real comparison (`cleanBuildProof`) run
+// over real git checkouts; only the container is a plain process in a temp folder. Skipped when `uv` or `python3` is not on this machine (the same readings are tested without them in `proof/fails-without-change.test.ts` and the unit files).
+import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { homeCacheEnvironment } from "../../packages/worker/src/home-cache.js";
+import { createProofRound } from "../../packages/worker/src/proof-round.js";
+import { cleanBuildProof } from "../../packages/worker/src/verification/clean-build-proof.js";
+import { writeFakeWheels } from "../support/fake-python-wheels-1227.js";
+import { passedEntry } from "../support/test-proof-fixture.js";
+
+const exec = promisify(execFile);
+const which = async (program: string): Promise<string | undefined> => (await exec("which", [program]).catch(() => ({ stdout: "" }))).stdout.trim() || undefined;
+let uvPath: string | undefined;
+let pythonPath: string | undefined;
+let pipOk = false;
+let base: string;
+let wheels: string;
+let uvConfig: string;
+
+beforeAll(async () => {
+  uvPath = await which("uv");
+  pythonPath = await which("python3");
+  pipOk = pythonPath !== undefined && (await exec("python3", ["-m", "pip", "--version"]).then(() => true, () => false));
+  const uvPythonFound = uvPath !== undefined && (await exec("uv", ["python", "find"]).then(() => true, () => false));
+  if (!uvPythonFound) uvPath = undefined;
+  base = await realpath(await mkdtemp(join(tmpdir(), "ccflow-")));
+  wheels = join(base, "wheels");
+  uvConfig = join(base, "uv.toml");
+  if (uvPath === undefined || pythonPath === undefined) return;
+  await writeFakeWheels(wheels);
+  await writeFile(uvConfig, `no-index = true\nfind-links = ["${wheels}"]\n`);
+}, 120_000);
+afterAll(async () => { await rm(base, { recursive: true, force: true }); });
+
+const git = async (cwd: string, ...args: string[]): Promise<string> => (await exec("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } })).stdout.trim();
+const put = async (root: string, files: Record<string, string>): Promise<void> => { for (const [path, text] of Object.entries(files)) { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), text); } };
+
+interface Sandboxed { exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }
+type Command = { executable: string; args: string[]; cwd: string; env?: Record<string, string> };
+/** Wraps the real run of a command in a side's container: it may change the command before it runs and the result after (a test seam for a tool that cannot be installed on one side only). */
+type Around = (command: Command, root: string, actual: (command: Command) => Promise<Sandboxed>) => Promise<Sandboxed>;
+
+/** A sandbox that is a plain process in the side's folder: real `uv`, real `python3`, no network (uv reads only the wheel folder; pip too). */
+function processSandbox(root: string, around: Around | undefined, log: string[]) {
+  return {
+    name: "s", start: async () => undefined, dispose: async () => undefined, quarantine: async () => undefined, stopAllProcesses: async () => true, bashOperations: () => ({}),
+    runCommand: (command: Command): Promise<Sandboxed> => (around === undefined ? actual(command) : around(command, root, actual)),
+  };
+  function actual(command: Command): Promise<Sandboxed> {
+    return new Promise<Sandboxed>((done) => {
+      const env: Record<string, string> = {
+        PATH: `${dirname(uvPath ?? "/usr/bin/uv")}:${dirname(pythonPath ?? "/usr/bin/python3")}:/usr/bin:/bin`, HOME: join(root, "..", "home"), UV_CONFIG_FILE: uvConfig, UV_PYTHON_DOWNLOADS: "never",
+        PIP_NO_INDEX: "1", PIP_FIND_LINKS: wheels, ...homeCacheEnvironment(root), ...(command.env ?? {}),
+      };
+      const child = spawn(command.executable, command.args, { cwd: resolve(root, command.cwd), env });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+      child.on("error", (error) => done({ exitCode: 127, stdout, stderr: String(error), timedOut: false }));
+      child.on("close", (code) => { log.push(`${command.executable} ${command.args.join(" ").slice(0, 120)} -> ${String(code)}`); done({ exitCode: code, stdout, stderr, timedOut: false }); });
+    });
+  }
+}
+
+interface Outcome { kind: string; reason?: string; items: Array<{ verdict: string; reason?: string; test?: string }>; notes: string[]; runnerMissing?: string; runs: Array<[string, string, number | null | undefined]> }
+
+/** One case: a committed start, a committed change on top, and the check the project runs; the clean comparison the build step makes. */
+async function go(start: Record<string, string>, change: Record<string, string>, cmd: string[], around?: Around): Promise<Outcome> {
+  const root = await realpath(await mkdtemp(join(base, "case-")));
+  const ws = join(root, "ws");
+  await mkdir(ws);
+  const log: string[] = [];
+  try {
+    await git(ws, "init", "-q");
+    await put(ws, start); await git(ws, "add", "-A"); await git(ws, "commit", "-qm", "b");
+    const baseCommit = await git(ws, "rev-parse", "HEAD");
+    await put(ws, change); await git(ws, "add", "-A"); await git(ws, "commit", "-qm", "c");
+    const candidateCommit = await git(ws, "rev-parse", "HEAD");
+    const tree = await git(ws, "rev-parse", "HEAD^{tree}");
+    const make = () => createProofRound({
+      rootPath: ws, repositories: [{ repositoryId: "app", directory: ws, path: ".", baseCommit, candidateCommit, candidateTree: tree }], image: `img@sha256:${"a".repeat(64)}`, dependencyRoot: join(root, "deps"),
+      scratch: (prefix) => mkdtemp(join(root, prefix)), newSandbox: ((sideRoot: string) => processSandbox(sideRoot, around, log)) as never,
+    });
+    const outcome = await cleanBuildProof({
+      makeRound: () => ({ round: make() }), plan: { source: "project", readiness: [{ cwd: ".", executable: cmd[0]!, args: cmd.slice(1), timeoutSeconds: 120 }], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", cmd.join(" "))],
+      repositories: [{ repositoryId: "app", directory: ws, startCommit: baseCommit, candidateTreeSha: tree }], candidate: [{ repositoryId: "app", commitSha: candidateCommit, treeSha: tree }], candidateDigest: "a".repeat(64), rootPath: ws,
+      signal: new AbortController().signal, budgetMs: 300_000,
+    });
+    const out = outcome as unknown as { kind: string; reason?: string; proof?: { items: Outcome["items"]; originalRuns?: Array<{ side: string; after: string; exitCode?: number | null }> }; notes?: string[]; runnerMissing?: string };
+    return { kind: out.kind, ...(out.reason === undefined ? {} : { reason: out.reason }), items: out.proof?.items ?? [], notes: out.notes ?? [], ...(out.runnerMissing === undefined ? {} : { runnerMissing: out.runnerMissing }), runs: (out.proof?.originalRuns ?? []).map((run) => [run.side, run.after, run.exitCode]) };
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+// ---- the project of every case: a library with its own dependency (idna), one old test, and the change that fixes `f`.
+const PY = (extra = ""): string => `[project]\nname = "mylib"\nversion = "0.1"\nrequires-python = ">=3.10"\ndependencies = ["idna>=3"]\n${extra}\n[tool.uv]\npackage = false\n`;
+const TOX = (more = "", head = "pytest\n"): string => `[testenv]\ndeps =\n${head.split("\n").filter((line) => line !== "").map((line) => `    ${line}\n`).join("")}${more}commands = pytest\n`;
+const OLD = "def f():\n    return 1\n\ndef g():\n    return 5\n", NEW = "def f():\n    return 2\n\ndef g():\n    return 5\n";
+const T0 = "import idna\nfrom mylib import g\n\ndef test_g():\n    assert g() == 5\n\ndef test_idna():\n    assert idna.__version__.startswith('3')\n";
+const start = (over: Record<string, string> = {}): Record<string, string> => ({ ".gitignore": ".venv/\n.agentx-*\n__pycache__/\nuv.lock\n", "pyproject.toml": PY(), "src/mylib/__init__.py": OLD, "tests/test_old.py": T0, ...over });
+const FIX = { "src/mylib/__init__.py": NEW };
+const REAL = "from mylib import f\n\ndef test_f():\n    assert f() == 2\n";
+const MOCKER = "import mylib\n\ndef test_g_mocked(mocker):\n    assert mylib.g() == 5\n";
+const FREEZE = "import freezegun\nfrom mylib import g\n\ndef test_g_frozen():\n    assert g() == 5\n";
+const LAZY = "from mylib import g\n\ndef test_g_frozen():\n    import freezegun\n    assert g() == 5\n";
+const PYTEST_M = ["python", "-m", "pytest", "-q"];
+const only = (outcome: Outcome): { kind: string; verdict: string | undefined; reason: string | undefined } => ({ kind: outcome.kind, verdict: outcome.items[0]?.verdict, reason: outcome.items[0]?.reason });
+const PROVES = { kind: "proof", verdict: "proves_change", reason: "failed_on_old" };
+const NOT_PROOF_BH = { kind: "proof", verdict: "does_not_prove", reason: "passed_on_old" };
+
+describe.skipIf(false)("the clean copy's tools, offline (uv and python3 needed)", () => {
+  const run = (name: string, work: () => Promise<void>): void => { it(name, async (context) => { if (uvPath === undefined || pythonPath === undefined) context.skip(); await work(); }, 180_000); };
+
+  run("R4 python -m pytest, pytest only in tox.ini: the tools are installed, the new test fails on the original code, and that is proof", async () => {
+    const outcome = await go(start({ "tox.ini": TOX("    pytest-cov\n") }), { ...FIX, "tests/test_new.py": REAL }, [...PYTEST_M, "tests/test_new.py"]);
+    expect(only(outcome)).toEqual(PROVES);
+    // The note says what was installed, after it was (names only what went in).
+    expect(outcome.notes.some((note) => note.startsWith("Rovara installed the test tools this repository declares (pytest, pytest-cov; read from tox.ini)"))).toBe(true);
+    expect(outcome.notes.some((note) => note.includes("could not install"))).toBe(false);
+  });
+
+  run("R2 .venv/bin/pytest over the whole suite", async () => {
+    expect(only(await go(start({ "tox.ini": TOX("    pytest-cov\n") }), { ...FIX, "tests/test_new.py": REAL }, ["./.venv/bin/pytest", "-q"]))).toEqual(PROVES);
+  });
+
+  run("A a plugin the CHANGE adds in tox.ini (pytest-mock): the new test passes with it, so the failure on the original code was the missing plugin, never proof", async () => {
+    const outcome = await go(start({ "tox.ini": TOX() }), { ...FIX, "tox.ini": TOX("    pytest-mock\n"), "tests/test_new.py": MOCKER }, PYTEST_M);
+    expect(only(outcome)).toEqual(NOT_PROOF_BH);
+  });
+
+  run("B a requirements-test.txt the change adds (freezegun), imported at the top of the new test", async () => {
+    const outcome = await go(start({ "requirements-test.txt": "pytest\n" }), { ...FIX, "requirements-test.txt": "pytest\nfreezegun\n", "tests/test_new.py": FREEZE }, PYTEST_M);
+    expect(outcome.kind).toBe("proof");
+    expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change");
+    expect(outcome.items.map((item) => item.reason)).toEqual(["passed_on_old"]);
+  });
+
+  run("C the same tool added in tox.ini, imported at the top", async () => {
+    const outcome = await go(start({ "tox.ini": TOX() }), { ...FIX, "tox.ini": TOX("    freezegun\n"), "tests/test_new.py": FREEZE }, PYTEST_M);
+    expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change");
+  });
+
+  run("D a test extra the change adds, imported inside the test", async () => {
+    const outcome = await go(start({ "pyproject.toml": PY('[project.optional-dependencies]\ntest = ["pytest"]\n') }), { ...FIX, "pyproject.toml": PY('[project.optional-dependencies]\ntest = ["pytest", "freezegun"]\n'), "tests/test_new.py": LAZY }, PYTEST_M);
+    expect(only(outcome)).toEqual(NOT_PROOF_BH);
+  });
+
+  run("E a dev-group tool the change adds (uv installs the dev group on its own: wrong on the live system before this)", async () => {
+    const outcome = await go(start({ "pyproject.toml": PY('[dependency-groups]\ndev = ["pytest"]\n') }), { ...FIX, "pyproject.toml": PY('[dependency-groups]\ndev = ["pytest", "freezegun"]\n'), "tests/test_new.py": LAZY }, PYTEST_M);
+    expect(only(outcome)).toEqual(NOT_PROOF_BH);
+  });
+
+  run("F the first tox.ini (pytest declared only by the change): the original code has no runner, which is never a failure of the original code", async () => {
+    const outcome = await go(start(), { ...FIX, "tox.ini": TOX(), "tests/test_new.py": REAL }, PYTEST_M);
+    expect(outcome.kind).toBe("proof");
+    // Either BH (the original source with the change's tox.ini) shows the test failing there, which is proof with the same tools on both sides, or it is not checked: never a credit from the run that had no runner.
+    const verdicts = outcome.items.map((item) => `${item.verdict}/${item.reason ?? ""}`);
+    expect(verdicts.every((verdict) => verdict === "not_checked/infrastructure" || verdict === "proves_change/failed_on_old")).toBe(true);
+  });
+
+  run("G one declared tool that cannot be installed (nothing by that name): the others are installed one by one, the test runs, and the note names the tool and the real reason", async () => {
+    const outcome = await go(start({ "tox.ini": TOX("    no-such-package-zzqq>=99\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M);
+    expect(only(outcome)).toEqual(PROVES);
+    const failure = outcome.notes.find((note) => note.startsWith("Rovara could not install all the declared test tools in the clean copy"));
+    expect(failure).toContain("no-such-package-zzqq>=99:");
+    expect(failure).not.toMatch(/network (is )?disabled|offline/iu);
+    // pytest itself WAS installed, and the note says so.
+    expect(outcome.notes.some((note) => note.startsWith("Rovara installed the test tools this repository declares (pytest;"))).toBe(true);
+  });
+
+  run("H a tox.ini line that pins the project's own package down (idna<3): the project's own idna stays, the tool is reported, and the old test that needs idna 3 still passes on both sides", async () => {
+    const outcome = await go(start({ "tox.ini": TOX("    idna<3\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M);
+    expect(only(outcome)).toEqual(PROVES);
+    expect(outcome.notes.find((note) => note.startsWith("Rovara could not install all the declared test tools"))).toContain("idna<3:");
+  });
+
+  const oldSource = (root: string): boolean => { try { return readFileSync(join(root, "src/mylib/__init__.py"), "utf8") === OLD; } catch { return false; } };
+  /** The offline tools step of one side (the original code's, or the candidate's) cannot find `pytest-mock`: the real uv says so on a marked line, the other side installs it. */
+  const noMockOn = (side: "original" | "candidate", fired: { count: number }): Around => async (command, root, actual) => {
+    const text = command.args.join(" ");
+    if (!text.includes("--offline") || !text.includes("pytest-mock") || oldSource(root) !== (side === "original")) return actual(command);
+    fired.count += 1;
+    const ran = await actual({ ...command, args: command.args.map((arg) => arg.replaceAll("pytest-mock", "pytest-mock-zz-missing")) });
+    // The tool keeps its own name on the marked line (the label is the plan's, the reason is uv's).
+    return { ...ran, stderr: ran.stderr.replaceAll("pytest-mock-zz-missing", "pytest-mock") };
+  };
+
+  for (const side of ["original", "candidate"] as const) {
+    run(`I a tool installed on one side only (${side}'s side cannot get pytest-mock): the original code's side is not made, so nothing is credited`, async () => {
+      const fired = { count: 0 };
+      const outcome = await go(start({ "tox.ini": TOX("    pytest-mock\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, noMockOn(side, fired));
+      expect(fired.count).toBeGreaterThan(0);
+      expect(only(outcome)).toEqual({ kind: "proof", verdict: "not_checked", reason: "infrastructure" });
+      expect(outcome.runs.map((entry) => entry[1])).toEqual(["not_run", "not_run"]);
+    });
+  }
+
+  run("I2 a marked failure that names no declared tool (a step whose tool is unknown) on the original code's side only: the side is not made, so nothing is credited (the probe's own shape)", async () => {
+    const around: Around = async (command, root, actual) => {
+      const ran = await actual(command);
+      if (!command.args.join(" ").includes("--offline") || !oldSource(root)) return ran;
+      return { ...ran, stderr: `${ran.stderr}rovara-test-tools-failed: uv pip install: error: Failed to fetch: connection reset\n` };
+    };
+    const outcome = await go(start({ "tox.ini": TOX("    pytest-mock\n") }), { ...FIX, "tests/test_new.py": MOCKER }, PYTEST_M, around);
+    expect(only(outcome)).toEqual({ kind: "proof", verdict: "not_checked", reason: "infrastructure" });
+  });
+
+  run("I3 a tool only the CHANGE declares that cannot be installed (candidate and the guard run both lack it; the plain base side never declared it): the sides still have the same tools, and the test is read", async () => {
+    const around: Around = async (command, _root, actual) => {
+      const ran = await actual(command);
+      if (!command.args.join(" ").includes("--offline") || !command.args.join(" ").includes("freezegun")) return ran;
+      return { ...ran, stderr: `${ran.stderr}rovara-test-tools-failed: freezegun: error: Failed to fetch\n` };
+    };
+    const outcome = await go(start({ "tox.ini": TOX() }), { ...FIX, "tox.ini": TOX("    freezegun\n"), "tests/test_new.py": REAL }, PYTEST_M, around);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  run("I4 the same tool installed on the candidate's side but not on the guard run's (BH): BH is not made, so the credit is not confirmed and nothing is credited", async () => {
+    const around: Around = async (command, root, actual) => {
+      const ran = await actual(command);
+      if (!command.args.join(" ").includes("--offline") || !command.args.join(" ").includes("freezegun") || !oldSource(root)) return ran;
+      return { ...ran, stderr: `${ran.stderr}rovara-test-tools-failed: freezegun: error: Failed to fetch\n` };
+    };
+    const outcome = await go(start({ "tox.ini": TOX() }), { ...FIX, "tox.ini": TOX("    freezegun\n"), "tests/test_new.py": REAL }, PYTEST_M, around);
+    expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change");
+  });
+
+  run("M the prefetch's real reason is the one kept: the offline step's own words ('network disabled') for the same tool never replace it, and the note names the tool once", async () => {
+    const said = (label: string, reason: string): string => `rovara-test-tools-failed: ${label}: ${reason}\n`;
+    const around: Around = async (command, _root, actual) => {
+      const text = command.args.join(" ");
+      const ran = await actual(command);
+      if (!text.includes("pytest-mock") || ran.exitCode !== 0) return ran;
+      return { ...ran, stderr: ran.stderr + said("pytest-mock", text.includes("--offline") ? "network was disabled" : "error: No solution found: the real reason") };
+    };
+    const outcome = await go(start({ "tox.ini": TOX("    pytest-mock\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around);
+    expect(only(outcome)).toEqual(PROVES);
+    const failures = outcome.notes.filter((note) => note.startsWith("Rovara could not install all the declared test tools"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("pytest-mock: error: No solution found: the real reason");
+    expect(failures[0]).not.toContain("network was disabled");
+  });
+
+  run("L pip (requirements.txt) with tox's pytest and a test extra", async () => {
+    if (!pipOk) return;
+    const files = { ...start({ "requirements.txt": "idna\n", "pyproject.toml": PY('[project.optional-dependencies]\ntest = ["pytest", "freezegun"]\n').replace('dependencies = ["idna>=3"]\n', ""), "tox.ini": TOX() }), "conftest.py": "import sys, os\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))\n" };
+    const outcome = await go(files, { ...FIX, "tests/test_new.py": REAL }, PYTEST_M);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+});

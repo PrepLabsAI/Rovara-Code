@@ -56,6 +56,15 @@ describe("what is a missing runner (the whole output is the runner's own start-u
     expect(missingRunnerOf(run(line))?.runner).toBe("pytest");
   });
 
+  it("the filler of ANOTHER runner's start-up error is no filler here: a uv spawn error with a node 'at' line, or node's stack lines beside python's, is not a missing runner", () => {
+    expect(missingRunnerOf(run("/w/.venv/bin/python: No module named pytest\nCaused by: No such file or directory (os error 2)\n"), cmd("python", "-m", "pytest"))).toBeUndefined();
+    expect(missingRunnerOf(run("error: Failed to spawn: `pytest`\n  at Object.<anonymous> (/w/x.js:1:1)\n"), cmd("uv", "run", "pytest"))).toBeUndefined();
+    expect(missingRunnerOf(run("Command not found: pytest\nCaused by: No such file or directory (os error 2)\n"), cmd("poetry", "run", "pytest"))).toBeUndefined();
+    expect(missingRunnerOf(run("Could not open input file: vendor/bin/phpunit\nthrow err;\n"), cmd("php", "vendor/bin/phpunit"))).toBeUndefined();
+    // The runner's own filler is still allowed with its own naming line.
+    expect(missingRunnerOf(run("error: Failed to spawn: `pytest`\n  Caused by: No such file or directory (os error 2)\n", 2), cmd("uv", "run", "pytest"))?.runner).toBe("pytest");
+  });
+
   it("a project's own console script, an unknown module and an over-long or empty output are never a runner", () => {
     expect(missingRunnerOf(run("error: Failed to spawn: `mytool`\n  Caused by: No such file or directory (os error 2)"), cmd("uv", "run", "mytool"))).toBeUndefined();
     expect(missingRunnerOf(run("/w/python: No module named flask"), cmd("python", "-m", "flask"))).toBeUndefined();
@@ -89,4 +98,20 @@ describe("the words and the kept tail", () => {
     expect(tailOf(`${SECRET} ${"a ".repeat(200)}END`, 20).length).toBeLessThanOrEqual(20);
     expect(tailOf(`start ${SECRET}`, 400)).not.toContain(SECRET);
   });
+
+  it("the scratch folder of the checkout is named <workspace>, never printed (before the redaction and the cut)", () => {
+    const tail = tailOf("/private/var/folders/ab/xyz/ws-1/.venv/bin/python: No module named pytest", 120);
+    expect(tail).toBe("<workspace>/.venv/bin/python: No module named pytest");
+    expect(tailOf("Error: Cannot find module '/tmp/ws/node_modules/mocha/bin/mocha'", 120)).toBe("Error: Cannot find module '<workspace>/node_modules/mocha/bin/mocha'");
+    expect(tailOf("note: no folder here", 40)).toBe("note: no folder here");
+    expect(missingRunnerNote({ label: "pytest", runner: "pytest", output: "/a/b/c/.venv/bin/python: No module named pytest" })).not.toContain("/a/b/c");
+  });
+
+  it("the install reason rides in the note, and is cut to its share", () => {
+    const note = missingRunnerNote({ label: "pytest -q", runner: "pytest", output: "python: No module named pytest", installNote: "Not installed: pytest-mock: error: No solution found." });
+    expect(note).toContain("Not installed: pytest-mock: error: No solution found.");
+    expect(missingRunnerNote({ label: "x", runner: "pytest", output: "o", installNote: "q".repeat(400) })).not.toContain("q".repeat(151));
+    expect(missingRunnerNote({ label: "x", runner: "pytest", output: "o" })).not.toContain("Not installed");
+  });
 });
+

@@ -73,6 +73,17 @@ describe("on the new code: a missing runner is said, and nothing is credited", (
     expect(outcome.proof.items.map((item) => item.reason)).toEqual(["not_passed_on_new"]);
   });
 
+  it("the reason a declared tool could not be installed rides in the words (taken from the round's failure note), and the kept failure note is said once", async () => {
+    const setup = await repository();
+    const failure = "Rovara could not install all the declared test tools in the clean copy (pytest-mock: error: No solution found)";
+    const { round } = roundWith(setup.runner, () => ({ exitCode: 1, stdout: "", stderr: MISSING }), [failure]);
+    const outcome = await cleanBuildProof(input(setup, () => ({ round })));
+    expect(outcome.kind).toBe("proof");
+    if (outcome.kind !== "proof") return;
+    expect(outcome.runnerMissing).toContain("Not installed: pytest-mock: error: No solution found.");
+    expect(outcome.runnerMissing!.length).toBeLessThanOrEqual(600);
+  });
+
   it("a REAL failure of the new code that prints the same words is not read as a missing runner (it cannot be turned into 'could not check')", async () => {
     const setup = await repository();
     for (const output of [`${MISSING}=========== 1 failed, 2 passed in 0.12s ===========\n`, `FAILED tests/test_x.py::test_a - AssertionError: assert 1 == 2\n${MISSING}`, "ModuleNotFoundError: No module named 'pytest'\n", "/work/ws/.venv/bin/python: No module named mylib.newmod\n"]) {

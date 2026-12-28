@@ -1,13 +1,16 @@
 // DEEP CHECK 1227, group F1: the clean copy installs the test tools a Python project DECLARES (tox.ini deps, test extras and groups, test requirements files), read by the reader Get ready uses; a tool declared nowhere is never guessed,
 // and the steps are soft (a failure is one marked line, never a lost round), offline in the round, and part of the entry's key.
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { planDependencies } from "../../packages/worker/src/dependency-store.js";
-import { TEST_TOOLS_FAILED_MARK, TEST_TOOLS_FAILURE_PREFIX, testToolsFailureOf, testToolsOf } from "../../packages/worker/src/dependency-test-tools.js";
+import { containerPrefetch } from "../../packages/worker/src/dependency-prefetch.js";
+import type { DependencyPlan } from "../../packages/worker/src/dependency-store.js";
+import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
+import { DEPENDENCY_MARKER, ensureDependencies, placeDependencies, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
+import { PIP_LOCAL_LINE, TEST_TOOLS_FAILED_MARK, TEST_TOOLS_FAILURE_PREFIX, testToolFailuresOf, testToolsFailureNote, testToolsNote, testToolsOf } from "../../packages/worker/src/dependency-test-tools.js";
 
 const exec = promisify(execFile);
 let base: string;
@@ -23,55 +26,77 @@ const shellOf = (step: { args: readonly string[] }): string => step.args.at(-1)!
 const PYPROJECT = '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "mylib"\nversion = "0.1"\n';
 const TOX = "[tox]\nenvlist = py3\n\n[testenv]\ndeps =\n    pytest\n    pytest-cov>=4\ncommands = pytest {posargs}\n";
 
+
+const toolsOf = async (stack: "uv" | "pyproject" | "pip" = "pyproject") => testToolsOf(checkout, stack);
+
 describe("a pyproject-only project (the cachetools shape): tox.ini's deps are installed in the clean copy", () => {
-  it("adds one soft uv pip step to the prefetch and an OFFLINE one to the round, a note, and tox.ini in the key", async () => {
+  it("adds ONE soft script to the prefetch and one OFFLINE to the round, tox.ini in the key, and no note at plan time (the note is written after the steps)", async () => {
     await put("pyproject.toml", PYPROJECT);
     const without = (await plan()).plans[0]!;
     await put("tox.ini", TOX);
     const result = await plan();
     const planned = result.plans[0]!;
     expect(planned.ecosystem).toBe("pyproject");
-    // The recipe's own lines are exactly what they were; the tools come after, as soft steps.
+    // The recipe's own lines are exactly what they were; the tools come after, as soft scripts.
     expect(lines(planned.prefetch.slice(0, 1))).toEqual(["uv sync"]);
     expect(lines(planned.install.slice(0, 1))).toEqual(["uv sync --offline"]);
     expect(planned.prefetch).toHaveLength(2);
-    expect(shellOf(planned.prefetch[1]!)).toContain("uv pip install pytest 'pytest-cov>=4'");
-    expect(shellOf(planned.prefetch[1]!)).not.toContain("--offline");
     expect(planned.install).toHaveLength(2);
-    expect(shellOf(planned.install[1]!)).toContain("uv pip install --offline pytest 'pytest-cov>=4'");
+    const prefetch = shellOf(planned.prefetch[1]!);
+    const install = shellOf(planned.install[1]!);
+    expect(prefetch).toContain("uv pip freeze --exclude-editable");
+    expect(prefetch).toContain("uv pip install -c .venv/rovara-test-tools-constraints.txt 'pytest' 'pytest-cov>=4'");
+    expect(prefetch).not.toContain("--offline");
+    expect(install).toContain("uv pip install --offline -c .venv/rovara-test-tools-constraints.txt 'pytest' 'pytest-cov>=4'");
     expect(planned.files.map((file) => file.path)).toContain("tox.ini");
     expect(planned.key).not.toBe(without.key);
-    expect(result.notes.some((note) => note.startsWith("Rovara installed the test tools this repository declares (pytest, pytest-cov; read from tox.ini)"))).toBe(true);
-    // A changed declaration is another entry.
+    expect(planned.tools).toEqual({ where: ["tox.ini"], units: [{ label: "pytest", name: "pytest", kind: "spec" }, { label: "pytest-cov>=4", name: "pytest-cov", kind: "spec" }] });
+    // Said at plan time would be said before anything is installed: only the manifest note is there.
+    expect(result.notes.some((note) => note.includes("test tools"))).toBe(false);
     await put("tox.ini", TOX.replace("pytest-cov>=4", "pytest-cov>=5"));
     expect((await plan()).plans[0]!.key).not.toBe(planned.key);
   });
 
-  it("a project that declares no test tool is planned exactly as before: no step, no note, the same key", async () => {
+  it("a project that declares no test tool is planned exactly as before: no step, no tools, the same key", async () => {
     await put("pyproject.toml", PYPROJECT);
     await put("tox.ini", "[tox]\nenvlist = py3\n\n[testenv]\ncommands = python -m unittest\n");
-    const result = await plan();
-    const planned = result.plans[0]!;
+    const planned = (await plan()).plans[0]!;
     expect(lines(planned.prefetch)).toEqual(["uv sync"]);
     expect(lines(planned.install)).toEqual(["uv sync --offline"]);
     expect(planned.files.map((file) => file.path)).not.toContain("tox.ini");
-    expect(result.notes.some((note) => note.includes("test tools"))).toBe(false);
+    expect(planned.tools).toBeUndefined();
     // Test files that name pytest (a guess) install nothing: only a declaration does.
     await put("tests/test_a.py", "import pytest\n\ndef test_a():\n    assert True\n");
     expect(lines((await plan()).plans[0]!.prefetch)).toEqual(["uv sync"]);
   });
 
-  it("lines that are not plain requirements (substitutions, factor-conditional lines, URLs, paths) are never put in an install line", async () => {
+  it("lines that are not plain requirements (substitutions, factor-conditional lines, URLs, paths, direct references) are never put in an install line", async () => {
     await put("pyproject.toml", PYPROJECT);
-    await put("tox.ini", "[testenv]\ndeps =\n    pytest\n    {[base]deps}\n    py38: legacy\n    git+https://example.test/x.git\n    ./local\n    evil; rm -rf /\ncommands = pytest\n");
-    const tools = await testToolsOf(checkout, "pyproject");
-    expect(shellOf(tools!.prefetch[0]!)).toContain("{ uv pip install pytest; }");
-    expect(shellOf(tools!.prefetch[0]!)).not.toMatch(/legacy|git\+|local|evil|rm -rf/u);
+    await put("tox.ini", "[testenv]\ndeps =\n    pytest\n    {[base]deps}\n    py38: legacy\n    git+https://example.test/x.git\n    ./local\n    evil; rm -rf /\n    evil @ file:///tmp/x\n    evil@git+https://example.test/x.git\ncommands = pytest\n");
+    const tools = await toolsOf();
+    expect(tools?.units.map((unit) => unit.label)).toEqual(["pytest"]);
+    expect(shellOf(tools!.prefetch[0]!)).not.toMatch(/legacy|git\+|local|evil|rm -rf|file:/u);
+  });
+
+  it("only regular files of the checkout are read: a tox.ini that is a link, and one over the size limit, declare nothing", async () => {
+    await put("pyproject.toml", PYPROJECT);
+    await put("elsewhere.ini", TOX);
+    await symlink(join(checkout, "elsewhere.ini"), join(checkout, "tox.ini"));
+    expect(await toolsOf()).toBeUndefined();
+    await rm(join(checkout, "tox.ini"));
+    await put("tox.ini", `${TOX}\n# ${"x".repeat(1_100_000)}\n`);
+    expect(await toolsOf()).toBeUndefined();
+    await rm(join(checkout, "tox.ini"));
+    await put("requirements-test.txt", "pytest\n");
+    await rm(join(checkout, "requirements-test.txt"));
+    await put("real.txt", "pytest\n");
+    await symlink(join(checkout, "real.txt"), join(checkout, "requirements-test.txt"));
+    expect(await toolsOf()).toBeUndefined();
   });
 });
 
 describe("uv with a lockfile, extras, groups and requirements files", () => {
-  it("test extras and non-dev groups are asked for by name in a soft sync; dev (installed by uv) is not; --frozen stays", async () => {
+  it("test extras and non-dev groups are asked for by name; `dev` (installed by uv itself) is NEVER asked for; --frozen stays", async () => {
     await put("pyproject.toml", `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest>=7"]\ndocs = ["sphinx"]\n\n[dependency-groups]\ndev = ["ruff"]\ntesting = ["pytest-xdist"]\n`);
     await put("uv.lock", "version = 1\n");
     const planned = (await plan()).plans[0]!;
@@ -79,7 +104,12 @@ describe("uv with a lockfile, extras, groups and requirements files", () => {
     expect(lines(planned.prefetch.slice(0, 1))).toEqual(["uv sync --frozen"]);
     expect(shellOf(planned.prefetch[1]!)).toContain("uv sync --frozen --extra test --group testing");
     expect(shellOf(planned.install[1]!)).toContain("uv sync --frozen --offline --extra test --group testing");
-    expect(shellOf(planned.install[1]!)).not.toMatch(/docs|--group dev|ruff/u);
+    expect(shellOf(planned.prefetch[1]!) + shellOf(planned.install[1]!)).not.toMatch(/docs|--group dev|ruff/u);
+    expect(planned.tools?.units).toEqual([{ label: "uv sync", name: "extra test, group testing", kind: "extras" }]);
+    // A project whose only test group is `dev` asks for nothing: uv installs it with the project, on both sides.
+    await put("pyproject.toml", `${PYPROJECT}\n[dependency-groups]\ndev = ["pytest"]\n`);
+    expect((await plan()).plans[0]!.tools).toBeUndefined();
+    expect(lines((await plan()).plans[0]!.prefetch)).toEqual(["uv sync --frozen"]);
   });
 
   it("a test requirements file the repository holds, or tox.ini names with -r, is installed; one it does not hold is not", async () => {
@@ -89,12 +119,11 @@ describe("uv with a lockfile, extras, groups and requirements files", () => {
     await put("tox.ini", "[testenv]\ndeps =\n    -r extra/tests.txt\n    -r missing.txt\n    -r ../escape.txt\n");
     await put("extra/tests.txt", "pytest-mock\n");
     const planned = (await plan()).plans[0]!;
-    const prefetch = lines(planned.prefetch).join("\n");
-    expect(prefetch).toContain("uv pip install -r requirements-test.txt");
-    expect(prefetch).toContain("uv pip install -r extra/tests.txt");
+    const prefetch = shellOf(planned.prefetch[1]!);
+    expect(prefetch).toContain("-r 'requirements-test.txt'");
+    expect(prefetch).toContain("-r 'extra/tests.txt'");
     expect(prefetch).not.toMatch(/missing\.txt|escape/u);
     expect(planned.files.map((file) => file.path)).toEqual(expect.arrayContaining(["requirements-test.txt", "extra/tests.txt", "tox.ini"]));
-    // The file's bytes are in the key.
     const first = planned.key;
     await put("requirements-test.txt", "pytest==8.1.0\nmock\n");
     expect((await plan()).plans[0]!.key).not.toBe(first);
@@ -102,70 +131,256 @@ describe("uv with a lockfile, extras, groups and requirements files", () => {
 });
 
 describe("pip with requirements.txt", () => {
-  it("downloads and installs the declared tools beside the wheels the recipe already keeps (no index in the round), and requirements-dev.txt as Get ready does", async () => {
+  it("downloads and installs the declared tools beside the wheels the recipe keeps (no index in the round), under constraints, and requirements-dev.txt as Get ready does", async () => {
     await put("requirements.txt", "flask==3.0.0\n");
     await put("requirements-dev.txt", "black\n");
     await put("tox.ini", TOX);
     const planned = (await plan()).plans[0]!;
     expect(planned.ecosystem).toBe("pip");
-    expect(shellOf(planned.prefetch[1]!)).toContain("python3 -m pip download --disable-pip-version-check -d .agentx-cache/wheels -r requirements-dev.txt pytest 'pytest-cov>=4'");
-    expect(shellOf(planned.install.at(-1)!)).toContain(".venv/bin/pip install --disable-pip-version-check --no-index --find-links .agentx-cache/wheels -r requirements-dev.txt pytest 'pytest-cov>=4'");
+    const prefetch = shellOf(planned.prefetch[1]!);
+    const install = shellOf(planned.install.at(-1)!);
+    // The download is held to the project's own pinned versions (a plain requirements.txt is its constraints), the install to what the environment holds.
+    expect(prefetch).toContain("python3 -m pip download --disable-pip-version-check -d .agentx-cache/wheels -c 'requirements.txt' -r 'requirements-dev.txt'");
+    expect(prefetch).toContain("'pytest' 'pytest-cov>=4'");
+    expect(install).toContain(".venv/bin/pip freeze --exclude-editable");
+    expect(install).toContain(".venv/bin/pip install --disable-pip-version-check --no-index --find-links .agentx-cache/wheels -c .venv/rovara-test-tools-constraints.txt -r 'requirements-dev.txt'");
     expect(planned.shareable).toBe(true);
+    // No extras and groups for pip: it is never asked for any, so the units name none.
+    await put("pyproject.toml", `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest-xdist"]\n`);
+    expect((await plan()).plans[0]!.tools?.units.map((unit) => unit.kind)).not.toContain("extras");
   });
 
-  it("a requirements file with an option, an include or a URL makes the entry this commit's alone (never shared): the prefetch could run what it points at", async () => {
+  it("a requirements.txt that holds an option or an include is no constraint for the download", async () => {
+    await put("requirements.txt", "-r base.txt\nflask==3.0.0\n");
+    await put("tox.ini", TOX);
+    expect(shellOf((await plan()).plans[0]!.prefetch[1]!)).not.toContain("-c 'requirements.txt'");
+  });
+
+  it("a requirements file with an option, an include, a URL or a DIRECT REFERENCE (any @) makes the entry this commit's alone; plain requirements stay shared", async () => {
     await put("requirements.txt", "flask==3.0.0\n");
-    await put("requirements-test.txt", "-r requirements.txt\npytest\n");
-    const first = (await plan("1".repeat(40))).plans[0]!;
-    const second = (await plan("2".repeat(40))).plans[0]!;
-    expect(first.shareable).toBe(false);
-    expect(first.key).not.toBe(second.key);
-    // A file of plain requirements stays shared.
+    for (const line of ["-r requirements.txt", "evil @ file:///tmp/x", "evil@git+https://example.test/x.git", "evil @ https://example.test/x.whl", "-e ./local", "git+https://example.test/x.git"]) {
+      await put("requirements-test.txt", `${line}\npytest\n`);
+      const first = (await plan("1".repeat(40))).plans[0]!;
+      const second = (await plan("2".repeat(40))).plans[0]!;
+      expect(first.shareable, line).toBe(false);
+      expect(first.key, line).not.toBe(second.key);
+    }
     await put("requirements-test.txt", "pytest\n# a comment\n");
     expect((await plan("1".repeat(40))).plans[0]!.key).toBe((await plan("2".repeat(40))).plans[0]!.key);
   });
+
+  it("the project's own requirements.txt is scoped the same way: a direct reference in it is this commit's alone (it was shared before)", async () => {
+    for (const line of ["evil @ file:///tmp/x", "evil@git+https://example.test/x.git", "evil @ https://example.test/x.whl"]) {
+      await put("requirements.txt", `flask==3.0.0\n${line}\n`);
+      const first = (await plan("1".repeat(40))).plans[0]!;
+      expect(first.shareable, line).toBe(false);
+      expect(first.key, line).not.toBe((await plan("2".repeat(40))).plans[0]!.key);
+    }
+    await put("requirements.txt", "flask==3.0.0 ; python_version >= '3.9'\nidna>=3 # fixed, see foo@bar\n");
+    expect((await plan("1".repeat(40))).plans[0]!.key).toBe((await plan("2".repeat(40))).plans[0]!.key);
+  });
+
+  it("PIP_LOCAL_LINE: the forms that are not a plain index requirement", () => {
+    for (const line of ["-e .", "--editable x", "-r a.txt", "-c c.txt", "-f dir", "./a", "/a", "~/a", "file:///a", "https://x/y.whl", "git+https://x/y.git", "name @ file:///a", "name@git+https://x", "n @ https://x"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(true);
+    for (const line of ["flask==3.0.0", "idna>=3,<4", "pytest[testing]>=7", "numpy ; python_version >= '3.9'", "    --hash=sha256:abcdef"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(false);
+  });
 });
 
-describe("the steps are soft, offline in the round, and say what failed", () => {
-  const withFakeUv = async (script: string): Promise<{ PATH: string }> => {
+describe("the steps are soft, per tool, constrained, and say what failed", () => {
+  /** A fake `uv`: logs its arguments, lists `idna==3.22` as installed, and cannot install any requirement that names `no-such` or `conflict`. */
+  const withFakeUv = async (): Promise<{ env: NodeJS.ProcessEnv; log: () => Promise<string[]> }> => {
     const bin = join(base, "bin");
     await mkdir(bin, { recursive: true });
-    await writeFile(join(bin, "uv"), `#!/bin/sh\n${script}\n`);
+    const logFile = join(base, "uv.log");
+    await writeFile(logFile, "");
+    await writeFile(join(bin, "uv"), `#!/bin/sh\necho "$@" >> '${logFile}'\ncase "$*" in\n  "pip freeze"*) echo "idna==3.22"; exit 0;;\n  *no-such*) echo "error: No solution found: no-such-package-zzqq was not found in the package registry" >&2; exit 2;;\n  *conflict*) echo "Because idna==3.22 is locked and you require idna<3 your requirements are unsatisfiable" >&2; exit 1;;\nesac\nexit 0\n`);
     await chmod(join(bin, "uv"), 0o755);
-    return { PATH: `${bin}:${process.env.PATH ?? ""}` };
+    await mkdir(join(checkout, ".venv"), { recursive: true });
+    return { env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` }, log: async () => (await readFile(logFile, "utf8")).split("\n").filter((line) => line !== "") };
   };
+  const runStep = async (step: { executable: string; args: readonly string[] }, env: NodeJS.ProcessEnv) => exec(step.executable, [...step.args], { cwd: checkout, env });
 
-  it("a step whose install fails exits 0 and prints one marked line with the end of the tool's own output; one that works prints nothing", async () => {
+  it("the whole line is tried first; when it fails each tool is tried alone, and ONE marked line names each tool that cannot be installed, with the real reason", async () => {
+    await put("pyproject.toml", PYPROJECT);
+    await put("tox.ini", "[testenv]\ndeps =\n    pytest\n    no-such-package-zzqq>=99\n    pytest-cov\n    idna<3 conflict\ncommands = pytest\n");
+    // `idna<3 conflict` is not a requirement and is not read; use the plain forms below.
+    await put("tox.ini", "[testenv]\ndeps =\n    pytest\n    no-such-package-zzqq>=99\n    pytest-cov\n    conflict-pkg<3\ncommands = pytest\n");
+    const step = (await plan()).plans[0]!.prefetch[1]!;
+    const { env, log } = await withFakeUv();
+    const result = await runStep(step, env);
+    expect(result.stdout).toBe("");
+    const failures = testToolFailuresOf(result.stderr);
+    expect(failures.map((failure) => failure.label)).toEqual(["no-such-package-zzqq>=99", "conflict-pkg<3"]);
+    expect(failures[0]!.reason).toContain("No solution found");
+    expect(failures[1]!.reason).toContain("unsatisfiable");
+    const calls = await log();
+    // The installed packages are listed once, then the whole line, then (it failed) each tool alone: the ones that work are installed.
+    expect(calls[0]).toBe("pip freeze --exclude-editable");
+    expect(calls[1]).toContain("pip install -c .venv/rovara-test-tools-constraints.txt pytest no-such-package-zzqq>=99 pytest-cov conflict-pkg<3");
+    expect(calls.slice(2)).toEqual([
+      "pip install -c .venv/rovara-test-tools-constraints.txt pytest", "pip install -c .venv/rovara-test-tools-constraints.txt no-such-package-zzqq>=99",
+      "pip install -c .venv/rovara-test-tools-constraints.txt pytest-cov", "pip install -c .venv/rovara-test-tools-constraints.txt conflict-pkg<3",
+    ]);
+    // The constraints are what was installed, so a tool cannot move a package the project's own install chose.
+    expect(await readFile(join(checkout, ".venv/rovara-test-tools-constraints.txt"), "utf8")).toBe("idna==3.22\n");
+  });
+
+  it("a whole line that works is one install and no marked line; a single tool that fails is named once", async () => {
     await put("pyproject.toml", PYPROJECT);
     await put("tox.ini", TOX);
-    const step = (await plan()).plans[0]!.install[1]!;
-    const failing = await withFakeUv('echo "first line"; echo "error: No solution found for pytest-cov" >&2; exit 2');
-    const bad = await exec(step.executable, [...step.args], { cwd: checkout, env: { ...process.env, ...failing } });
-    expect(bad.stdout).toBe("");
-    expect(bad.stderr).toContain(TEST_TOOLS_FAILED_MARK);
-    expect(bad.stderr).toContain("No solution found for pytest-cov");
-    const ok = await withFakeUv("exit 0");
-    const good = await exec(step.executable, [...step.args], { cwd: checkout, env: { ...process.env, ...ok } });
+    const { env, log } = await withFakeUv();
+    const good = await runStep((await plan()).plans[0]!.install[1]!, env);
     expect(good.stderr).toBe("");
+    expect((await log()).filter((call) => call.startsWith("pip install"))).toHaveLength(1);
+    await put("tox.ini", "[testenv]\ndeps =\n    no-such-package-zzqq\ncommands = pytest\n");
+    const bad = await runStep((await plan()).plans[0]!.install[1]!, env);
+    expect(testToolFailuresOf(bad.stderr).map((failure) => failure.label)).toEqual(["no-such-package-zzqq"]);
   });
 
-  it("the round's note keeps the marked line, redacted, without the workspace folder, bounded; no marked line gives no note", () => {
-    const SECRET = `ghp_${"a1B2c3D4e5".repeat(4)}`;
-    const note = testToolsFailureOf(`noise\n${TEST_TOOLS_FAILED_MARK} uv pip install: error: cannot reach ${SECRET} in /work/ws/.agentx-cache ${"x".repeat(900)}\n`, "/work/ws");
-    expect(note?.startsWith(TEST_TOOLS_FAILURE_PREFIX)).toBe(true);
-    expect(note).not.toContain(SECRET);
-    expect(note).toContain("<workspace>/.agentx-cache");
-    expect(note!.length).toBeLessThan(420);
-    expect(testToolsFailureOf("all good\n", "/work/ws")).toBeUndefined();
-  });
-
-  it("Poetry and projects with no Python recipe are planned as before (their lines are not changed)", async () => {
-    await put("pyproject.toml", `${PYPROJECT}\n[tool.poetry]\nname = "x"\n`);
-    await put("poetry.lock", "# lock\n");
+  it("when the installed packages cannot be listed nothing is installed and one line says so (a tool is never put in without the constraints)", async () => {
+    await put("pyproject.toml", PYPROJECT);
     await put("tox.ini", TOX);
+    const bin = join(base, "bin2");
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, "uv"), `#!/bin/sh\necho "$@" >> '${join(base, "uv2.log")}'\n[ "$1 $2" = "pip freeze" ] && exit 3\nexit 0\n`);
+    await chmod(join(bin, "uv"), 0o755);
+    await mkdir(join(checkout, ".venv"), { recursive: true });
+    const result = await runStep((await plan()).plans[0]!.prefetch[1]!, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` });
+    expect(testToolFailuresOf(result.stderr).map((failure) => failure.label)).toEqual(["the installed packages"]);
+    expect((await readFile(join(base, "uv2.log"), "utf8")).includes("pip install")).toBe(false);
+  });
+
+  it("the extras and groups are one 'uv sync' unit: its failure is named by that label", async () => {
+    await put("pyproject.toml", `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest>=7"]\n`);
+    await put("uv.lock", "version = 1\n");
+    const bin = join(base, "bin3");
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, "uv"), `#!/bin/sh\n[ "$1" = sync ] && { echo "error: the extra test is not declared" >&2; exit 2; }\n[ "$1 $2" = "pip freeze" ] && echo "idna==3.22"\nexit 0\n`);
+    await chmod(join(bin, "uv"), 0o755);
+    await mkdir(join(checkout, ".venv"), { recursive: true });
+    const result = await runStep((await plan()).plans[0]!.prefetch[1]!, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` });
+    const failures = testToolFailuresOf(result.stderr);
+    expect(failures.map((failure) => failure.label)).toEqual(["uv sync"]);
+    expect(failures[0]!.reason).toContain("extra test is not declared");
+  });
+});
+
+describe("the notes are written after the steps, for what was installed", () => {
+  const SECRET = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+  const info = { where: ["tox.ini", "requirements-test.txt"], units: [{ label: "uv sync", name: "extra test", kind: "extras" as const }, { label: "requirements-test.txt", name: "requirements-test.txt", kind: "file" as const }, { label: "pytest", name: "pytest", kind: "spec" as const }, { label: "mock>=2", name: "mock", kind: "spec" as const }] };
+
+  it("names only the units that did not fail, each once; none installed gives no note at all", () => {
+    expect(testToolsNote(info, ".", new Set())).toBe("Rovara installed the test tools this repository declares (extra test, requirements-test.txt, pytest, mock; read from tox.ini, requirements-test.txt) in the clean copy, offline from the dependency store");
+    expect(testToolsNote(info, "services/api", new Set(["pytest", "mock>=2"]))).toContain("declares (extra test, requirements-test.txt;");
+    expect(testToolsNote(info, ".", new Set(["uv sync", "pytest", "mock>=2"]))).toContain("declares (requirements-test.txt;");
+    expect(testToolsNote(info, ".", new Set(info.units.map((unit) => unit.label)))).toBeUndefined();
+    expect(testToolsNote({ where: [], units: [] }, ".", new Set())).toBeUndefined();
+  });
+
+  it("never prints an empty list: a unit with no name to show leaves the parentheses out of the list", () => {
+    const note = testToolsNote({ where: ["pyproject.toml"], units: [{ label: "uv sync", name: "", kind: "extras" }, { label: "pytest", name: "pytest", kind: "spec" }] }, ".", new Set(["pytest"]));
+    expect(note).toBeDefined();
+    expect(note).toContain("declares (read from pyproject.toml)");
+    expect(note).not.toContain("(;");
+  });
+
+  it("the failure note carries each tool and its real reason, redacted, with the workspace folder named, bounded", () => {
+    const note = testToolsFailureNote(new Map([["no-such-package-zzqq", `error: No solution found; token ${SECRET} in /work/ws/.venv/x`], ["idna<3", "unsatisfiable"]]), "/work/ws");
+    expect(note?.startsWith(TEST_TOOLS_FAILURE_PREFIX)).toBe(true);
+    expect(note).toContain("no-such-package-zzqq: error: No solution found");
+    expect(note).toContain("idna<3: unsatisfiable");
+    expect(note).not.toContain(SECRET);
+    expect(note).toContain("<workspace>/.venv/x");
+    expect(note!.length).toBeLessThanOrEqual(TEST_TOOLS_FAILURE_PREFIX.length + 305);
+    expect(testToolsFailureNote(new Map(), "/work/ws")).toBeUndefined();
+    expect(testToolsFailureNote(new Map([["x", ""]]), "/w")).toContain("x: no reason was printed");
+  });
+
+  it("the marked lines of a step's stderr are read once per tool, in order; other lines are not read", () => {
+    const stderr = `noise\n${TEST_TOOLS_FAILED_MARK} a: first\nmore noise\n${TEST_TOOLS_FAILED_MARK} b: second: with colon\n${TEST_TOOLS_FAILED_MARK} a: again\n`;
+    expect(testToolFailuresOf(stderr)).toEqual([{ label: "a", reason: "first" }, { label: "b", reason: "second: with colon" }]);
+    expect(testToolFailuresOf("all good\n")).toEqual([]);
+  });
+});
+
+describe("an entry whose prefetch could not install a declared tool is never stored for anyone else", () => {
+  /** A prefetch that leaves data and says which tools it could not install. */
+  const prefetchWith = (toolFailures: string[] | undefined): PrefetchRun & { runs: number } => {
+    const made = { runs: 0 } as PrefetchRun & { runs: number };
+    made.run = async () => {
+      made.runs += 1;
+      const root = await mkdtemp(join(base, "prefetch-"));
+      await mkdir(join(root, ".agentx-cache/uv-cache"), { recursive: true });
+      await writeFile(join(root, ".agentx-cache/uv-cache/data.txt"), "data");
+      return { ok: true, root, cleanup: async () => { await rm(root, { recursive: true, force: true }); }, ...(toolFailures === undefined ? {} : { toolFailures }) };
+    };
+    return made;
+  };
+  const options = { signal: new AbortController().signal, image: IMAGE };
+  const store = (): string => join(base, "store");
+
+  it("the round that made it gets its data and the failures; nobody else gets a hit, the next prefetch replaces it, and a clean prefetch is stored as always", async () => {
+    await put("pyproject.toml", PYPROJECT);
+    await put("tox.ini", TOX);
+    await mkdir(store(), { recursive: true });
     const planned = (await plan()).plans[0]!;
-    expect(planned.ecosystem).toBe("poetry");
-    expect(planned.prefetch).toHaveLength(1);
-    expect(planned.install).toHaveLength(1);
+    const flaky = prefetchWith(["no-such-package-zzqq: error: No solution found"]);
+    const first = await ensureDependencies(store(), planned, flaky, options);
+    expect(first).toEqual({ ok: true, hit: false, toolFailures: ["no-such-package-zzqq: error: No solution found"] });
+    // Not a hit for a later ensure, not found by the readers of the store (the project's saved copy, the cache fill); the round that made it still places it.
+    expect(await storedDependencies(store(), planned)).toBeUndefined();
+    expect(await storedDependencies(store(), planned, { withToolFailures: true })).toBeDefined();
+    const marker = JSON.parse(await readFile(join(store(), "deps", planned.key, DEPENDENCY_MARKER), "utf8")) as { toolFailures?: string[] };
+    expect(marker.toolFailures).toEqual(["no-such-package-zzqq: error: No solution found"]);
+    const roundRoot = join(base, "round");
+    await mkdir(roundRoot, { recursive: true });
+    await placeDependencies(store(), planned, roundRoot);
+    expect(await readFile(join(roundRoot, ".agentx-cache/uv-cache/data.txt"), "utf8")).toBe("data");
+    // The next round prefetches again (never reuses it) and, when it works, stores the entry as always.
+    const clean = prefetchWith(undefined);
+    expect(await ensureDependencies(store(), planned, clean, options)).toEqual({ ok: true, hit: false });
+    expect(clean.runs).toBe(1);
+    expect(await storedDependencies(store(), planned)).toBeDefined();
+    const hit = prefetchWith(["x: y"]);
+    expect(await ensureDependencies(store(), planned, hit, options)).toEqual({ ok: true, hit: true });
+    expect(hit.runs).toBe(0);
+  });
+
+  it("a second round that asks for the same key at the same time is told the same failures", async () => {
+    await put("pyproject.toml", PYPROJECT);
+    await put("tox.ini", TOX);
+    await mkdir(store(), { recursive: true });
+    const planned = (await plan()).plans[0]!;
+    const flaky = prefetchWith(["a: b"]);
+    const [one, two] = await Promise.all([ensureDependencies(store(), planned, flaky, options), ensureDependencies(store(), planned, flaky, options)]);
+    expect(one).toMatchObject({ ok: true, toolFailures: ["a: b"] });
+    expect(two).toMatchObject({ ok: true, toolFailures: ["a: b"] });
+    expect(flaky.runs).toBe(1);
+  });
+});
+
+describe("the trusted prefetch reports the tools its steps could not install", () => {
+  const PLAN = { prefetch: [{ executable: "bash", args: ["-c", "uv sync"] }, { executable: "bash", args: ["-c", "tools"] }], words: "Python packages (pyproject)" } as unknown as DependencyPlan;
+  async function ports(stderrs: string[]) {
+    await writeFile(join(base, "side-marker"), "");
+    const side = join(base, "side");
+    await mkdir(side, { recursive: true });
+    await writeFile(join(side, "pyproject.toml"), PYPROJECT);
+    let call = 0;
+    const sandbox = { runCommand: async () => ({ exitCode: 0, stdout: "", stderr: stderrs[call++] ?? "", timedOut: false }), dispose: async () => undefined } as unknown as TaskSandbox;
+    return { sideRoot: side, scratch: async (prefix: string) => mkdtemp(join(base, prefix)), newSandbox: () => sandbox };
+  }
+
+  it("collects the marked lines of every step (the tool and why), at most ten, and nothing else; no marked line leaves the result as it was", async () => {
+    const noisy = `warning: something\n${TEST_TOOLS_FAILED_MARK} a>=1: error: No solution found\n${TEST_TOOLS_FAILED_MARK} b: unsatisfiable\n`;
+    const outcome = await containerPrefetch(await ports(["", noisy])).run(PLAN, new AbortController().signal);
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) { expect(outcome.toolFailures).toEqual(["a>=1: error: No solution found", "b: unsatisfiable"]); await outcome.cleanup(); }
+    const many = Array.from({ length: 30 }, (_value, index) => `${TEST_TOOLS_FAILED_MARK} t${index}: no`).join("\n");
+    const capped = await containerPrefetch(await ports([many, ""])).run(PLAN, new AbortController().signal);
+    if (capped.ok) { expect(capped.toolFailures).toHaveLength(10); await capped.cleanup(); }
+    const clean = await containerPrefetch(await ports(["", ""])).run(PLAN, new AbortController().signal);
+    expect(clean.ok).toBe(true);
+    if (clean.ok) { expect("toolFailures" in clean).toBe(false); await clean.cleanup(); }
   });
 });

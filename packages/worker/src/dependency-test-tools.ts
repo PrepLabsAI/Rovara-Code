@@ -10,35 +10,46 @@
 // credential or setting is added. A requirements file with an option, a URL, an editable or a nested include is the one case where the prefetch could run project code: the entry is then this commit's alone (`localLines`), like a pip
 // requirements.txt that does.
 //
-// BEST EFFORT, NEVER LOUDER THAN BEFORE: a project that already gets its runner another way (a `dev` group, a pinned lock) must not lose its clean round because a tox.ini line cannot be fetched. Every step here is a soft step: a failure prints one
-// marked line (`TEST_TOOLS_FAILED_MARK`) that the round reads into its notes, and the round goes on. The runner is then missing, and says so.
+// BEST EFFORT, NEVER LOUDER THAN BEFORE: a project that already gets its runner another way (a `dev` group, a pinned lock) must not lose its clean round because a tox.ini line cannot be fetched. Every step here is a soft step: the whole line is tried first,
+// then each tool on its own, and a tool that cannot be installed prints ONE marked line (`TEST_TOOLS_FAILED_MARK`, its name and why) that the round reads into its notes; the round goes on. The runner is then missing, and says so.
+//
+// THE PROJECT'S OWN PACKAGES ARE NEVER CHANGED: the tools go in under a constraints file made from what is installed already (`uv pip freeze --exclude-editable`, `pip freeze`), so a tox.ini line that pins a project package to another version
+// (`idna<3`) cannot replace the version the project's own install chose; that tool is then reported as not installable.
+//
+// THE NOTE COMES AFTER THE STEPS (`testToolsNote`): it names only what was installed, and the failures say why (`testToolsFailureNote`). The two sides of a comparison must have had the same tools: `proof-round.ts` compares them.
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, redactText } from "@agentx/contracts";
-import { declaredTestDeps, requirementArgs, type DeclaredTestDeps } from "@agentx/environment";
+import { declaredTestDeps, plainRequirement, requirementArgs } from "@agentx/environment";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 
 /** One command of a plan, as the recipes write them. */
 export interface ToolStep { executable: string; args: readonly string[] }
 
-/** What a soft step prints on stderr when it fails; the round's offline install keeps the line as a note. */
+/** What a soft step prints on stderr for a tool it could not install: `rovara-test-tools-failed: <tool>: <why>`. */
 export const TEST_TOOLS_FAILED_MARK = "rovara-test-tools-failed:";
 
 /** The Python stacks that install the declared test tools here (Poetry's frozen two-environment line is not changed: see the lane report). */
 export type TestToolsStack = "uv" | "pyproject" | "pip";
 
+/** One thing the steps put in, by the label its failure line carries: a requirement (`pytest>=7`), a requirements file (`requirements-test.txt`) or the project's own extras and groups (`uv sync`). */
+export interface ToolUnit { label: string; /** What the note shows for it (`pytest`, `requirements-test.txt`, `extra test`). Empty: a file, shown by its path. */ name: string; kind: "spec" | "file" | "extras" }
+
 export interface TestTools {
-  /** The tools' names (`pytest`, `pytest-cov`) for the round's note, in the order declared. */
-  names: string[];
   /** Where they are declared, in words (`tox.ini`, `pyproject.toml`, `requirements-test.txt`). */
   where: string[];
   prefetch: ToolStep[];
   install: ToolStep[];
+  /** What the steps put in, one unit each, in the order they are tried. */
+  units: ToolUnit[];
   /** The declaring files, hashed into the entry's key (a changed declaration is another entry). */
   keyFiles: Array<{ path: string; bytes: Buffer }>;
   /** A requirements file holds a line pip or uv reads as more than a plain requirement: the entry is this commit's alone. */
   localLines: boolean;
 }
+
+/** What a plan keeps of its tools for the round's notes and the comparison of the two sides (never the steps). */
+export interface TestToolsInfo { where: string[]; units: ToolUnit[] }
 
 const FILE_MAX_BYTES = 1024 * 1024;
 const SAFE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/u;
@@ -48,8 +59,11 @@ const TEST_FILE_CANDIDATES: readonly string[] = [
   "requirements/test.txt", "requirements/tests.txt", "requirements/testing.txt", "test-requirements.txt", "tests-requirements.txt", "test_requirements.txt", "tests_requirements.txt",
   "requirements-testing.txt", "requirements_testing.txt", "requirements.testing.txt", "test/requirements.txt", "tests/requirements.txt",
 ];
-/** A requirements line that is anything but a plain index requirement (an option, an include, an editable, a path, a URL or a VCS address). */
-const NOT_PLAIN_LINE = /^\s*(?:-|\.|\/|~|file:|[a-z][a-z0-9+.-]*:\/\/|[a-z0-9+.-]+\+[a-z]+:)/iu;
+/**
+ * A requirements line that is not a plain index requirement: a local folder or file, an editable, a URL or VCS address, a direct reference (`name @ url`, any `@`), or another requirements or constraints file. Its content is not in the key,
+ * so the entry is this commit's own (`entryScope`). Deep check 1227: `evil @ file:///...` and `evil@git+https://...` were missed.
+ */
+export const PIP_LOCAL_LINE = /^\s*(?:-e\b|--editable\b|-r\b|--requirement\b|-c\b|--constraint\b|-f\b|--find-links\b|\.|\/|~|file:|[a-z][a-z0-9+.-]*:\/\/|[a-z0-9+.-]+\+[a-z]+:)|@/iu;
 
 /** A regular file of the checkout (never a link), at most `FILE_MAX_BYTES`, or undefined. */
 async function readRegular(folder: string, path: string): Promise<Buffer | undefined> {
@@ -60,41 +74,86 @@ async function readRegular(folder: string, path: string): Promise<Buffer | undef
 }
 
 /** The `-r file` words of a tox.ini (the reader keeps only those named in the list of paths it is given). */
-const toxIncludes = (tox: string): string[] => [...tox.matchAll(/(?:^|[\s=])-r[ \t]*([A-Za-z0-9_][A-Za-z0-9_./-]*)/gmu)].map((match) => match[1]!);
-
-/** A soft step: the line runs, and a failure prints one marked line and exits 0. Only the end of the tool's own output is kept (the tool names the package that did not resolve). */
-function soft(label: string, line: string): ToolStep {
-  const script = `out=$( { ${line}; } 2>&1 ) || printf '%s\\n' "${TEST_TOOLS_FAILED_MARK} ${label}: $(printf '%s' "$out" | tail -n 2 | tr '\\n' ' ' | cut -c1-300)" >&2`;
-  return { executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, script] };
-}
+export const toxIncludes = (tox: string): string[] => [...tox.matchAll(/(?:^|[\s=])-r[ \t]*([A-Za-z0-9_][A-Za-z0-9_./-]*)/gmu)].map((match) => match[1]!);
 
 const nameOf = (spec: string): string => /^[A-Za-z0-9][A-Za-z0-9._-]*/u.exec(spec)?.[0] ?? spec;
+/** One shell word, in single quotes (a word holds no single quote: requirements are plain, paths are safe). */
+const word = (text: string): string => `'${text.replace(/'/gu, "")}'`;
 
-/** The steps for one stack, from what the project declares. `undefined` fields are left out. */
-function stepsOf(stack: TestToolsStack, tests: DeclaredTestDeps, files: readonly string[]): { prefetch: ToolStep[]; install: ToolStep[] } {
-  const specs = stack === "pip" ? [...tests.specs, ...tests.groupSpecs] : tests.specs;
-  const specLine = specs.length === 0 ? "" : requirementArgs(specs);
-  const fileWords = files.map((file) => `-r ${file}`).join(" ");
+/** The project's installed packages, kept where every tool install reads them as constraints (it is inside the project's own environment, which a clean copy throws away). */
+const CONSTRAINTS = ".venv/rovara-test-tools-constraints.txt";
+
+/**
+ * The script of one phase: the marker function, the project's own extras and groups (`head`), then the installed packages listed as constraints, then each requirements file and each requirement tried (a failing whole line retried tool by tool).
+ * Pure shell, and nothing on stdout or stderr but the marked lines. `list` is empty for a phase that has no environment to list yet (pip's download).
+ */
+function script(input: { head: string[]; list: string; install: (args: string) => string; files: readonly string[]; specs: readonly string[] }): string {
+  const attempt = (args: string, label: string): string => `out=$( ${input.install(args)} 2>&1 ) || mark ${word(label)} "$out"`;
+  const body: string[] = input.files.map((file) => attempt(`-r ${word(file)}`, file));
+  if (input.specs.length === 1) body.push(attempt(word(input.specs[0]!), input.specs[0]!));
+  else if (input.specs.length > 1) body.push(`out=$( ${input.install(input.specs.map(word).join(" "))} 2>&1 ) || { ${input.specs.map((spec) => attempt(word(spec), spec)).join("; ")}; }`);
+  const lines = ["set +e", `mark() { printf '%s\\n' "${TEST_TOOLS_FAILED_MARK} $1: $(printf '%s' "$2" | tail -n 2 | tr '\\n' ' ' | cut -c1-300)" >&2; }`, ...input.head];
+  if (input.list === "") lines.push(...body);
+  else lines.push(`if { ${input.list} > ${CONSTRAINTS}; } 2>/dev/null; then`, ...(body.length === 0 ? ["  :"] : body.map((line) => `  ${line}`)), "else mark 'the installed packages' 'they could not be listed, so no test tool was added'; fi");
+  return lines.join("\n");
+}
+
+const softStep = (text: string): ToolStep => ({ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, text] });
+
+interface Declared { specs: string[]; files: string[]; flags: string; extraNames: string[] }
+
+/** The steps for one stack, from what the project declares: a prefetch (network) and an install (offline) script. */
+function stepsOf(stack: TestToolsStack, declared: Declared, requirementsConstraint: string | undefined): { prefetch: ToolStep[]; install: ToolStep[] } {
+  const { specs, files, flags } = declared;
   if (stack === "pip") {
     const wheels = join(SANDBOX_CACHE_DIRECTORY, "wheels");
-    const words = [fileWords, specLine].filter((word) => word !== "").join(" ");
+    const download = (args: string): string => `python3 -m pip download --disable-pip-version-check -d ${wheels}${requirementsConstraint === undefined ? "" : ` -c ${word(requirementsConstraint)}`} ${args}`;
+    const installOffline = (args: string): string => `.venv/bin/pip install --disable-pip-version-check --no-index --find-links ${wheels} -c ${CONSTRAINTS} ${args}`;
     return {
-      prefetch: [soft("pip download", `python3 -m pip download --disable-pip-version-check -d ${wheels} ${words}`)],
-      install: [soft("pip install", `.venv/bin/pip install --disable-pip-version-check --no-index --find-links ${wheels} ${words}`)],
+      prefetch: [softStep(script({ head: [], list: "", install: download, files, specs }))],
+      install: [softStep(script({ head: [], list: ".venv/bin/pip freeze --exclude-editable --disable-pip-version-check", install: installOffline, files, specs }))],
     };
   }
-  // uv: the project's own sync asks for the test extras and groups by name (the same flags Get ready's `uv sync` line has), then the requirements files and plain requirements go in through `uv pip`, as Get ready does.
-  const flags = [...tests.extras.map((name) => `--extra ${name}`), ...tests.groups.filter((name) => name !== "dev").map((name) => `--group ${name}`)].join(" ");
+  // uv: the project's own sync asks for the test extras and groups by name (the same flags Get ready's `uv sync` line has), then the requirements files and plain requirements go in through `uv pip`, as Get ready does, under the constraints.
   const frozen = stack === "uv" ? " --frozen" : "";
-  const steps = (offline: boolean): ToolStep[] => {
+  const phase = (offline: boolean): ToolStep => {
     const net = offline ? " --offline" : "";
-    return [
-      ...(flags === "" ? [] : [soft("uv sync", `uv sync${frozen}${net} ${flags}`)]),
-      ...files.map((file) => soft("uv pip install", `uv pip install${net} -r ${file}`)),
-      ...(specLine === "" ? [] : [soft("uv pip install", `uv pip install${net} ${specLine}`)]),
-    ];
+    const head = flags === "" ? [] : [`out=$( uv sync${frozen}${net} ${flags} 2>&1 ) || mark 'uv sync' "$out"`];
+    return softStep(script({ head, list: "uv pip freeze --exclude-editable", install: (args) => `uv pip install${net} -c ${CONSTRAINTS} ${args}`, files, specs }));
   };
-  return { prefetch: steps(false), install: steps(true) };
+  return { prefetch: [phase(false)], install: [phase(true)] };
+}
+
+/** The units of the steps, in order: the project's extras and groups, each requirements file, each requirement. */
+function unitsOf(stack: TestToolsStack, declared: Declared): ToolUnit[] {
+  return [
+    ...(stack !== "pip" && declared.flags !== "" ? [{ label: "uv sync", name: declared.extraNames.join(", "), kind: "extras" as const }] : []),
+    ...declared.files.map((file) => ({ label: file, name: file, kind: "file" as const })),
+    ...declared.specs.map((spec) => ({ label: spec, name: nameOf(spec), kind: "spec" as const })),
+  ];
+}
+
+/** Whether every line of a requirements text is a plain requirement (so it can stand as the constraints of a download). */
+const plainRequirementsText = (text: string): boolean => text.split("\n").every((line) => { const bare = line.replace(/\s#.*$/u, "").replace(/^\s*#.*$/u, "").trim(); return bare === "" || plainRequirement(bare) !== undefined; });
+
+/** Whether a requirements text has a line that is not a plain index requirement (an option, an include, a path, a URL or any `@` address): the entry made from it is the commit's own. */
+const hasLocalLine = (text: string): boolean => text.split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/\s#.*$/u, "").replace(/^\s*#.*$/u, "")));
+
+/** The requirements the install line carries (the words `requirementArgs` keeps, unquoted), the uv sync flags for the test extras and groups (never the `dev` group: uv installs that by itself, so the two sides would differ), and the groups named. */
+function toolArguments(stack: TestToolsStack, tests: Awaited<ReturnType<typeof declaredTestDeps>>): { specs: string[]; flags: string; groups: string[] } {
+  const wanted = stack === "pip" ? [...tests.specs, ...tests.groupSpecs] : tests.specs;
+  const specs = requirementArgs(wanted).split(" ").filter((text) => text !== "").map((text) => text.replace(/^'|'$/gu, ""));
+  const groups = tests.groups.filter((name) => name !== "dev");
+  const flags = stack === "pip" ? "" : [...tests.extras.map((name) => `--extra ${name}`), ...groups.map((name) => `--group ${name}`)].join(" ");
+  return { specs, flags, groups };
+}
+
+/** The regular files of the checkout the reader may be handed (the test file names, requirements-dev.txt for pip, and the files tox.ini includes), by path. */
+async function heldFiles(folder: string, stack: TestToolsStack, tox: string | undefined): Promise<Map<string, Buffer>> {
+  const candidates = [...TEST_FILE_CANDIDATES, ...(stack === "pip" ? ["requirements-dev.txt"] : []), ...(tox === undefined ? [] : toxIncludes(tox))];
+  const held = new Map<string, Buffer>();
+  for (const path of candidates) { const bytes = held.has(path) ? undefined : await readRegular(folder, path); if (bytes !== undefined) held.set(path, bytes); }
+  return held;
 }
 
 /**
@@ -105,42 +164,56 @@ export async function testToolsOf(folder: string, stack: TestToolsStack): Promis
     const pyproject = (await readRegular(folder, "pyproject.toml"))?.toString("utf8");
     const toxBytes = await readRegular(folder, "tox.ini");
     const tox = toxBytes?.toString("utf8");
-    const candidates = [...TEST_FILE_CANDIDATES, ...(stack === "pip" ? ["requirements-dev.txt"] : []), ...(tox === undefined ? [] : toxIncludes(tox))];
-    const held = new Map<string, Buffer>();
-    for (const path of candidates) { const bytes = held.has(path) ? undefined : await readRegular(folder, path); if (bytes !== undefined) held.set(path, bytes); }
+    const held = await heldFiles(folder, stack, tox);
     const tests = await declaredTestDeps({ paths: [...held.keys()], pyproject, tox, read: (path) => Promise.resolve(held.get(path)?.toString("utf8")) });
     // Get ready installs requirements-dev.txt beside requirements.txt for pip; the reader does not list it (it names test files), so it is added here, once.
     const files = [...new Set([...tests.files.map((file) => file.path), ...(stack === "pip" && held.has("requirements-dev.txt") ? ["requirements-dev.txt"] : [])])].filter((path) => (stack !== "pip" || path !== "requirements.txt") && held.has(path));
-    const specs = stack === "pip" ? [...tests.specs, ...tests.groupSpecs] : tests.specs;
-    const hasFlags = stack !== "pip" && (tests.extras.length > 0 || tests.groups.some((name) => name !== "dev"));
-    if (specs.length === 0 && files.length === 0 && !hasFlags) return undefined;
-    const { prefetch, install } = stepsOf(stack, tests, files);
-    const declaring = [...(tox !== undefined && (tests.specs.length > 0 || tests.files.length > 0) ? ["tox.ini"] : []), ...(hasFlags || tests.groupSpecs.length > 0 ? ["pyproject.toml"] : []), ...files];
+    const { specs, flags, groups } = toolArguments(stack, tests);
+    if (specs.length === 0 && files.length === 0 && flags === "") return undefined;
+    const declared: Declared = { specs, files, flags, extraNames: [...tests.extras.map((name) => `extra ${name}`), ...groups.map((name) => `group ${name}`)] };
+    const requirements = stack === "pip" ? (await readRegular(folder, "requirements.txt"))?.toString("utf8") : undefined;
+    const { prefetch, install } = stepsOf(stack, declared, requirements !== undefined && plainRequirementsText(requirements) ? "requirements.txt" : undefined);
+    const declaring = [...(tox !== undefined && (tests.specs.length > 0 || tests.files.length > 0) ? ["tox.ini"] : []), ...(flags !== "" || tests.groupSpecs.length > 0 ? ["pyproject.toml"] : []), ...files];
     const keyFiles: Array<{ path: string; bytes: Buffer }> = [...files.map((path) => ({ path, bytes: held.get(path)! })), ...(toxBytes !== undefined && declaring.includes("tox.ini") ? [{ path: "tox.ini", bytes: toxBytes }] : [])];
-    const localLines = files.some((path) => held.get(path)!.toString("utf8").split("\n").some((line) => NOT_PLAIN_LINE.test(line.replace(/\s#.*$/u, "").replace(/^\s*#.*$/u, ""))));
-    return { names: [...new Set([...specs.map(nameOf), ...tests.extras.map((name) => `extra ${name}`), ...tests.groups.map((name) => `group ${name}`)])], where: declaring, prefetch, install, keyFiles, localLines };
+    const localLines = files.some((path) => hasLocalLine(held.get(path)!.toString("utf8")));
+    return { where: declaring, prefetch, install, units: unitsOf(stack, declared), keyFiles, localLines };
   } catch {
     return undefined;
   }
 }
 
-/** The sentence the round's notes carry when test tools were put in the clean copy. */
-export const testToolsNote = (tools: TestTools, where: string): string =>
-  `Rovara installed the test tools ${where === "." ? "this repository" : where} declares (${tools.names.slice(0, 6).join(", ")}${tools.names.length > 6 ? ", ..." : ""}; read from ${tools.where.join(", ")}) in the clean copy, offline from the dependency store`;
-
-/** The start of the round's note when a soft step did not finish (read back by the clean comparison to say why a runner is missing). */
+/** The start of the round's note when a tool could not be installed (read back by the clean comparison to say why a runner is missing). */
 export const TEST_TOOLS_FAILURE_PREFIX = "Rovara could not install all the declared test tools in the clean copy";
 
-/** The round's note for a soft step that did not finish (its marked line, read from the step's stderr): redacted, the workspace folder named `<workspace>`, one line, bounded. Undefined when no step said so. */
-export function testToolsFailureOf(stderr: string, root: string): string | undefined {
-  const line = stderr.split("\n").find((text) => text.startsWith(TEST_TOOLS_FAILED_MARK));
-  if (line === undefined) return undefined;
-  const said = redactText(line.slice(TEST_TOOLS_FAILED_MARK.length).split(root).join("<workspace>")).replace(/\s+/gu, " ").trim().slice(0, 300);
-  return `${TEST_TOOLS_FAILURE_PREFIX} (${said === "" ? "no reason was printed" : said})`;
+/** The tools a step's stderr says it could not install: `label` (the tool) and `reason` (the end of the tool's own words), in order, once each. */
+export function testToolFailuresOf(stderr: string): Array<{ label: string; reason: string }> {
+  const found = new Map<string, string>();
+  for (const line of stderr.split("\n")) {
+    if (!line.startsWith(TEST_TOOLS_FAILED_MARK)) continue;
+    const text = line.slice(TEST_TOOLS_FAILED_MARK.length).trim();
+    const at = text.indexOf(": ");
+    const label = (at < 0 ? text : text.slice(0, at)).trim().slice(0, 120);
+    if (label !== "" && !found.has(label)) found.set(label, at < 0 ? "" : text.slice(at + 2).trim());
+  }
+  return [...found].map(([label, reason]) => ({ label, reason }));
 }
 
-/** Keeps the round's note for a soft step that did not finish (once). Never throws. */
-export function keepTestToolsFailure(notes: string[], stderr: string, root: string): void {
-  const failed = testToolsFailureOf(stderr, root);
-  if (failed !== undefined && !notes.includes(failed)) notes.push(failed);
+/** The round's note for tools that could not be installed: each one with the real reason (redacted, the workspace folder named `<workspace>`, one line, bounded). Undefined when none failed. */
+export function testToolsFailureNote(failures: ReadonlyMap<string, string>, root: string): string | undefined {
+  if (failures.size === 0) return undefined;
+  const said = [...failures].map(([label, reason]) => `${label}: ${reason === "" ? "no reason was printed" : reason}`).join("; ");
+  const text = redactText(said.split(root).join("<workspace>")).replace(/\s+/gu, " ").trim().slice(0, 300);
+  return `${TEST_TOOLS_FAILURE_PREFIX} (${text})`;
+}
+
+/**
+ * The sentence the round's notes carry for the test tools that WERE put in the clean copy, written after the steps ran: only the units that did not fail, the requirements by name, a requirements file by its path, and (uv only) the extras
+ * and groups the project asked for. Undefined when nothing was installed (then there is no note and no empty list).
+ */
+export function testToolsNote(info: TestToolsInfo, where: string, failed: ReadonlySet<string>): string | undefined {
+  const installed = info.units.filter((unit) => !failed.has(unit.label));
+  if (installed.length === 0) return undefined;
+  const names = [...new Set(installed.map((unit) => unit.name).filter((name) => name !== ""))];
+  const shown = `${names.slice(0, 6).join(", ")}${names.length > 6 ? ", ..." : ""}`;
+  return `Rovara installed the test tools ${where === "." ? "this repository" : where} declares (${shown === "" ? "" : `${shown}; `}read from ${info.where.join(", ")}) in the clean copy, offline from the dependency store`;
 }

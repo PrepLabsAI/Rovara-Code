@@ -14,3 +14,30 @@ Tests: `tests/unit/worker-runner-missing-1227.test.ts`, `tests/unit/worker-depen
 | dependency-store.ts `planOf` | the declaring files (tox.ini, requirements files) are left out of the key's files | killed (2) |
 | dependency-store.ts `entryScope` | a requirements file with non-plain lines does not make the entry commit-scoped | killed (1) |
 | dependency-store.ts `planOf` | the tool steps are left out of the key | SURVIVES: the steps are a pure function of the declaring files, which are already in the key, so within one code version the key is identical. The line only keeps an entry made by an older or newer step builder from being read as holding the tools; no single-version test can see it. |
+
+## Second pass (the independent review's NO-GO): mutants on the new lines
+
+Each applied alone, the named tests run (`--maxWorkers=2`), the source restored by the script (`git diff` checked afterwards). The five survivors of the first pass are rows M13 to M17.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| M1 | fails-without-change.ts `guardedTest` | a per-test credit is not confirmed by BH | killed (proof/fails-without-change tests) |
+| M2 | `guardedTest` | no BH counts as a credit | killed |
+| M3 | `buildGuarded` | the guard also applies when no code file changed | killed |
+| M4 | `guardedCheck` | the whole-check credit is not confirmed by BH | SURVIVED first, killed after the check-level test was added |
+| M5 | `isBuildFile` | requirements files are not build files | SURVIVED first (the mutant was wrong), killed after it removed the real clause |
+| M6 | test-proof.ts `sortedAsTest` | tox `-r` targets are not build files | killed |
+| M7 | proof-round.ts `recordToolsOf` | the symmetry check throws in one direction only | SURVIVED first (flow assertion too weak), killed after the strong two-direction cases (original-only and candidate-only failures) |
+| M8 | dependency-store.ts `storedDependencies` | an entry whose prefetch had a failed tool is a hit | killed |
+| M9 | dependency-test-tools.ts | the tool step has no `-c` constraints | killed |
+| M10 | `toolArguments` | `--group dev` is asked for | killed (first-pass survivor) |
+| M11 | `PIP_LOCAL_LINE` | an `@` address is not local | killed |
+| M12 | `readRegular` | the regular-file check is removed | killed (first-pass survivor) |
+| M13 | proof-round.ts `noteTools` | the failed-install note is not kept | killed (first-pass survivor) |
+| M14 | clean-build-proof.ts `runnerMissingWords` | the install reason is dropped from the missing-runner note | killed (first-pass survivor) |
+| M15 | runner-missing.ts `missingRunnerOf` | the filler of another runner's form is accepted | killed (first-pass survivor) |
+| M16 | `tailOf` | the scratch path is not replaced by `<workspace>` | killed |
+| M17 | `testToolsNote` | the note names tools that failed | killed |
+| M19 | proof-round.ts `installPlans` | the offline step's words replace the prefetch's real reason | SURVIVED first, killed after case M (prefetch reason) was added |
+
+Not mutated: the per-tool fallback loop (its calls are pinned one by one in the fake-uv test, so a removed loop changes the logged calls).

@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, isShareablePackageEcosystem, type ProjectCommand } from "@agentx/contracts";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
-import { testToolsNote, testToolsOf, type TestTools } from "./dependency-test-tools.js";
+import { PIP_LOCAL_LINE, testToolsOf, type TestTools, type TestToolsInfo } from "./dependency-test-tools.js";
 import { inspectRepository } from "./private-install-plan.js";
 import { npmrcVariableNames, privateLibrariesOf, type PrivateLibrary } from "./private-libraries.js";
 
@@ -262,6 +262,8 @@ export interface DependencyPlan {
    * line, composer, go, cargo, maven) and no `auth.json` among its key files (Composer's credentials file: whatever it let the prefetch fetch stays on this machine).
    */
   shareable: boolean;
+  /** Deep check 1227: the test tools the plan's steps put in (names only, for the round's note and for the comparison of its two sides). Absent: the project declares none. */
+  tools?: TestToolsInfo;
 }
 
 export interface DependencyPlanResult {
@@ -275,8 +277,6 @@ export interface DependencyPlanResult {
 /** A proof round's prefetch holds no company package token (the broker's exchange serves a preparation only), so a repository that installs from a private registry cannot get a clean copy of its dependencies. */
 export const PRIVATE_REGISTRY_REFUSAL = "needs a private registry Rovara has no token for in a clean proof round";
 
-/** A requirements line that is not a plain index requirement: a local folder or file, an editable, a URL or VCS address, or another requirements or constraints file. Its content is not in the key, so the entry is this commit's own. */
-const PIP_LOCAL_LINE = /^\s*(?:-e\b|--editable\b|-r\b|--requirement\b|-c\b|--constraint\b|-f\b|--find-links\b|\.|\/|~|file:|[a-z][a-z0-9+.-]*:\/\/|[a-z0-9+.-]+\+[a-z]+:)/iu;
 const POM_WALK_MAX_FOLDERS = 5_000;
 
 /** Every `pom.xml` below `folder` (a multi-module build's modules can add build extensions), relative paths in a fixed order. Never follows a link; skips `.git`. */
@@ -471,15 +471,13 @@ function planOf({ input, recipe, lock, manifests, pins, privates, tools }: PlanI
     data: recipe.data, words: recipe.words,
     ...(lock === undefined ? {} : { lockfile: lock.name }),
     ...(ownLibraries.length === 0 ? {} : { privateLibraries: ownLibraries }),
+    ...(tools === undefined ? {} : { tools: { where: tools.where, units: tools.units } }),
   };
 }
 
-/** The declared test tools of a Python recipe (none for any other ecosystem), with the note that says which were found. */
-async function declaredToolsFor(folder: string, ecosystem: Ecosystem, where: string, notes: string[]): Promise<TestTools | undefined> {
-  if (ecosystem !== "uv" && ecosystem !== "pyproject" && ecosystem !== "pip") return undefined;
-  const tools = await testToolsOf(folder, ecosystem);
-  if (tools !== undefined) notes.push(testToolsNote(tools, where));
-  return tools;
+/** The declared test tools of a Python recipe (none for any other ecosystem). The note that says which were installed is written by the round, after the steps ran (`testToolsNote`). */
+async function declaredToolsFor(folder: string, ecosystem: Ecosystem): Promise<TestTools | undefined> {
+  return ecosystem === "uv" || ecosystem === "pyproject" || ecosystem === "pip" ? testToolsOf(folder, ecosystem) : undefined;
 }
 
 /**
@@ -505,7 +503,7 @@ export async function planDependencies(input: { checkoutRoot: string; repoPath: 
     const manifests = await recipeManifests(folder, recipe, lock);
     if (manifests === undefined) continue;
     // The test tools the project declares (tox.ini, a test extra or group, a test requirements file) go into the clean copy too, from the reader Get ready uses; a tool declared nowhere is never guessed.
-    const tools = await declaredToolsFor(folder, recipe.ecosystem, where, notes);
+    const tools = await declaredToolsFor(folder, recipe.ecosystem);
     plans.push(planOf({ input, recipe, lock, manifests, pins, privates, tools }));
     if (lock === undefined) notes.push(`the ${recipe.words} for ${where} came from its manifest, not a lockfile, so nothing pins their versions`);
   }
@@ -520,14 +518,18 @@ export async function discardDependencies(root: string, plan: Pick<DependencyPla
 /** The store's folder for dependencies. */
 export const dependencyStoreFolder = (root: string, key: string): string => join(root, DEPENDENCY_STORE_DIRECTORY, key);
 
-interface DependencyMarker { key: string; ecosystem: Ecosystem; pinned: boolean; files: ReadonlyArray<{ path: string; sha256: string }>; image: string; createdAt: string; bytes: number }
+interface DependencyMarker { key: string; ecosystem: Ecosystem; pinned: boolean; files: ReadonlyArray<{ path: string; sha256: string }>; image: string; createdAt: string; bytes: number; /** Deep check 1227: a test tool the prefetch could not install (its marked lines). An entry that has any is never a hit again: it belongs to the round that made it. */ toolFailures?: string[] }
 
-/** The entry's folder when `plan` is in the store (a real directory whose marker holds this key), else undefined. */
-export async function storedDependencies(root: string, plan: Pick<DependencyPlan, "key">): Promise<string | undefined> {
+/**
+ * The entry's folder when `plan` is in the store (a real directory whose marker holds this key), else undefined. An entry whose prefetch could not install a declared test tool (`toolFailures`) is not "in the store" for anyone
+ * but the round that made it (`withToolFailures`): it is never a hit, never uploaded to the project's saved copy, and the next prefetch of the key replaces it.
+ */
+export async function storedDependencies(root: string, plan: Pick<DependencyPlan, "key">, options: { withToolFailures?: boolean } = {}): Promise<string | undefined> {
   const folder = dependencyStoreFolder(root, plan.key);
   try {
     if (!(await lstat(folder)).isDirectory()) return undefined;
     const marker = JSON.parse(await readFile(join(folder, DEPENDENCY_MARKER), "utf8")) as Partial<DependencyMarker>;
+    if ((marker.toolFailures?.length ?? 0) > 0 && options.withToolFailures !== true) return undefined;
     return marker.key === plan.key ? folder : undefined;
   } catch { return undefined; }
 }
@@ -587,7 +589,7 @@ export interface PrefetchRun {
    * Makes a root holding a clean checkout of the repository (the caller gives it the checkout it already made), starts a container over it, runs the commands in order and returns `ok` only when every one exited 0.
    * `root` holds the data under `.agentx-cache` afterwards; the caller copies it out and calls `cleanup`.
    */
-  run(plan: DependencyPlan, signal: AbortSignal): Promise<{ ok: true; root: string; cleanup(): Promise<void> } | { ok: false; reason: string }>;
+  run(plan: DependencyPlan, signal: AbortSignal): Promise<{ ok: true; root: string; cleanup(): Promise<void>; /** The marked lines of the test tools that could not be installed (`label: why`), when any. */ toolFailures?: string[] } | { ok: false; reason: string }>;
 }
 
 /** The prefetch's data folders copied into `<work>/data`; how many bytes, and whether there was any. */
@@ -610,7 +612,7 @@ async function copyPrefetchedData(prefetchedRoot: string, plan: DependencyPlan, 
   return { bytes, any };
 }
 
-const INFLIGHT = new Map<string, Promise<{ ok: true } | { ok: false; reason: string }>>();
+const INFLIGHT = new Map<string, Promise<EnsureResult>>();
 
 /**
  * Makes sure `plan` is in the store: a hit is touched (so it is the last to be pruned) and returned; a miss is prefetched through `prefetch`, its data checked (no link in it), written into `<store>/deps/<key>` whole with a marker
@@ -628,7 +630,7 @@ export interface EnsureOptions {
   noPrefetch?: true | undefined;
 }
 
-export type EnsureResult = { ok: true; hit: boolean; restored?: true } | { ok: false; reason: string };
+export type EnsureResult = { ok: true; hit: boolean; restored?: true; /** The test tools the prefetch could not install (`label: why`): the entry was kept for this round only. */ toolFailures?: string[] } | { ok: false; reason: string };
 /** The reason `ensureDependencies` answers for a miss it was told not to prefetch. */
 export const NOT_SAVED_REASON = "no saved copy";
 
@@ -639,9 +641,37 @@ async function restoredFromRemote(root: string, plan: DependencyPlan, options: E
   return true;
 }
 
+/** The prefetched data kept as the store's entry for `plan` (made in a work folder and renamed in), and the result the round gets. The prefetch's folder is always cleaned up. */
+async function keepPrefetched(root: string, plan: DependencyPlan, prefetched: Extract<Awaited<ReturnType<PrefetchRun["run"]>>, { ok: true }>, options: EnsureOptions, where: string): Promise<EnsureResult> {
+  const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());
+  try {
+    await mkdir(join(work, "data"), { recursive: true, mode: 0o755 });
+    const { bytes, any } = await copyPrefetchedData(prefetched.root, plan, work);
+    // A project with nothing to download (no dependencies) is a finished entry too, but a prefetch that left no data and installs through Rovara's own line is not an install: say so.
+    if (!any && plan.install.length > 0) return { ok: false, reason: `the ${plan.words} install left no data to keep` };
+    const toolFailures = prefetched.toolFailures ?? [];
+    const marker: DependencyMarker = { key: plan.key, ecosystem: plan.ecosystem, pinned: plan.pinned, files: plan.files, image: options.image, createdAt: (options.now?.() ?? new Date()).toISOString(), bytes, ...(toolFailures.length === 0 ? {} : { toolFailures: toolFailures.slice(0, 10) }) };
+    await writeFile(join(work, DEPENDENCY_MARKER), `${JSON.stringify(marker)}\n`);
+    await run("chmod", ["-R", "go-w", work], { maxBuffer: 1 << 20 });
+    const final = dependencyStoreFolder(root, plan.key);
+    await mkdir(dirname(final), { recursive: true });
+    await forceRemove(final);
+    await rename(work, final);
+    await pruneDependencyStore(root, options.capBytes ?? DEPENDENCY_STORE_CAP_BYTES, plan.key).catch(() => undefined);
+    // Said only now that the entry is in the store (an entry with a test tool that could not be installed is this round's alone, and not said to be reused).
+    if (toolFailures.length === 0) options.progress?.(`Rovara kept the ${plan.words} for ${where}, so later rounds reuse them.`);
+    return { ok: true, hit: false, ...(toolFailures.length === 0 ? {} : { toolFailures: toolFailures.slice(0, 10) }) };
+  } catch (error) {
+    return { ok: false, reason: `Rovara could not keep the ${plan.words} it installed (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
+  } finally {
+    await forceRemove(work).catch(() => undefined);
+    await prefetched.cleanup().catch(() => undefined);
+  }
+}
+
 export function ensureDependencies(root: string, plan: DependencyPlan, prefetch: PrefetchRun, options: EnsureOptions): Promise<EnsureResult> {
   const running = INFLIGHT.get(plan.key);
-  if (running !== undefined) return running.then((result) => (result.ok ? { ok: true as const, hit: false } : result));
+  if (running !== undefined) return running.then((result) => (result.ok ? { ok: true as const, hit: false, ...(result.toolFailures === undefined ? {} : { toolFailures: result.toolFailures }) } : result));
   const job = (async (): Promise<EnsureResult> => {
     const found = await storedDependencies(root, plan);
     if (found !== undefined) {
@@ -657,29 +687,7 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
     options.progress?.(`Rovara is installing the ${plan.words} for ${where} now from ${plan.pinned ? plan.lockfile ?? "the lockfile" : "the manifest"} in a clean container. This can take several minutes.`);
     const prefetched = await prefetch.run(plan, options.signal);
     if (!prefetched.ok) return prefetched;
-    const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());
-    try {
-      await mkdir(join(work, "data"), { recursive: true, mode: 0o755 });
-      const { bytes, any } = await copyPrefetchedData(prefetched.root, plan, work);
-      // A project with nothing to download (no dependencies) is a finished entry too, but a prefetch that left no data and installs through Rovara's own line is not an install: say so.
-      if (!any && plan.install.length > 0) return { ok: false, reason: `the ${plan.words} install left no data to keep` };
-      const marker: DependencyMarker = { key: plan.key, ecosystem: plan.ecosystem, pinned: plan.pinned, files: plan.files, image: options.image, createdAt: (options.now?.() ?? new Date()).toISOString(), bytes };
-      await writeFile(join(work, DEPENDENCY_MARKER), `${JSON.stringify(marker)}\n`);
-      await run("chmod", ["-R", "go-w", work], { maxBuffer: 1 << 20 });
-      const final = dependencyStoreFolder(root, plan.key);
-      await mkdir(dirname(final), { recursive: true });
-      await forceRemove(final);
-      await rename(work, final);
-      await pruneDependencyStore(root, options.capBytes ?? DEPENDENCY_STORE_CAP_BYTES, plan.key).catch(() => undefined);
-      // Said only now that the entry is in the store.
-      options.progress?.(`Rovara kept the ${plan.words} for ${where}, so later rounds reuse them.`);
-      return { ok: true, hit: false };
-    } catch (error) {
-      return { ok: false, reason: `Rovara could not keep the ${plan.words} it installed (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
-    } finally {
-      await forceRemove(work).catch(() => undefined);
-      await prefetched.cleanup().catch(() => undefined);
-    }
+    return keepPrefetched(root, plan, prefetched, options, where);
   })();
   INFLIGHT.set(plan.key, job);
   return job.finally(() => INFLIGHT.delete(plan.key));
@@ -690,7 +698,7 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
  * (`treeBytes`: no symbolic link but the package manager's own, inside the folder): the round reads the entry as it is now, not as it was when stored.
  */
 export async function placeDependencies(root: string, plan: DependencyPlan, roundRoot: string): Promise<void> {
-  const entry = await storedDependencies(root, plan);
+  const entry = await storedDependencies(root, plan, { withToolFailures: true });
   if (entry === undefined) throw new Error("the dependency data is not in the store");
   for (const relative of plan.data) {
     const from = join(entry, "data", relative);

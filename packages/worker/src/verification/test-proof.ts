@@ -24,6 +24,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TEST_PROOF_RAW_COMMAND_MAX, TEST_PROOF_RAW_RUNS_MAX, TEST_PROOF_RAW_TESTS_MAX, TestProofWriteSchema, TEST_PROOF_CONTROL_RUNS_MAX, type TestProofControlRun, checkOutputTail, type TestProofOriginalRun, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
+import { toxIncludes } from "../dependency-test-tools.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
 import { missingRunnerOf } from "./runner-missing.js";
 import { isTestPath } from "./test-paths.js";
@@ -124,8 +125,8 @@ interface ChangedTests {
 
 /** The test files the candidate added, changed or deleted versus the start commit, in one repository. */
 /** Notes a changed path's build-file and test-support roles (P3) and says whether it is a test path (the only kind the rest of `changedTestFiles` keeps). */
-function sortedAsTest(result: ChangedTests, path: string): boolean {
-  const build = isBuildFile(path);
+function sortedAsTest(result: ChangedTests, path: string, toxIncluded: ReadonlySet<string>): boolean {
+  const build = isBuildFile(path) || toxIncluded.has(path);
   if (build) result.build.push(path);
   if (isTestPath(path)) return true;
   if (isTestSupportPath(path)) result.support.push(path);
@@ -147,17 +148,31 @@ async function changedInlineTests(repository: Pick<TestProofRepository, "directo
   }
 }
 
+/**
+ * Deep check 1227: the files the repository's tox.ini (the original's or the candidate's) reads its test requirements from with `-r` (they declare test tools, so a change to one is a build-file change: `isBuildFile`).
+ * Read from the two commits' root tox.ini, as the clean copy's test-tool reader does; a repository with none (or one that cannot be read) names none.
+ */
+async function toxIncludedFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<Set<string>> {
+  const included = new Set<string>();
+  for (const revision of [`${repository.startCommit}`, `${repository.candidateTreeSha}`]) {
+    const text = await git(repository.directory, ["show", `${revision}:tox.ini`], {}, false).catch(() => undefined);
+    if (text !== undefined) for (const path of toxIncludes(text)) included.add(path);
+  }
+  return included;
+}
+
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
   const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], harness: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
+  const toxIncluded = await toxIncludedFiles(repository);
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [fromMode, toMode, , , status] = fields[index]!.replace(/^:/, "").split(" ");
     const path = fields[index + 1]!;
     if (path === "" || fromMode === GITLINK_MODE || toMode === GITLINK_MODE) continue;
     result.harness.push(...[path].filter((one) => changesOldTests(one, status === "A", { test: isTestPath(one), support: isTestSupportPath(one) })));
     // X3 Rust: a source file that adds or changes tests in the file itself (`#[cfg(test)] mod tests`) is a changed test file too; its code, if it changed, still counts as the change's code.
-    if (!sortedAsTest(result, path) && !(await changedInlineTests(repository, path, status, result))) continue;
+    if (!sortedAsTest(result, path, toxIncluded) && !(await changedInlineTests(repository, path, status, result))) continue;
     result.paths.push(path);
     if (status === "D") result.deleted += 1;
     else {
