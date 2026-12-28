@@ -255,6 +255,8 @@ export interface ProofTableInput {
   testRules?: ProofTestRules | undefined;
   /** The changed test files each check ran (`check-test-files.ts`), by check id; a check that is not known has none here. Set by `buildProofTable` from the whole plan, so a table built without some checks reads the others' files the same way. */
   checkTestFiles?: Readonly<Record<string, readonly string[]>> | undefined;
+  /** The checks with no changed test file to be reviewed on (`TestRequirementInput.checksWithNoTests`). */
+  checksWithNoTests?: readonly string[] | undefined;
   /**
    * FALSE PROVEN 1213: the change's files, the host's COMPLETE list (repository and path). A process requirement is shown by the project's whole-suite run only when the change edits no file that sets up how that suite runs (`SUITE_SETUP_FILE`):
    * otherwise the run may be of the change's own script, not the project's suite. Absent (the list is not known or not complete): it is never shown by the run.
@@ -1512,6 +1514,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     changedTests: [...rules.testSources, ...(input.changedTestFiles ?? []).filter((file) => !sourced.has(file.path)).map((file) => ({ path: file.path, source: "" }))],
     changedSources: rules.changedSources,
     ...(input.checkTestFiles === undefined ? {} : { checkTestFiles: input.checkTestFiles }),
+    ...(input.checksWithNoTests === undefined ? {} : { checksWithNoTests: input.checksWithNoTests }),
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
     ...(input.noPictures === true ? { noPictures: true } : {}),
@@ -1699,8 +1702,13 @@ function withCheckScope(input: ProofTableInput): ProofTableInput {
   const repositoryOf = new Map((input.changedTestFiles ?? []).map((file) => [file.path, file.repository]));
   const sources = rules.testSources.map((file) => ({ repository: repositoryOf.get(file.path), path: file.path, text: file.source }));
   const files = [...sources, ...(input.changedTestFiles ?? []).filter((file) => !rules.testSources.some((source) => source.path === file.path)).map((file) => ({ repository: file.repository, path: file.path }))];
-  const ranBy = Object.keys(input.plan.checks?.proves ?? {}).flatMap((checkId) => { const own = testFilesOfCheck(scope, checkId, files); return own === undefined ? [] : [[checkId, own.map((file) => file.path)] as const]; });
-  return { ...input, checkTestFiles: Object.fromEntries(ranBy), testRules: { ...rules, reviews: answersThatCount(rules.reviews, scope, sources) } };
+  const ranBy = [...new Set([...scope.checks.keys(), ...Object.keys(input.plan.checks?.proves ?? {})])].map((checkId) => [checkId, testFilesOfCheck(scope, checkId, files)?.map((file) => file.path)] as const);
+  return {
+    ...input, testRules: { ...rules, reviews: answersThatCount(rules.reviews, scope, sources) },
+    checkTestFiles: Object.fromEntries(ranBy.flatMap(([checkId, own]) => (own === undefined ? [] : [[checkId, own]]))),
+    // With no test text at all there is nothing a check's own files could be told from.
+    ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
+  };
 }
 
 export function buildProofTable(input: ProofTableInput): ProofTable {

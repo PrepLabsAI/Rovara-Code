@@ -202,7 +202,7 @@ const scopeOf = (proof: ProofContext, workflow: Partial<WorkflowSnapshot> & Pick
   proof.plan === undefined ? undefined : checkScopeOf({ plan: proof.plan, testProof: proof.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow as WorkflowSnapshot), doubtedCheckIds: [...untrustedDoubtedCheckIds(workflow.checkPolicy), ...untrustedDoubtsOf(workflow.checkPolicy).map((doubt) => doubt.checkId)] });
 
 /**
- * The row with the answers that count for the check they are kept under (`answersThatCount`): an answer of the time every review was shown every changed test file reads as not asked, unless its check ran them all. Every reader and the asker
+ * The row with the answers that count for the check they are kept under (`answersThatCount`): an answer of the time every review was shown every changed test file reads as not asked where it may rest on a file only a doubted check runs. Every reader and the asker
  * read the row through this, so an answer the table does not read is one the asker asks for. A mark stays on the answers left, for the table's own reading. In a change in several repositories the row's test text does not say which repository a
  * file is in, so no answer of that time counts.
  */
@@ -826,15 +826,19 @@ interface OneReviewInput { /** OP-FIVE: something besides a re-ask after a cut a
 interface ShownTests { testDiff: string; otherTestDiff: string; context: ReviewContext }
 
 /**
- * What the review of each check is shown (live task W5): the changed test files that check ran, and what those files import or read, never another check's. A change to an EXISTING test file the check did not run is still shown, marked as
- * counting against only, and so is any changed test file no check is known to run: a weakened test is never lost sight of. A new file another check runs is that check's to be judged on, so it is not shown.
+ * What the review of each check is shown (live task W5): the changed test files that check ran, and what those files import or read, never another check's. Every other changed test file is still shown, marked as
+ * counting against only: a test weakened, or moved into a file another check runs, is never lost sight of. A new file only a DOUBTED check runs is not shown.
  * Read once per check and pass, only for a review that is asked; a file two checks need is read from the host once.
  */
 function reviewedFilesReader(input: TestReviewRunInput, proof: ProofContext, several: boolean): (checkId: string) => Promise<ShownTests> {
   const scope = scopeOf(proof, input.workflow);
   const files = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed").map((file) => ({ ...file, text: addedTextOf(file.patch ?? "") }));
   const ranBy = (checkId: string): typeof files => (scope === undefined ? undefined : testFilesOfCheck(scope, checkId, files)) ?? [];
-  const ranByAny = new Set([...(scope?.checks.keys() ?? [])].flatMap(ranBy));
+  // A new file only a doubted check runs is kept from every other check's review altogether.
+  const doubted = (checkId: string): boolean => scope?.doubted.has(checkId) === true;
+  const checkIds = [...(scope?.checks.keys() ?? [])];
+  const byOthers = new Set(checkIds.filter((checkId) => !doubted(checkId)).flatMap(ranBy));
+  const onlyDoubted = new Set(checkIds.filter(doubted).flatMap(ranBy).filter((file) => file.status === "added" && !byOthers.has(file)));
   const diffOf = (shown: typeof files): string => shown.filter((file) => (file.patch ?? "") !== "").map((file) => `${fileHeadOf(file, several)}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
   const readHeadFile = readOnce(input.readHeadFile);
   const made = new Map<string, Promise<ShownTests>>();
@@ -844,7 +848,11 @@ function reviewedFilesReader(input: TestReviewRunInput, proof: ProofContext, sev
     // A changed file the check's tests read by a path their added lines do not show (`context` follows their whole text) is theirs too.
     const read = new Set(context.readFiles.map((file) => `${file.repository ?? ""}\n${file.path}`));
     const theirs = files.filter((file) => own.includes(file) || read.has(`${several ? file.repository ?? "" : ""}\n${file.path}`));
-    return { testDiff: diffOf(theirs), otherTestDiff: diffOf(files.filter((file) => !theirs.includes(file) && (file.status !== "added" || !ranByAny.has(file)))), context };
+    const testDiff = diffOf(theirs);
+    const others = files.filter((file) => !theirs.includes(file) && !onlyDoubted.has(file));
+    const all = diffOf(others);
+    // Too much to read with the new files of other checks: those are left out first (they are asked about in those checks' own reviews), so they never make this one unreadable.
+    return { testDiff, otherTestDiff: testDiff.length + all.length > REVIEW_PATCH_MAX_CHARS ? diffOf(others.filter((file) => file.status !== "added" || !byOthers.has(file))) : all, context };
   };
   return (checkId) => { const shown = made.get(checkId) ?? shownTo(checkId); made.set(checkId, shown); return shown; };
 }
@@ -874,7 +882,8 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
   const token = await claimReview(deps, claim, task.taskId);
   if (token === undefined) return "lost";
   try {
-    const fresh = rowThatCounts(await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), claimTextsOf(proof.plan)), proof, input.workflow);
+    const whole = await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), claimTextsOf(proof.plan));
+    const fresh = rowThatCounts(whole, proof, input.workflow);
     // Only the requirements still owed an answer are asked (another asker may have kept some meanwhile).
     const requirements = owedReview.requirements.filter((requirement) => fresh === undefined || !isSettledIn(fresh, testReviewKeyForRequirement(checkId, requirement.id)));
     if (requirements.length === 0) return "settled";
@@ -890,7 +899,9 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
       const outcomeKey = testReviewKeyForRequirement(checkId, requirement.id);
       const outcome = outcomeAfterCut(fresh?.rules.reviews[outcomeKey], answers[requirement.id] ?? { ran: false, failure: NOT_ANSWERED });
       return { key: outcomeKey, outcome: outcome.ran ? { ...outcome, scoped: true as const } : outcome, attempts: (fresh?.attempts[outcomeKey] ?? 0) + 1, asked: requirementTextDigest(requirement.text) };
-    });
+    }).filter(({ key: outcomeKey, outcome }) => outcome.ran || outcome.failure !== "empty" || whole?.rules.reviews[outcomeKey]?.ran !== true);
+    // Nothing to read now is never written over an answer that ran (one of another reading of which files the check ran).
+    if (kept.length === 0) return "settled";
     // M1: written only while this asker still holds the claim: one that outlasted it (a call that ran past the claim's life) must not write over the answers of the asker that took it over.
     if (!(await keepReview(deps, workspace, digest, { answers: kept, testSources: input.testSources, ...(fresh?.stale === true ? { stale: true } : {}) }, { key: claim, token }))) return "lost";
     logFirstCuts(deps, task, asking.map((requirement) => ({ earlier: fresh?.rules.reviews[testReviewKeyForRequirement(checkId, requirement.id)], answer: answers[requirement.id] })));
@@ -1013,7 +1024,8 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
     // A settled row is not a reason to stop here (1214): a requirement added to the plan, or reworded, since the row was kept has no answer for its words and is owed one (`owedTestChecks`).
-    const kept = rowThatCounts(await readKeptRow(deps, location.workspaceKey, digest, proofRulesOf(proof.testProof), claimTextsOf(proof.plan)), proof, workflow);
+    const whole = await readKeptRow(deps, location.workspaceKey, digest, proofRulesOf(proof.testProof), claimTextsOf(proof.plan));
+    const kept = rowThatCounts(whole, proof, workflow);
     const testSources = sourcesFor(input, kept);
     const live: KeptRules = { reviews: {}, testSources };
     // The asker reads the table with NO hold applied (`testReviewOwed` cleared): it asks for what is owed, and never for what the hold made look owed (the same reading `owedTestReviewIdsOf` takes).
@@ -1026,8 +1038,8 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     // W9: said, so a review that keeps waiting is visible (another asker held it, or the pass was short).
     if (asked.lost > 0 || asked.deferred > 0) { log(deps, { event: "test_review.waiting", taskId: task.taskId, lost: asked.lost, deferred: asked.deferred }); return "waiting"; }
     // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): a key noted as owed for a requirement that left the plan is let go, so the row does not read "unsettled" for good.
-    if (kept !== undefined) {
-      await letGoOfUnowedKeys(input.paidStore ?? deps.store, testReviewsKey(location.workspaceKey, digest), kept);
+    if (whole !== undefined) {
+      await letGoOfUnowedKeys(input.paidStore ?? deps.store, testReviewsKey(location.workspaceKey, digest), whole);
       return "already";
     }
     // Nothing owed a review: the row still keeps the test text, so the rules that read it are judged.

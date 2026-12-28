@@ -84,26 +84,19 @@ describe("one weak link blocks", () => {
     expect(testRequirementProofOf(input({ ...base, proofItems: [PROVES, item("not_checked", "timed_out", "k2")] }))[0]).toMatchObject({ result: "could_not_check", reason: "test_old_run_unclear" });
   });
 
-  // Kills (W5, 2026-12-27): an existing suite, run beside the new test and shown none of its own tests, cancelling the new test's own passed review; and the reverse, any other answer being left out.
-  it("a review that found no test of its check's own says nothing against another check's own passed review", () => {
+  // Kills (W5, 2026-12-27): any answer on one linked check being left out because another check passed its own review; and a check with none of the change's tests being waited for, or read as anything but "couldn't check".
+  it("the weakest review of the linked checks wins, also on a check that ran none of the change's tests", () => {
     const says = (checks: boolean, right = true, real = true): TestReviewOutcome => ({ ran: true, verdict: { checks: answer(checks, "no"), failsForRightReason: answer(right, "no"), real: answer(real, "no") } });
     const base = { checkProves: { k1: ["c1"], k2: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" as const }, { checkId: "k2", status: "PASS" as const }], proofItems: [PROVES, item("proves_change", "assertion_failed_on_old", "k2")] };
-    const read = (review: TestReviewOutcome | undefined, own: Record<string, readonly string[]>, first: TestReviewOutcome = says(true)) => testRequirementProofOf(input({ ...base, checkTestFiles: own, reviews: { "check:k1#claim:c1": first, ...(review === undefined ? {} : { "check:k2#claim:c1": review }) } }))[0]!.reason;
     const NEW = [input().changedTests[0]!.path];
-    const idle = { k1: NEW, k2: [] };
-    const PROVEN = "test_failed_before_passes_now";
-    expect(read(says(false), idle)).toBe(PROVEN);
-    expect(read({ ran: false, failure: "empty" }, idle)).toBe(PROVEN);
-    for (const review of [says(false, false), says(false, true, false), says(true, false)]) expect(read(review, idle)).toBe("review_failed");
-    expect(read({ ran: false, failure: "outage" }, idle)).toBe("review_not_checked");
-    expect(read(undefined, idle)).toBe("review_not_asked");
-    // Its files not known, or its own: its answer stands.
-    expect(read(says(false), { k1: NEW })).toBe("review_failed");
-    expect(read(says(false), { k1: NEW, k2: NEW })).toBe("review_failed");
-    // Nothing of another check's own passed: its answer stands.
-    expect(read(says(false), { k1: [], k2: [] })).toBe("test_does_not_name_requirement");
-    expect(read(says(false), { k2: [] })).toBe("review_failed");
-    expect(read({ ran: false, failure: "empty" }, idle, says(false))).toBe("review_failed");
+    const read = (review: TestReviewOutcome | undefined, over: Partial<TestRequirementInput> = { checkTestFiles: { k1: NEW, k2: [] }, checksWithNoTests: ["k2"] }) => testRequirementProofOf(input({ ...base, ...over, reviews: { "check:k1#claim:c1": says(true), ...(review === undefined ? {} : { "check:k2#claim:c1": review }) } }))[0]!.reason;
+    for (const review of [says(false), says(false, false), says(false, true, false), says(true, false)]) expect(read(review)).toBe("review_failed");
+    for (const failure of ["empty", "outage"]) expect(read({ ran: false, failure })).toBe("review_not_checked");
+    expect(read(says(true))).toBe("test_failed_before_passes_now");
+    // Nothing kept: with no test of its own there is nothing to wait for; with one, the review is still to be asked.
+    expect(read(undefined)).toBe("review_not_checked");
+    expect(read(undefined, { checkTestFiles: { k1: NEW, k2: NEW }, checksWithNoTests: [] })).toBe("review_not_asked");
+    expect(read(undefined, {})).toBe("review_not_asked");
   });
 
   it("every linked check proving is Proven", () => {
