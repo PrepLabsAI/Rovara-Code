@@ -14,6 +14,7 @@ import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { createMergeTrackingService, createMilestoneService, createNoticeService, createSessionService } from "../../packages/broker/src/services/index.js";
 import { TASK_ID, mergeWorld } from "./merge-world.js";
 import { createHarness } from "./task-flow-harness.js";
+import type { FakeWorkerMachines } from "../../packages/broker/src/ports/fake-worker-machines.js";
 import { queueAttention } from "./queue-attention.js";
 
 export const ORG = TEST_COMPANY as OrgId;
@@ -43,11 +44,11 @@ function routedHost(hosts: ReadonlyMap<string, CodeHost>): CodeHost {
   });
 }
 
-export async function host(options: { repositories?: readonly string[] } = {}) {
+export async function host(options: { repositories?: readonly string[]; /** The fake workers' options (the features they list). */ machines?: ConstructorParameters<typeof FakeWorkerMachines>[0] } = {}) {
   const repositories = options.repositories ?? ["app"];
   // One store holds everything; the harness builds the task flow's ports over it.
   const world = await mergeWorld({ store: new MemoryDocumentStore({ indexes: TASK_FLOW_INDEXES, ttlAttribute: "indexExpiresAt" }), pullRequests: repositories.map((repositoryId) => ({ repositoryId, number: 1 })) });
-  const h = createHarness({ companyId: ORG, audit: "recording", backend: (clock) => ({ store: world.store, queues: new MemoryQueueService({ now: () => clock.now }) }) });
+  const h = createHarness({ companyId: ORG, audit: "recording", ...(options.machines === undefined ? {} : { machines: options.machines }), backend: (clock) => ({ store: world.store, queues: new MemoryQueueService({ now: () => clock.now }) }) });
   await h.registerProject({
     name: "web", revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work.",
     repositories: repositories.map((name) => ({ name, url: `https://github.com/acme/${name}`, path: `repo/${name}`, defaultBranch: "main", credentialRef: `host-${name}` })),

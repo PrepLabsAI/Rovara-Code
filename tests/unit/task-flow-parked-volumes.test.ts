@@ -1,7 +1,10 @@
 // What parked tasks keep (core/task-flow/parked-volumes.ts, re-prepare.ts): a task that waits on a person always gives its place back; the workspace volumes parked tasks hold are bounded. Past 25, the OLDEST parked task whose work is
 // all published has its machine and volume released (as a close releases them) and says so on its workspace; unpublished work is never released; nothing safe to release is logged once a day and the task is parked all the same; and the
 // next step of a released task prepares its workspace again first.
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import type { Admission } from "@agentx/contracts";
+import { WorkflowSnapshotSchema } from "@agentx/contracts";
 import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, PREPARE_RESUME_AT_FEATURE, WORKER_INVOCATION_FEATURES, WorkerInvocationSchema, change, type JsonValue } from "@agentx/contracts";
 import { RE_PREPARE_NO_HEAD, rePreparing, reopenFailedRePrepare, resumeAtOf, startRePrepare } from "../../packages/broker/src/core/task-flow/re-prepare.js";
 import { REPREPARE_FAILED_TASK, NEVER_STARTED_TASK, requireStartableWorkspace } from "../../packages/broker/src/core/task-flow/owner-round.js";
@@ -10,7 +13,7 @@ import { retakeItems } from "../../packages/broker/src/core/task-flow/parked-pla
 import { iso } from "../../packages/broker/src/core/task-flow/support.js";
 import { taskHasEnded } from "../../packages/broker/src/core/proof/review-owed.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
-import { OPERATION_SK_PREFIX, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { OPERATION_SK_PREFIX, chargeMarkerKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { PARKED_VOLUMES_MAX, PARKED_VOLUMES_TEST_BOUND_VARIABLE, boundParkedVolumes, parkedRowKey, parkedVolumesBoundFor, parkedVolumesTestBoundOf, releaseParkedVolume, releaseReasonOf } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
 import { syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
@@ -39,6 +42,11 @@ const planWaiting = { stage: "PLAN_REVIEW", state: "WAITING" };
 /** Code was built and checked, and a step stopped before any pull request: the work lives only on the volume. */
 const unpublished = { stage: "REVIEW", state: "BLOCKED", blockReason: "a review found a problem", candidate: { digest: DIGEST } };
 
+/** A candidate the schema accepts (its digest is the canonical manifest's), as a fix round's snapshot carries. */
+const FIX_CANDIDATE = (() => {
+  const repositories = [{ repositoryId: "demo", commitSha: HEAD, treeSha: TREE }];
+  return { schemaVersion: 1, repositories, digest: createHash("sha256").update(JSON.stringify({ schemaVersion: 1, repositories }), "utf8").digest("hex") };
+})();
 const workspaceOf = async (h: Harness, workspaceId: string): Promise<WorkspaceRecord> => fromDocument<WorkspaceRecord>(await h.store.get(workspaceKey(h.deps.companyId, workspaceId)))!;
 /** The workspace idle with a machine, as a task that waits for a person has it: the preparation ended and a machine was started for it. */
 async function idleWithMachine(h: Harness, taskId: string): Promise<string> {
@@ -315,6 +323,16 @@ describe("a release is made once", () => {
 
 // ---- resume after a release
 
+/** An admission that allows everything, hands out one reservation per asked key, and records the reservations given back. */
+function recordingAdmission(released: string[]): Admission {
+  return {
+    async admit(request) { return { allowed: true, reservationId: `res:${request.idempotencyKey}` }; },
+    async stage(request) { return { decision: { allowed: true, reservationId: `res:${request.idempotencyKey}` }, items: [] }; },
+    async settle() {},
+    async release(id) { released.push(id); },
+  };
+}
+
 const prepared = { kind: "prepared", base: [{ repositoryId: "demo", baseCommitSha: BASE }] };
 const workspaceId = (w: World): Promise<WorkspaceRecord> => workspaceOf(w.h, w.workspaceId);
 const operationsOf = async (w: World): Promise<OperationRecord[]> => {
@@ -323,8 +341,8 @@ const operationsOf = async (w: World): Promise<OperationRecord[]> => {
 };
 
 /** A task whose plan was approved, coded and published: the world's own first preparation recorded its base, and the task now waits for the merge with its pull request open. Parked, and its volume released. */
-async function releasedPullRequestTask(features?: readonly string[]): Promise<World> {
-  const w = await world({ mode: "never", ...(features === undefined ? {} : { features }) });
+async function releasedPullRequestTask(features?: readonly string[], admission?: Admission): Promise<World> {
+  const w = await world({ mode: "never", ...(features === undefined ? {} : { features }), ...(admission === undefined ? {} : { admission }) });
   await finish(w, (await nextJob(w)).operation, prepared);
   // The first step the task started (its understanding) is on the machine; the test takes the workspace as idle when that step ended.
   await nextJob(w);
@@ -491,19 +509,77 @@ describe("a preparation made again that fails is tried again by the person's nex
     expect(await workspaceId(w)).not.toHaveProperty("volumeReleasedAt");
   });
 
-  it("a fix's preparation made again that fails gives the task's place back (`releasedAt`), and the Retry that then works leaves that mark: the task is still going, never read as ended", async () => {
+  /** The owner asks for a fix: the workflow is READY at coding (a snapshot the schema accepts, as the approval's is), the step's run takes the place back, and its preparation made again is on its machine. */
+  async function fixWaitingForPreparation(w: World) {
+    await setWorkflow(w.h, w.taskId, { stage: "IMPLEMENT", state: "READY", fixSource: "feedback", candidate: FIX_CANDIDATE });
+    const parsed = WorkflowSnapshotSchema.safeParse((await taskOf(w)).workflow);
+    expect(parsed.success ? "ok" : JSON.stringify(parsed.error.issues), "a workflow the schema accepts").toBe("ok");
+    const job = await startedRePreparation(w);
+    expect(await counter(w.h), "the fix's run took the place back").toBe(1);
+    return job;
+  }
+  const releasedOf = async (w: World): Promise<string | undefined> => ((await readTask(w.h.deps, w.taskId))! as { releasedAt?: string }).releasedAt;
+
+  it("a fix's preparation made again that fails BLOCKS the task in plain words and gives its place back once (never `releasedAt`); the close then gives nothing back twice (Retry is driven end to end in re-prepare-failed-blocks-1227.test.ts)", async () => {
+    const released: string[] = [];
+    const w = await releasedPullRequestTask(undefined, recordingAdmission(released));
+    const charge = (await taskOf(w)).charge;
+    expect(await counter(w.h), "parked: no place held").toBe(0);
+    const job = await fixWaitingForPreparation(w);
+    const readyRevision = (await taskOf(w)).workflow.revision;
+    await finish(w, job.operation, undefined, "FAILED", "the machine was lost");
+    const failedTask = (await readTask(w.h.deps, w.taskId))!;
+    expect(failedTask.workflow, "a person can act on it: BLOCKED with the words, one revision on").toMatchObject({ stage: "IMPLEMENT", state: "BLOCKED", blockReason: REPREPARE_FAILED_TASK, revision: readyRevision + 1 });
+    expect(REPREPARE_FAILED_TASK).toBe("Rovara couldn't set up this task's workspace again. Try again, or close the task.");
+    expect((failedTask as { releasedAt?: string }).releasedAt, "a failed re-preparation is not the task's end").toBeUndefined();
+    expect(taskHasEnded(failedTask, failedTask.workflow!)).toBe(false);
+    expect(failedTask.placeParkedAt, "the park pass gave the place back").toBeDefined();
+    expect(await w.h.store.get(chargeMarkerKey(charge, w.taskId))).toBeUndefined();
+    expect(await counter(w.h), "given back once").toBe(0);
+    expect(await workspaceId(w)).toMatchObject({ status: "PREPARATION_FAILED", rePrepareFailedRevision: readyRevision });
+    expect(await syncParkedPlaces(w.h.deps, charge), "nothing left to park").toBe(0);
+    expect(released.filter((id) => id.includes("task.start")), "the task's start allowance is still held: the task ran").toEqual([]);
+    // The close gives the place back once and says the task is over.
+    await w.h.flow.close(w.h.owner, w.taskId);
+    const closed = (await readTask(w.h.deps, w.taskId))!;
+    expect(closed.closedAt).toBeDefined();
+    expect(await w.h.store.get(chargeMarkerKey(charge, w.taskId))).toBeUndefined();
+    expect(await counter(w.h), "the place went back with the park: the close gives none back again").toBe(0);
+    expect(released.filter((id) => id.includes("task.start")), "the close gives the start allowance back once").toHaveLength(1);
+  });
+
+  it("the failed result delivered twice blocks once: no second revision, the failure's revision stays the one the Retry reads, the place is given back once", async () => {
     const w = await releasedPullRequestTask();
-    // The owner asks for a fix: the workflow moves again, so the preparation's run takes the place back before it starts.
-    await setWorkflow(w.h, w.taskId, { stage: "IMPLEMENT", state: "READY" });
-    await finish(w, (await startedRePreparation(w)).operation, undefined, "FAILED", "the machine was lost");
-    await requireStartableWorkspace(w.h.deps, await workspaceId(w));
-    await setWorkflow(w.h, w.taskId, {});
-    await finish(w, (await startedRePreparation(w)).operation, prepared);
-    expect(await workspaceId(w)).toMatchObject({ status: "READY" });
-    const task = (await readTask(w.h.deps, w.taskId))!;
-    expect(task.closedAt).toBeUndefined();
-    expect((task as { releasedAt?: string }).releasedAt, "the failure's mark stays").toBeDefined();
-    expect(taskHasEnded(task, task.workflow!)).toBe(false);
+    const job = await fixWaitingForPreparation(w);
+    const readyRevision = (await taskOf(w)).workflow.revision;
+    await finish(w, job.operation, undefined, "FAILED", "the machine was lost");
+    await finish(w, job.operation, undefined, "FAILED", "the machine was lost");
+    expect((await taskOf(w)).workflow).toMatchObject({ state: "BLOCKED", blockReason: REPREPARE_FAILED_TASK, revision: readyRevision + 1 });
+    expect(await workspaceId(w)).toMatchObject({ status: "PREPARATION_FAILED", rePrepareFailedRevision: readyRevision });
+    expect(await counter(w.h)).toBe(0);
+  });
+
+  it("a failed result that reaches a task already closed blocks nothing and gives nothing back twice", async () => {
+    const w = await releasedPullRequestTask();
+    const job = await fixWaitingForPreparation(w);
+    await w.h.flow.close(w.h.owner, w.taskId);
+    expect(await counter(w.h)).toBe(0);
+    await finish(w, job.operation, undefined, "FAILED", "the machine was lost").catch(() => undefined);
+    expect((await taskOf(w)).workflow.state, "a closed task is left as the close made it").not.toBe("BLOCKED");
+    expect(await counter(w.h)).toBe(0);
+  });
+
+  it("a task that waits for its merge when its preparation made again fails is left waiting (it already waits on a person, and its place goes back the way a waiting task's does)", async () => {
+    const w = await releasedPullRequestTask();
+    const charge = (await taskOf(w)).charge;
+    const job = await startedRePreparation(w);
+    await finish(w, job.operation, undefined, "FAILED", "the machine was lost");
+    const waiting = (await taskOf(w)).workflow;
+    expect(waiting).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    expect(await syncParkedPlaces(w.h.deps, charge)).toBe(0);
+    expect((await taskOf(w)).placeParkedAt).toBeDefined();
+    expect(await counter(w.h)).toBe(0);
+    expect(await releasedOf(w)).toBeUndefined();
   });
 
   it("when the failure's revision could not be written, a waiting step never opens the workspace (it cannot be told from the step that waited); only a person's action does", async () => {
@@ -618,3 +694,4 @@ describe("the beta-only test bound for one company", () => {
     expect(root.match(/parkedVolumesTestBoundOf\(/gu)).toHaveLength(2);
   });
 });
+

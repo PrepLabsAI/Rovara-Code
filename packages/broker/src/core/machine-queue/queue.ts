@@ -14,9 +14,9 @@ import { readTask } from "../task-flow/reads.js";
 import type { OperationRecord, TaskRecord, WorkspaceRecord } from "../task-flow/records.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
-import { PREPARATION_TIMEOUT_MS, extendPrepareWatch } from "../task-flow/prepare-watch.js";
+import { keepPrepareWatchWhileWaiting, restartPrepareWatch } from "../task-flow/prepare-watch.js";
 import {
-  INSTALL_SLOTS_KEY, MACHINE_VCPUS, MAX_WAIT_MS, companySlotsKey, roomWeight, inLine, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
+  INSTALL_SLOTS_KEY, MACHINE_VCPUS, companySlotsKey, roomWeight, inLine, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
   type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import type { WaitClass, WaitReason } from "./pick-next.js";
@@ -121,10 +121,7 @@ async function touchMarker(deps: TaskFlowDeps, marker: SlotMarker, now: number):
  * A preparation that waits in line is not running: the watch that ends a stalled preparation (50 minutes from its start) must not count the wait. Its limit is lengthened to cover the longest wait; the grant sets it
  * to 50 minutes from the grant (`restartPreparationWatch`).
  */
-async function keepPreparationWatching(deps: TaskFlowDeps, operation: OperationRecord): Promise<void> {
-  if (operation.kind !== "prepare") return;
-  await extendPrepareWatch(deps, operation, PREPARATION_TIMEOUT_MS + MAX_WAIT_MS.background);
-}
+const keepPreparationWatching = keepPrepareWatchWhileWaiting;
 
 /** Gives a workspace's slot back (once), and says whether it held one. `onlyGranted`: only a slot no dispatch took up (a run that ended before it could use its grant). */
 export async function releaseSlot(deps: TaskFlowDeps, workspaceId: string, options: { onlyGranted?: boolean; operationId?: string } = {}): Promise<boolean> {
@@ -190,7 +187,4 @@ export async function linePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
 }
 
 /** The grant of a preparation's slot starts its 50 minutes: the watch's limit is what it takes to reach 50 minutes from now. */
-export async function restartPreparationWatch(deps: TaskFlowDeps, operation: OperationRecord): Promise<void> {
-  if (operation.kind !== "prepare") return;
-  await extendPrepareWatch(deps, operation, Date.parse(iso(deps)) - Date.parse(operation.createdAt) + PREPARATION_TIMEOUT_MS);
-}
+export const restartPreparationWatch = restartPrepareWatch;

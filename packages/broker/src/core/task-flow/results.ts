@@ -38,7 +38,32 @@ const RESULT_ATTEMPTS = 3;
  */
 type PreparationRecovery = { before: string; outboxStatus: "DEAD" | "absent" };
 
-export async function recordOperationResult(deps: TaskFlowDeps, result: OperationResult, preparationRecovery?: PreparationRecovery): Promise<{ duplicate: boolean }> {
+/**
+ * An end that is only made together with something else, in one transaction (the person's place line: the entry that waited for the run goes with the run's end, and only while the task still shows what the end was decided from).
+ * `items` are added to the end's transaction; the operation must still be at `operationStatus` (a Stop that has asked for its cancel is not overridden); `holds` says, after a lost transaction, whether the end is still wanted
+ * (false: another actor already did what the end was for, so nothing is ended and the answer is `withdrawn`).
+ */
+export interface ResultGuard { items: readonly TransactItem[]; operationStatus: string; holds: () => Promise<boolean> }
+
+const guardItems = (guard: ResultGuard | undefined): readonly TransactItem[] => guard?.items ?? [];
+const guardCondition = (guard: ResultGuard | undefined): Condition[] => guard === undefined ? [] : [when.eq("status", guard.operationStatus)];
+
+/** Thrown inside the end, caught at its entry: an end made with a guard is withdrawn. */
+class GuardWithdrawn extends Error {}
+
+/** An end made with a guard is withdrawn when its transaction lost and the run is not over: the run is no longer in the state the end was decided from (a Stop asked for its cancel, a worker took it), or the facts the end was decided from no longer hold. */
+async function withdrawIfGuardLost(guard: ResultGuard | undefined, fresh: OperationRecord): Promise<void> {
+  if (guard !== undefined && !isTerminalStatus(fresh.status) && (fresh.status !== guard.operationStatus || !(await guard.holds()))) throw new GuardWithdrawn();
+}
+
+export async function recordOperationResult(deps: TaskFlowDeps, result: OperationResult, preparationRecovery?: PreparationRecovery, guard?: ResultGuard): Promise<{ duplicate: boolean; withdrawn?: true }> {
+  try { return await recordResult(deps, result, preparationRecovery, guard); } catch (error) {
+    if (error instanceof GuardWithdrawn) return { duplicate: true, withdrawn: true };
+    throw error;
+  }
+}
+
+async function recordResult(deps: TaskFlowDeps, result: OperationResult, preparationRecovery?: PreparationRecovery, guard?: ResultGuard): Promise<{ duplicate: boolean }> {
   let operation = await readOperation(deps, result.workspaceId, result.operationId);
   if (operation === undefined || operation.companyId !== deps.companyId) throw agentXError("NOT_FOUND", "operation not found");
   if (operation.fence !== result.fence) throw agentXError("STALE_FENCE", "this result is for an older hold of the workspace");
@@ -64,7 +89,7 @@ export async function recordOperationResult(deps: TaskFlowDeps, result: Operatio
         ...stopOps(stop),
         ...(result.outcome === undefined ? [] : [change.set("result", toDocument({ outcome: result.outcome }))]),
       ],
-      condition: when.and(...recovery.operation, when.eq("fence", operation.fence), when.not(when.or(when.eq("status", "SUCCEEDED"), when.eq("status", "FAILED"), when.eq("status", "CANCELLED"), when.eq("status", "INTERRUPTED")))),
+      condition: when.and(...recovery.operation, ...guardCondition(guard), when.eq("fence", operation.fence), when.not(when.or(when.eq("status", "SUCCEEDED"), when.eq("status", "FAILED"), when.eq("status", "CANCELLED"), when.eq("status", "INTERRUPTED")))),
     }];
     // The operation is no longer watched for a lost machine (`sweepLostRuns`); an end that does not pass here (a close) leaves the row for the sweep to drop.
     items.push({ kind: "delete", key: runWatchKey(deps.companyId, operation.workspaceId, operation.id) });
@@ -82,6 +107,7 @@ export async function recordOperationResult(deps: TaskFlowDeps, result: Operatio
       });
     }
     items.push(...recovery.items);
+    items.push(...guardItems(guard));
     items.push(...await preparationResultItems(deps, operation, status));
     const applied = await deps.store.transact(items);
     if (applied.applied) break;
@@ -91,6 +117,7 @@ export async function recordOperationResult(deps: TaskFlowDeps, result: Operatio
     if (fresh === undefined) throw agentXError("NOT_FOUND", "operation not found");
     operation = fresh;
     duplicate = isTerminalStatus(fresh.status);
+    await withdrawIfGuardLost(guard, fresh);
   }
   const ended = await readOperation(deps, operation.workspaceId, operation.id);
   if (ended === undefined || !isTerminalStatus(ended.status)) throw agentXError("WORKSPACE_BUSY", "could not record the result just now; send it again");

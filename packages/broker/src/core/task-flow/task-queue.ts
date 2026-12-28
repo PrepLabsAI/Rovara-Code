@@ -343,7 +343,14 @@ async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { m
   const entry = skip.size === 0 ? (await listQueue(deps, developerId, 1))[0] : (await listQueue(deps, developerId)).find((candidate) => !skip.has(candidate.taskId));
   if (entry === undefined) return "stop";
   // A run resumed after its task waited on a person: its place is taken and its run sent again (`resume-line.ts`).
-  if (entry.resume !== undefined) return (await grantResume(deps, entry, developerId)) ? "moved" : "again";
+  // An entry whose grant or end keeps failing (a store that refuses its write) must not hold up the line: it is logged and passed over for this pass, kept where it is (never deleted on a failure), and the entry behind it is looked at.
+  if (entry.resume !== undefined) {
+    try { return (await grantResume(deps, entry, developerId)) ? "moved" : "again"; } catch (error) {
+      log(deps, { event: "task_flow.resume_entry_failed", taskId: entry.taskId, error: error instanceof Error ? error.name : "unknown" });
+      skip.add(entry.taskId);
+      return "again";
+    }
+  }
   const task = await readTask(deps, entry.taskId);
   if (task?.queued === undefined || task.closedAt !== undefined) {
     await deps.store.transact([{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }, countDown(deps.companyId, developerId)]);

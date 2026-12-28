@@ -24,7 +24,7 @@ import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-m
 import { readTask } from "../core/task-flow/reads.js";
 import { proofSummaryOfTask, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
 import { pullRequestRecordOf } from "../core/build-step/records.js";
-import { askForSync } from "../core/branch-sync/human-activity.js";
+import { askForSyncAgain } from "../core/task-flow/retry.js";
 import { createMilestoneService, createRepositoryResolver, mergeTaskOf, recordPressMerge, sessionTimeline, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
@@ -61,7 +61,7 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
       loadTask: async (taskId) => { const record = await readTask(flow, taskId); return record === undefined ? undefined : mergeTaskOf(record, companyId); },
       recordedBase: async (workspaceId, repositoryId, number) => (await pullRequestRecordOf(flow, workspaceId, repositoryId, number))?.baseBranch,
       // PR-SYNC-1: the press that found the branch behind is a person's ask: no automatic wait holds it, and "suggest" counts it as the go-ahead.
-      requireSyncForMerge: async (task) => { await askForSync(store, task.taskId, now()); await wakeMergeTrackingForPerson(store, task.taskId, now()); },
+      requireSyncForMerge: async (task) => { await askForSyncAgain(flow, task.taskId, now()); await wakeMergeTrackingForPerson(store, task.taskId, now()); },
       // G1205-249: a pull request GitHub just merged is recorded as merged in the same request (the same commit tracking's pass makes), so the next read and the card say Merged without waiting for the webhook or the sweep.
       recordMerged: async (task, pullRequest) => { await recordPressMerge({ flow, milestones, timeline, companyId, log: (entry) => runtime.flow.deps.log?.(entry) }, task.taskId, pullRequest, now); },
     },
