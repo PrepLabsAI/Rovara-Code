@@ -475,15 +475,6 @@ describe("each pull request's commit is clean (review of #2243): a fault at any 
   it("leaves each head either as it was or with exactly the standing (and its Check) a clean job computes: never a standing from a partial read", async () => {
     const clean = await host({ repositories: ["app", "docs", "lib"] });
     await enrolAll(clean, ORG, [TASK_ID]);
-    // Every standing a clean job stores for a head. A task's pull requests are read one after another, so a head read before the others had changed is stored from their items as they stood (not ready), and stated again
-    // from the items as they are once the rest of the pass has changed them: a job that faults between the two leaves the first, which is a complete read too. Never a standing outside these.
-    const storedBy: Record<string, Set<string>> = {};
-    const put = clean.h.store.put.bind(clean.h.store);
-    clean.h.store.put = async (request) => {
-      const item = request.item as { entityType?: string; repositoryId?: string; standing?: { digest?: string } };
-      if (item.entityType === "ROVARA_CHECK" && typeof item.repositoryId === "string" && typeof item.standing?.digest === "string") (storedBy[item.repositoryId] ??= new Set()).add(item.standing.digest);
-      return await put(request);
-    };
     const counter = faulty(clean.h.store);
     counter.arm(Number.MAX_SAFE_INTEGER);
     await servicesOf(clean)["merge-tracking"].pass({ budgetMs: 20_000 });
@@ -499,7 +490,7 @@ describe("each pull request's commit is clean (review of #2243): a fault at any 
       const seen = await digests(w);
       for (const [repositoryId, head] of Object.entries(seen)) {
         const where = `fault at store call ${String(at)} of ${String(total)}: ${repositoryId}`;
-        if (head.standing !== undefined) expect([...(storedBy[repositoryId] ?? [])], where).toContain(head.standing);
+        if (head.standing !== undefined) expect(head.standing, where).toBe(want[repositoryId]!.standing);
         expect(head.checks > 0 ? head.standing !== undefined : true, where).toBe(true);
       }
     }
