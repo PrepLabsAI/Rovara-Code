@@ -1,7 +1,7 @@
 // Second review by another AI company: what the broker keeps on the TASK RECORD about it, and the writes that keep it. Nothing here touches the workflow snapshot: a second review is an ADDED opinion, so
 // its operation's result never reaches `submitWorkflowReview`, `reviewCleared`, the latest-review-for-candidate lookup, the pull request's Reviews section or `requireCrossCompanyReview`. It lives beside the workflow
 // (as `reviewSameModel` does), keyed by the candidate it is about.
-import { redactText, secondReviewModelKey, type AcceptedFindingRef, SECOND_REVIEW_RESULT_KEY, SecondOpinionSchema, SecondReviewResultSchema, secondReviewDidNotRunLine, secondReviewedByLine, ungatedBlockingFindings, type SecondOpinion, type SecondOpinionUnavailableReason, type SecondReviewChoice } from "@agentx/contracts";
+import { plainFindingText, redactText, secondReviewModelKey, type AcceptedFindingRef, SECOND_REVIEW_RESULT_KEY, SecondOpinionSchema, SecondReviewResultSchema, secondReviewDidNotRunLine, secondReviewedByLine, ungatedBlockingFindings, type SecondOpinion, type SecondOpinionUnavailableReason, type SecondReviewChoice } from "@agentx/contracts";
 import { z } from "zod";
 import { mergeWaitsForSecondReview, secondOpinionOf, secondOpinionPrLines, secondOpinionPrStatus, secondOpinionShownOn, secondOpinionUnavailable, secondReviewAcknowledgement, type SecondReviewPlan } from "./plan.js";
 
@@ -139,7 +139,7 @@ export function secondReviewTaskView(task: { secondOpinion?: unknown; secondRevi
   const kind = opinion.mode === "on" ? "Second review" : "Second opinion (not blocking)";
   return {
     lines: [`${kind} (${name}): ${String(blocking.length)} ${blocking.length === 1 ? "finding" : "findings"}${opinion.downgraded === undefined ? "" : ", shown as an opinion only because this model has not yet passed the replay check"}`,
-      ...blocking.slice(0, 5).map((finding) => `- ${plainLine(finding.text, 300)}`),
+      ...blocking.slice(0, 5).map((finding) => `- ${plainLine(plainFindingText(finding.text), 300)}`),
       // Which model reviewed and why (the default says how to change it).
       plainLine(secondReviewedByLine({ provider: report.provider, modelId: report.version, choice: opinion.choice, defaultChanged: opinion.defaultChanged }), 160)],
     needsAcknowledgement: false, acknowledged: false,

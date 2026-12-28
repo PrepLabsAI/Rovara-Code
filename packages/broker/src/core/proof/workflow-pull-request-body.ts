@@ -3,7 +3,7 @@
 // and the second-review module, lane L9) computes them. Selecting the approved plan, reading the proof inputs and publishing stay with the task flow.
 import { testStrengthPlainLines } from "./test-strength-lines.js";
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
-import { attributionBodyLines, clientNameOfRecord, prVerdictForCheck, workflowReviewsSawPartialDiff, hideEmailAddresses, redactText, type RovaraCheckVerdict, type WorkflowSnapshot, NOT_VERIFIED_WORDS, agentRerunOutcome, agentRerunSentence, workflowIsReviewOnly, planCardPlainLines, planSummaryLines, workflowFindingAccepted, reviewCleared, reviewNoteFindings, reviewGateOfReport, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
+import { plainFindingText, attributionBodyLines, clientNameOfRecord, prVerdictForCheck, workflowReviewsSawPartialDiff, hideEmailAddresses, redactText, type RovaraCheckVerdict, type WorkflowSnapshot, NOT_VERIFIED_WORDS, agentRerunOutcome, agentRerunSentence, workflowIsReviewOnly, planCardPlainLines, planSummaryLines, workflowFindingAccepted, reviewCleared, reviewNoteFindings, reviewGateOfReport, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX, inertEvidenceText, proofNotesSummaryOf } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
@@ -249,7 +249,7 @@ function reviewerNoteLines(workflow: WorkflowSnapshot): string[] {
   const where = (finding: { file?: string | undefined; line?: number | undefined }) => finding.file === undefined ? "" : ` (${inertPlanLine(redactText(finding.file))}${finding.line === undefined ? "" : `:${String(finding.line)}`})`;
   return [
     `Reviewer notes (not blocking, no change needed to merge): ${notes.length}`,
-    ...notes.slice(0, WORKFLOW_PULL_REQUEST_NOTES_LISTED).map(({ role, finding }) => `- [${role === "SECURITY" ? "security" : "code"}] ${inertPlanLine(redactText(finding.text).replace(/\s+/gu, " "))}${where(finding)}`),
+    ...notes.slice(0, WORKFLOW_PULL_REQUEST_NOTES_LISTED).map(({ role, finding }) => `- [${role === "SECURITY" ? "security" : "code"}] ${inertPlanLine(redactText(plainFindingText(finding.text)).replace(/\s+/gu, " "))}${where(finding)}`),
     ...(notes.length > WORKFLOW_PULL_REQUEST_NOTES_LISTED ? [`- and ${notes.length - WORKFLOW_PULL_REQUEST_NOTES_LISTED} more; see the task page`] : []),
   ];
 }
@@ -278,7 +278,7 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
     ...(accepted.length === 0 ? [] : [
       `Owner accepted ${accepted.length} review finding${accepted.length === 1 ? "" : "s"}:`,
       // Reviewer text and the owner's reason, each on one line, redacted and made inert for GitHub like a plan line.
-      ...accepted.slice(0, listed).map((finding) => `- [${finding.role === "SECURITY" ? "security" : "code"}] ${inertPlanLine(redactText(finding.text).replace(/\s+/gu, " "))} \u2014 accepted: ${inertPlanLine(redactText(finding.reason).replace(/\s+/gu, " "))}${acceptedBy?.[finding.fingerprint] === undefined ? "" : ` (by ${inertPlanLine(acceptedBy[finding.fingerprint]!)})`}`),
+      ...accepted.slice(0, listed).map((finding) => `- [${finding.role === "SECURITY" ? "security" : "code"}] ${inertPlanLine(redactText(plainFindingText(finding.text)).replace(/\s+/gu, " "))} \u2014 accepted: ${inertPlanLine(redactText(finding.reason).replace(/\s+/gu, " "))}${acceptedBy?.[finding.fingerprint] === undefined ? "" : ` (by ${inertPlanLine(acceptedBy[finding.fingerprint]!)})`}`),
       ...(accepted.length > listed ? [`- and ${accepted.length - listed} more; see the task page`] : []),
     ]),
     ...(partial ? [PULL_REQUEST_PARTIAL_REVIEW_LINE] : []),

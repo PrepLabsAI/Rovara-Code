@@ -4,7 +4,7 @@
 // limits as any other code fault. The same bypass in other code (the turn is used) is the final stop (`loginBypassStopped`): nothing is opened or updated, and a person decides. A build with no bypass drops the record.
 // Applies to every build, a fix round for an open pull request included: a push to a pull request is judged like its opening. The worker judges the commit it pushes again (worker/src/login-bypass-guard.ts), from Git
 // and not from this report, so a diff that could not be read here (`complete` is false) is still caught before anything leaves the machine. A diff that cannot be read here (cut short with no file shown, missing, failing its digest, or a read that threw) is HELD for a person (`loginBypassUnchecked`): it fails closed, never a pass. Only a host with no diff reader wired at all (no artifact store: no deployment, only a bare test host) leaves the change to that second look, logged.
-import { WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, LOGIN_BYPASS_FINDINGS_MAX, type LoginBypassFinding, type WorkflowLoginBypass, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, LOGIN_BYPASS_FINDINGS_MAX, loginBypassAnswerSaysNone, type LoginBypassFinding, type WorkflowLoginBypass, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
@@ -123,4 +123,16 @@ export function withLoginBypass(workflow: WorkflowSnapshot, record: WorkflowLogi
   if (record === undefined) return workflow;
   if (record === null) { const { loginBypass: _dropped, ...rest } = workflow; void _dropped; return WorkflowSnapshotSchema.parse(rest); }
   return WorkflowSnapshotSchema.parse({ ...workflow, loginBypass: record });
+}
+
+/**
+ * A review report without the findings that only say "no" to the sign-in question (`LOGIN-BYPASS: none`): the question asks for a finding only when there is a bypass, so a plain no is no finding. A report that held nothing else
+ * and was marked as having findings is a pass. Anything not certainly a no stays as the reviewer wrote it.
+ */
+export function withoutLoginBypassNones<T extends Record<string, unknown>>(report: T): T {
+  const findings = report["findings"];
+  if (!Array.isArray(findings)) return report;
+  const kept = findings.filter((finding) => !(typeof finding === "object" && finding !== null && typeof (finding as { text?: unknown }).text === "string" && loginBypassAnswerSaysNone(finding as { text: string; file?: unknown; line?: unknown })));
+  if (kept.length === findings.length) return report;
+  return { ...report, findings: kept, ...(kept.length === 0 && report["status"] === "FINDINGS" ? { status: "PASS" } : {}) };
 }

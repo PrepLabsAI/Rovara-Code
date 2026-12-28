@@ -1,7 +1,7 @@
 // Why a task is Blocked ("Needs a person"), in plain words, for the task read's `blocked` member (G1205-215, G1205-220): the failed check's name and the last lines of its output (secrets removed), a missing project secret as its own
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
 import {
-  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, outsidePlanNote, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, typedStopOf, stopOf, stopForReader, redactText, reviewCleared, rovaraWords,
+  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, plainFindingText, outsidePlanNote, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, typedStopOf, stopOf, stopForReader, redactText, reviewCleared, rovaraWords,
   spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswererNow, type TypedStop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { autoFixAskReasonSentence, type AutoFixAsk } from "../../developer/autofix-messages.js";
@@ -94,7 +94,7 @@ function reviewBlockFindings(workflow: WorkflowSnapshot): BlockedFinding[] {
     withoutRestatedFindings(findings).map((finding) => {
       const file = finding.file === undefined ? undefined : oneLine(finding.file, 200);
       return {
-        title: oneLine(finding.text, 160), role, ...(findingIsRisk(finding, role === "security" ? "SECURITY" : "CRITIC") ? { risk: true as const } : {}),
+        title: oneLine(plainFindingText(finding.text), 160), role, ...(findingIsRisk(finding, role === "security" ? "SECURITY" : "CRITIC") ? { risk: true as const } : {}),
         ...(file === undefined || file === "" ? {} : { file, ...(finding.line === undefined ? {} : { line: finding.line }) }),
       };
     }).filter((finding) => finding.title !== "");

@@ -360,6 +360,19 @@ describe("what a finished task teaches, per person", () => {
     return { sources, task, personId: principal.personId };
   }
 
+  it("a reviewer's answer about a changed test is taught in plain words, never as the marker a person would not understand", async () => {
+    const world = createFakeWorld();
+    const listed = await sourcesFor(world, [testOwnerPrincipal({ companyId: A }).personId]);
+    const item = (await world.store.get(taskKey(listed.task.taskId)))!;
+    const workflow = item["workflow"] as Record<string, unknown>;
+    const review = { operationId: randomUUID(), candidateDigest: "c".repeat(64), role: "CRITIC", provider: "anthropic", version: "claude-opus-5-5", status: "FINDINGS", readOnly: true, recordedAt: "2026-12-27T10:00:00.000Z",
+      findings: [{ text: "TEST-CHANGE-NO: test/notes.test.js :: the assertion was deleted", origin: "INTRODUCED" }] };
+    await world.store.put({ item: { ...item, workflow: { ...workflow, reviews: [review] } } });
+    const read = await listed.sources.source.read({ workspaceId: A, taskId: listed.task.taskId });
+    const spans = (read?.facts.rest.spans ?? []).filter((span) => span.kind === "review_finding").map((span) => span.text);
+    expect(spans).toEqual(["The changed test `test/notes.test.js` does not follow from the request: the assertion was deleted."]);
+  });
+
   it("the request is its person's: a member's words are a member's, a person off the roster is an outsider, and an erased person's task teaches nothing", async () => {
     const memberWorld = createFakeWorld();
     const member = await sourcesFor(memberWorld, []);

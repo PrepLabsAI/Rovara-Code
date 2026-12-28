@@ -1,11 +1,12 @@
 import { NOT_FIXED_LEAD } from "./finding-restatement.js";
 import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { E2E_PROJECT_CHECK_ID } from "./e2e.js";
+import { testChangeSentenceOf } from "./test-changes.js";
 import {
   E2E_APPLICATION_SEND_BACK_CODES, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_EVIDENCE_INCOMPLETE_PREFIX, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX,
   WORKFLOW_APPLICATION_ROUND_REFUSED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_RENEWED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, WORKFLOW_AUTO_ACTION_LIMIT,
   rovaraWords, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_SEND_BACK_LIMIT, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE,
-  WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, BASE_MERGED_RETRIES_PER_DAY, baseMergedRetriesToday, blockingFindings, isCandidateCaptureBlockReason, openSecondReviewFindings, workflowApplicationEvidenceCodes, workflowAutoFixCounts, workflowAutoSpendRefusal, workflowCheckResultBroken,
+  WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, BASE_MERGED_RETRIES_PER_DAY, baseMergedRetriesToday, blockingFindings, isCandidateCaptureBlockReason, openSecondReviewFindings, workflowApplicationEvidenceCodes, workflowAutoFixCounts, workflowAutoSpendRefusal, workflowCheckResultBroken, unansweredTestChangeList,
   type WorkflowAutoSpend, type WorkflowSnapshot,
 } from "./task-workflow-node.js";
 
@@ -292,6 +293,15 @@ function verifySignals(workflow: WorkflowSnapshot, facts: AutoFixFacts): Signal[
 /** Why a review did not qualify, as a retry can fix it: a run that stopped, timed out or returned nothing. Any other reason (a changed candidate, a missing diff) needs a person. */
 const TRANSIENT_REVIEW_FAILURES: readonly string[] = ["TIMEOUT", "SESSION_FAILED", "INTERRUPTED", "RESPONSE_MISSING"];
 
+/** What one stored review of this code says about why the task stopped: findings (the coder's), findings that only say a changed test could not be checked (a person's), a run that failed (a retry, or a person's). */
+function oneReviewSignals(review: NonNullable<WorkflowSnapshot["reviews"]>[number], workflow: WorkflowSnapshot): Signal[] {
+  const blocking = blockingFindings(review, workflow.acceptedFindings);
+  // A finding that only says Rovara could not check a changed test is not a fault of the code: new code does not answer it, so the coder is not sent back for it; a person decides (accept it, or send it back).
+  if (blocking.length > 0) return [blocking.every((finding) => testChangeSentenceOf(finding.text)?.kind === "unchecked") ? person("review-unusable") : code("review-findings")];
+  if (review.status !== "FAILED" && review.status !== "INTERRUPTED" && review.status !== "UNKNOWN") return [];
+  return [review.usageUnrecorded !== true && review.failureReason !== undefined && TRANSIENT_REVIEW_FAILURES.includes(review.failureReason) ? transient("review-run-failed") : person("review-unusable")];
+}
+
 function reviewSignals(workflow: WorkflowSnapshot): Signal[] {
   const signals: Signal[] = [];
   const current = workflow.candidate?.digest;
@@ -303,12 +313,9 @@ function reviewSignals(workflow: WorkflowSnapshot): Signal[] {
   if (current === undefined) return signals;
   // SR-1: the second review (another AI company, switch `cr`, `on`) blocked a review that passed: new code fixes it, so it is a code failure like the first review's findings, and counts in the same send-back limit.
   if (workflow.blockReason === SECOND_REVIEW_BLOCK_REASON) signals.push(code("review-findings"));
-  for (const review of (workflow.reviews ?? []).filter((entry) => entry.candidateDigest === current)) {
-    if (blockingFindings(review, workflow.acceptedFindings).length > 0) signals.push(code("review-findings"));
-    else if (review.status === "FAILED" || review.status === "INTERRUPTED" || review.status === "UNKNOWN") {
-      signals.push(review.usageUnrecorded !== true && review.failureReason !== undefined && TRANSIENT_REVIEW_FAILURES.includes(review.failureReason) ? transient("review-run-failed") : person("review-unusable"));
-    }
-  }
+  for (const review of (workflow.reviews ?? []).filter((entry) => entry.candidateDigest === current)) signals.push(...oneReviewSignals(review, workflow));
+  // A person accepted the other findings but a changed test is still unanswered: the code review is asked again (the one automatic retry), as for any review that gave no answer.
+  if (signals.length === 0 && unansweredTestChangeList(workflow).length > 0) signals.push(transient("review-run-failed"));
   return signals;
 }
 
