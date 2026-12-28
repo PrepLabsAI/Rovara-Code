@@ -6,12 +6,11 @@
 // Two verdicts, never one: Rovara's own eval word keeps its own rule; this line says what the customer's CI said and nothing else. No model reads anything here; the line is fixed words, numbers and a plain
 // https address (the check's name, a test's name and a failure text are never printed).
 import {
-  MarkedCheckEntrySchema, change, evalCiLine, when,
-  type ChangeRequestRef, type CheckRunner, type CiEvidenceSettings, type CodeHost, type DocumentStore, type EvalCheck, type EvalCiResult, type HostScope, type MarkedCheck, type MergeTrackingItem, type OrgId,
+  MarkedCheckEntrySchema, evalCiLine,
+  type ChangeRequestRef, type CheckRunner, type CiEvidenceSettings, type EvalCheck, type EvalCiResult, type HostScope, type MarkedCheck, type MergeTrackingItem, 
   type PipelineReportParser, type ReadBudget, type ChangeRequestStatus,
 } from "@agentx/contracts";
-import { pullRequestRecordKey, pullRequestRecordOf } from "../build-step/records.js";
-import { workspaceKeys } from "../task-flow/workspace-location.js";
+import { changeDescription, pushDescription, type DescriptionSink } from "../build-step/description-text.js";
 import { withEvalCiLine } from "../proof/pull-request-body.js";
 import { REPORT_TRIES_MAX, isPassLimit, observeMarked, reportsOn, withReports, type MarkedEntry } from "./tracking.js";
 import { waitCapMs } from "./marked-checks.js";
@@ -29,38 +28,22 @@ export function evalResultOf(entry: MarkedEntry | undefined): EvalCiResult | und
 }
 
 
-export interface EvalDescriptionSink {
-  host: Pick<CodeHost, "getChangeRequest" | "updateChangeRequest">;
-  store: DocumentStore;
-  companyId: OrgId;
-  workspaceId: string;
-  repositoryId: string;
-  number: number;
-  ref: ChangeRequestRef;
-  scope: HostScope;
-  budget?: ReadBudget | undefined;
-  now: () => number;
-}
+export interface EvalDescriptionSink extends Omit<DescriptionSink, "beforeRequest"> { budget?: ReadBudget | undefined }
 
 /**
- * Makes the pull request's description say `line` (or nothing, for undefined) under the verdict's "Proven" line. Only that one line of Rovara's own is touched (`withEvalCiLine`): the person's words and the rest of
- * the block stay. A description Rovara wrote and nobody edited is also kept in step in the pull request's record (so the next rewrite does not take it for a person's edit); one a person edited is left as its
- * record has it. Returns what happened; a host that refuses is the caller's to log. A pass limit is thrown.
+ * Makes the pull request's description say `line` (or nothing, for undefined) under the verdict's "Proven" line. Only that one line of Rovara's own is touched (`withEvalCiLine`), also in a description a person edited: their words and the
+ * rest of the block stay. It goes through the one way a description is changed (`description-text.ts`). Returns what happened; a host that refuses is the caller's to log. A pass limit is thrown.
  */
 export async function writeEvalDescription(sink: EvalDescriptionSink, line: string | undefined): Promise<"written" | "same" | "no_block" | "not_open"> {
-  sink.budget?.beforeRequest();
-  const now = await sink.host.getChangeRequest(sink.ref, sink.scope);
-  if (now.state !== "open") return "not_open";
-  const next = withEvalCiLine(now.body, line);
-  if (next.kind !== "changed") return next.kind;
-  const record = await pullRequestRecordOf({ store: sink.store, companyId: sink.companyId }, sink.workspaceId, sink.repositoryId, sink.number);
-  sink.budget?.beforeRequest();
-  await sink.host.updateChangeRequest(sink.ref, { body: next.body }, sink.scope);
-  if (record !== undefined && record.body === now.body) {
-    const key = pullRequestRecordKey((await workspaceKeys({ store: sink.store, companyId: sink.companyId }, sink.workspaceId)).workspaceKey, sink.repositoryId, sink.number);
-    await sink.store.update({ key, ops: [change.set("body", next.body), change.set("updatedAt", new Date(sink.now()).toISOString())], condition: when.eq("body", record.body) });
-  }
-  return "written";
+  const target: DescriptionSink = { ...sink, beforeRequest: () => sink.budget?.beforeRequest() };
+  const withLine = (body: string): string => {
+    const next = withEvalCiLine(body, line);
+    return next.kind === "changed" ? next.body : body;
+  };
+  const record = await changeDescription(target, (now) => (withLine(now.body) === now.body ? undefined : { body: withLine(now.body) }));
+  const pushed = await pushDescription(target, { openOnly: true, ownLine: withLine });
+  if (pushed === "written" || pushed === "not_open") return pushed;
+  return record !== undefined && withEvalCiLine(record.body, line).kind === "no_block" ? "no_block" : "same";
 }
 
 export interface EvalCiPass {

@@ -113,12 +113,12 @@ function settledByParts(checkId: string, row: SettledRow, parts: readonly string
 }
 
 /**
- * Sets aside the doubted checks of a row that need not hold it, and returns the note that says so (none when nothing was). `tableWithout` is the table built without the given checks. A doubt that still holds a part holds every requirement
+ * Sets aside the doubted checks of a row that need not hold it, and returns the note that says so (none when nothing was). `tableWithout` is the table built without the given checks (absent: no doubt is decided here). A doubt that still holds a part holds every requirement
  * above it, and one that is not set aside keeps the row from Proven, as before.
  */
-export function settleDoubts(passes: readonly RowPass[], row: SettledRow, settled: SettledDoubts, tableWithout: (checkIds: ReadonlySet<string>) => ReviewedTable): string[] {
+export function settleDoubts(passes: readonly RowPass[], row: SettledRow, settled: SettledDoubts, tableWithout: ((checkIds: ReadonlySet<string>) => ReviewedTable) | undefined): string[] {
   const doubted = passes.filter((pass) => pass.doubted);
-  const aside = row.proven && doubted.length > 0 ? liftedOf(doubted, row, settled, tableWithout) : [];
+  const aside = tableWithout !== undefined && row.proven && doubted.length > 0 ? liftedOf(doubted, row, settled, tableWithout) : [];
   const lifted = new Set(aside.map((pass) => pass.checkId));
   for (const { item } of aside) {
     delete item.notProvenReason;
