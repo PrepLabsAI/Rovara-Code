@@ -45,6 +45,7 @@ import {
   type ReadyHold,
   type PipelineReportParser,
   type TransactItem,
+  type UpdateOp,
   type WorkflowSnapshot,
 } from "@agentx/contracts";
 import {
@@ -921,6 +922,15 @@ function resumeAtOf(deps: Pick<MergeTrackingDependencies, "jobProgress">, at: nu
   return at + (before !== undefined && after !== undefined && after.commits > before.commits ? 1 : 0);
 }
 
+/** Whether the pull requests before the cursor a pass resumes at (`resumeAt`, past the first) were left stated from items that a pull request read after them has since changed (`since`). */
+const staleBefore = (resumeAt: number | undefined, since: boolean): boolean => resumeAt !== undefined && resumeAt > 0 && since;
+
+/** What moves the row's cursor to `value` and its "left stated from old items" flag to `changedBefore`: only what differs. */
+function cursorOps(row: Record<string, unknown> | undefined, value: number, changedBefore: boolean): UpdateOp[] {
+  const flagged = row?.["trackingChanged"] === true;
+  return [...((row?.["trackingCursor"] ?? 0) === value ? [] : [change.set(["trackingCursor"], value)]), ...(flagged === changedBefore ? [] : [changedBefore ? change.set(["trackingChanged"], true) : change.remove("trackingChanged")])];
+}
+
 export async function trackTask(deps: MergeTrackingDependencies, taskId: string): Promise<TrackOutcome> {
   const first = await deps.loadTask(taskId);
   if (first === undefined || first.closedAt !== undefined || first.releasedAt !== undefined || first.orgId === undefined || !tracksMerge(first.workflow)) {
@@ -945,7 +955,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
   // A pass cut after a pull request changed leaves the ones before the cursor stated from the items as they were: `trackingChanged` (only where the cursor is past the first pull request) carries that to the pass that resumes, which then says the task changed and is read again from the start.
   const carried = row?.["trackingChanged"] === true;
   const setCursor = async (value: number, changedBefore: boolean): Promise<void> => {
-    const ops = [...((row?.["trackingCursor"] ?? 0) === value ? [] : [change.set(["trackingCursor"], value)]), ...(carried === changedBefore ? [] : [changedBefore ? change.set(["trackingChanged"], true) : change.remove("trackingChanged")])];
+    const ops = cursorOps(row, value, changedBefore);
     if (row === undefined || ops.length === 0) return;
     await (deps.cursorStore ?? deps.store).update({ key: rowKey, ops, condition: when.present() }).catch(() => undefined);
   };
@@ -958,7 +968,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
       return await step();
     } catch (error) {
       const resume = resumeAtOf(deps, cursor + position, before, error);
-      if (resume !== undefined) await setCursor(resume, resume > 0 && (changed || carried || resume > cursor + position));
+      if (resume !== undefined) await setCursor(resume, staleBefore(resume, changed || carried || resume > cursor + position));
       throw error;
     }
   };
@@ -996,9 +1006,9 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     if (one.acted || cutAt !== undefined) break;
   }
   const resumeAt = cutAt !== undefined && cutAt < listed.length ? cutAt : undefined;
-  await setCursor(resumeAt ?? 0, resumeAt !== undefined && resumeAt > 0 && (changed || carried));
+  await setCursor(resumeAt ?? 0, staleBefore(resumeAt, changed || carried));
   // The pass that finishes what a cut one left says so when that one changed a pull request (once: the flag is gone), so the ones before the cursor are read again.
-  if (resumeAt === undefined && carried) changed = true;
+  changed ||= resumeAt === undefined && carried;
   // The replies a landed push of an automatic comment fix left to send: a courtesy, so a failure is logged and never fails the pass (a rate limit goes up to the sweep).
   if (deps.sendFeedbackReplies !== undefined) {
     const fresh = await deps.loadTask(taskId);
@@ -1047,6 +1057,16 @@ async function decisionItemsOf(deps: MergeTrackingDependencies, task: { taskId: 
   return next === undefined || deps.decisionItems === undefined ? [] : await deps.decisionItems(task, task.workflow, next);
 }
 
+/**
+ * The pull request's stored tracking item. One that is stored and does not read is never replaced (its clocks and CI facts would be lost): the pass fails as it always did, and one log line names the task.
+ */
+async function readPriorItem(deps: Pick<MergeTrackingDependencies, "store" | "log">, task: { taskId: string; orgId: OrgId }, pullRequest: { repositoryId: string; number: number }): Promise<MergeTrackingItem | undefined> {
+  const stored = await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number);
+  const read = trackingItemOf(stored, task.orgId, task.taskId);
+  if (stored !== undefined && read === undefined) deps.log?.("merge_tracking.item_unreadable", { taskId: task.taskId, number: pullRequest.number });
+  return read;
+}
+
 async function trackOne(
   deps: MergeTrackingDependencies,
   task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId },
@@ -1077,10 +1097,7 @@ async function trackOne(
   const status = withoutOwnRovaraCheck(rawStatus, ownSource);
   if (status.id !== String(pullRequest.number)) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub answered for another pull request");
   seen.requestedReviewerIds = status.requestedReviewerIds ?? [];
-  const priorStored = await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number);
-  const priorRead = trackingItemOf(priorStored, task.orgId, task.taskId);
-  // A stored item that does not read is never replaced (its clocks and CI facts would be lost): the pass fails as it always did, and the log names the task.
-  if (priorStored !== undefined && priorRead === undefined) deps.log?.("merge_tracking.item_unreadable", { taskId: task.taskId, number: pullRequest.number });
+  const priorRead = await readPriorItem(deps, task, pullRequest);
   // One lookup for each person a pass asks about, whoever asks (the reviews, or the rule for a feedback round): the answer carries the permission and, where GitHub says it, the kind of account.
   const standingOn = async (repositoryId: string, login: string): Promise<RepositoryStanding> => {
     // The repository of this pull request is known; another repository of the task is looked up as the task's project pins it.

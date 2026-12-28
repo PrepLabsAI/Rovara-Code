@@ -6,7 +6,7 @@
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
 import {
   INDEX_EXPIRY_ATTRIBUTE, MergeTrackingItemSchema, ReadyHoldSchema, change, mergeTrackingKey, prHeadKey, queryAll, when,
-  type Condition, type DocumentStore, type MergeTrackingItem, type OrgId, type ReadyHold, type StoredDocument, type TransactItem, type WorkflowSnapshot,
+  type DocumentStore, type MergeTrackingItem, type OrgId, type ReadyHold, type StoredDocument, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 
 /** A plain JSON document: no `undefined` member anywhere (the port refuses one). */

@@ -135,7 +135,7 @@ describe("afterReopening", () => {
     orgId: "org_testaaaaaaaaaaaaaaaa", taskId: TASK_ID, repositoryId: "app", number: 1, headSha: HEAD, draft: true, state: "closed", baseBranch: "main", ci: "pending", ciBasis: "all_checks", checksEverSeen: false, failingChecks: [],
     review: "not_requested", branch: "up_to_date", headByRovara: false, nudges: { count: 0 }, syncs: { day: "2026-11-09", count: 0 }, version: 3, decisionDigest: "d", observedAt: AT,
     ciMissingSince: AT, ciMarkedSince: AT, ciEvalSince: AT, ciUnreadableSince: AT, ...over,
-  } as MergeTrackingItem);
+  });
   const open = { state: "open" as const, headRevision: HEAD };
 
   it("drops each of the four clocks of the first life, and keeps everything else on the row", () => {

@@ -36,13 +36,13 @@ async function world(options: { count?: number; bytes?: number; promptRuns?: num
   await store.put({ item: { ...taskKey(TASK_ID), entityType: "DEVELOPER_TASK", taskId: TASK_ID, companyId: ORG, orgId: ORG, ownerKey: OWNER, workspaceId: WORKSPACE, workflow: { revision: 5, candidate: { digest: CANDIDATE } } } });
   await store.put({ item: { ...taskKey(OTHER_TASK), entityType: "DEVELOPER_TASK", taskId: OTHER_TASK, companyId: ORG, orgId: ORG, ownerKey: OWNER, workspaceId: "ws-2", workflow: { revision: 2, candidate: { digest: "c".repeat(64) } } } });
   const objects = new Map<string, Uint8Array>();
-  const operation = async (id: string, workspace: string, at: string, promptChecks: boolean) => store.put({ item: { pk: workspacePartition(ORG, workspace), sk: `OPERATION#${id}`, id, createdAt: at, status: "SUCCEEDED", dispatch: { payload: promptChecks ? { promptChecks: { mode: "run" } } : {} }, pad: "x".repeat(options.bytes ?? 11_000) } as never });
+  const operation = async (id: string, workspace: string, at: string, promptChecks: boolean) => store.put({ item: { pk: workspacePartition(ORG, workspace), sk: `OPERATION#${id}`, id, createdAt: at, status: "SUCCEEDED", dispatch: { payload: promptChecks ? { promptChecks: { mode: "run" } } : {} }, pad: "x".repeat(options.bytes ?? 11_000) } });
   for (let index = 0; index < (options.count ?? 160); index += 1) await operation(`op${String(index).padStart(4, "0")}`, WORKSPACE, `2026-11-${String(1 + (index % 28)).padStart(2, "0")}T10:00:00.000Z`, index < (options.promptRuns ?? 0));
   const artifacts = { get: async (key: string) => objects.get(key) };
   const saveArtifact = async (operationId: string, passes: number) => {
     const objectKey = `private/${OWNER}/${WORKSPACE}/${operationId}/${PROMPT_CHECKS_ARTIFACT}`;
     objects.set(objectKey, new TextEncoder().encode(JSON.stringify(artifactOf(passes))));
-    await store.put({ item: { pk: workspacePartition(ORG, WORKSPACE), sk: `ARTIFACT#${operationId}#${PROMPT_CHECKS_ARTIFACT}`, objectKey } as never });
+    await store.put({ item: { pk: workspacePartition(ORG, WORKSPACE), sk: `ARTIFACT#${operationId}#${PROMPT_CHECKS_ARTIFACT}`, objectKey } });
   };
   // What the store was asked: the pages of the workspace's operation list.
   const asked = { pages: 0, bytes: 0 };
@@ -53,7 +53,7 @@ async function world(options: { count?: number; bytes?: number; promptRuns?: num
     return page;
   };
   const task = { ownerKey: OWNER, workspaceId: WORKSPACE, companyId: ORG, taskId: TASK_ID };
-  const read = (rowStore = rowTaskReads(store)) => promptChecksOfTask({ companyId: ORG, store: rowStore, artifacts } as never, task as never, CANDIDATE);
+  const read = (rowStore = rowTaskReads(store)) => promptChecksOfTask({ companyId: ORG, store: rowStore, artifacts }, task, CANDIDATE);
   return { store, asked, task, read, saveArtifact, operation, artifacts };
 }
 
@@ -85,14 +85,14 @@ describe("the operation list a merge job reads for a task's proof", () => {
     const rowStore = rowTaskReads(w.store);
     await inRowRead(async () => {
       const first = await w.read(rowStore);
-      expect(first?.cases[0]?.new.passes).toBe(0);
+      expect(first?.cases[0]?.new?.passes).toBe(0);
       expect(w.asked.pages).toBe(2);
       // A new run of the checks: its operation is made with a write of the task at a higher revision. The next read lists again and finds it (the newest run for this code wins).
       await w.operation("op9999", "ws-1", "2026-12-30T10:00:00.000Z", true);
       await w.saveArtifact("op9999", 3);
       await w.store.update({ key: taskKey(TASK_ID), ops: [change.set(["workflow", "revision"], 6)] });
       const second = await w.read(rowStore);
-      expect(second?.cases[0]?.new.passes).toBe(3);
+      expect(second?.cases[0]?.new?.passes).toBe(3);
       expect(w.asked.pages).toBe(4);
       // The same revision again: no more pages.
       await w.read(rowStore);
@@ -106,7 +106,7 @@ describe("the operation list a merge job reads for a task's proof", () => {
     await inRowRead(async () => {
       expect(await w.read(rowStore)).toBeUndefined();
       await w.saveArtifact("op0000", 3);
-      expect((await w.read(rowStore))?.cases[0]?.new.passes).toBe(3);
+      expect((await w.read(rowStore))?.cases[0]?.new?.passes).toBe(3);
       expect(w.asked.pages).toBe(1);
     });
   });
@@ -116,7 +116,7 @@ describe("the operation list a merge job reads for a task's proof", () => {
     const rowStore = rowTaskReads(w.store);
     await inRowRead(async () => {
       await w.read(rowStore);
-      await rowStore.put({ item: { pk: workspacePartition(ORG, WORKSPACE), sk: "OPERATION#opNew", id: "opNew", createdAt: "2026-12-30T10:00:00.000Z", dispatch: { payload: {} } } as never });
+      await rowStore.put({ item: { pk: workspacePartition(ORG, WORKSPACE), sk: "OPERATION#opNew", id: "opNew", createdAt: "2026-12-30T10:00:00.000Z", dispatch: { payload: {} } } });
       await w.read(rowStore);
       expect(w.asked.pages).toBe(2);
       await w.store.update({ key: taskKey(TASK_ID), ops: [change.set(["workflow", "candidate", "digest"], "d".repeat(64))] });
@@ -130,7 +130,7 @@ describe("the operation list a merge job reads for a task's proof", () => {
     for (let index = 0; index < 5; index += 1) await w.operation(`other${String(index)}`, "ws-2", "2026-11-05T10:00:00.000Z", true);
     const rowStore = rowTaskReads(w.store);
     const otherTask = { ownerKey: OWNER, workspaceId: "ws-2", companyId: ORG, taskId: OTHER_TASK };
-    const readOther = () => promptChecksOfTask({ companyId: ORG, store: rowStore, artifacts: w.artifacts } as never, otherTask as never, "c".repeat(64));
+    const readOther = () => promptChecksOfTask({ companyId: ORG, store: rowStore, artifacts: w.artifacts }, otherTask, "c".repeat(64));
     // Two rows of one job, run at once: each has its own share.
     await Promise.all([inRowRead(async () => { await w.read(rowStore); await w.read(rowStore); }), inRowRead(async () => { await readOther(); await readOther(); })]);
     expect(w.asked.pages).toBe(2);
@@ -162,7 +162,7 @@ describe("one hourly merge job of a task with 160 operations (the beta case)", (
     await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set(["ownerKey"], OWNER)] });
     await w.h.store.transact(mergeDueMoveItems({ companyId: ORG, taskId: TASK_ID, fromSk: undefined, to: { band: "T", atMs: 0 } }).items);
     await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true, at: w.clock.ms } });
-    for (let index = 0; index < 160; index += 1) await w.h.store.put({ item: { pk: workspacePartition(ORG, WORKSPACE), sk: `OPERATION#op${String(index).padStart(4, "0")}`, id: `op${String(index).padStart(4, "0")}`, createdAt: "2026-11-05T10:00:00.000Z", status: "SUCCEEDED", pad: "x".repeat(11_000) } as never });
+    for (let index = 0; index < 160; index += 1) await w.h.store.put({ item: { pk: workspacePartition(ORG, WORKSPACE), sk: `OPERATION#op${String(index).padStart(4, "0")}`, id: `op${String(index).padStart(4, "0")}`, createdAt: "2026-11-05T10:00:00.000Z", status: "SUCCEEDED", pad: "x".repeat(11_000) } });
     let pages = 0;
     const query = w.h.store.query.bind(w.h.store);
     w.h.store.query = async (request) => { if (typeof request.sk === "object" && "prefix" in request.sk && request.sk.prefix === "OPERATION#") pages += 1; return await query(request); };
