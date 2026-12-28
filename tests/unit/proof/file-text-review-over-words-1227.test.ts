@@ -76,6 +76,8 @@ const LIFTED = [
   "README.md lists the endpoints and the routes each one serves.",
   "README.md names the status route.",
   "The README has a section for new users and customers.",
+  "docs/limits.md names the endpoint and the user it is for.",
+  "The CHANGELOG lists every new endpoint.",
 ];
 // Documents whose words say an ACTION (returns, fails, when ...): the words keep their reading even beside a confirmed review.
 const ACTING = [
@@ -100,6 +102,17 @@ const BEHAVIOUR_LIKE = [
   "The section for signed-in users lists their orders.",
   "The users page lists every user and the endpoint behind it.",
   "The dashboard route renders the order totals.",
+  // A document only MENTIONED (or no document the subject): the review's word may not lift these, found by review of the first version.
+  "The endpoint rejects a fourth attempt, as described in docs/limits.md.",
+  "The api validates the token and the README lists it.",
+  "Each user is limited to three attempts, as docs/policy.md says.",
+  "The markdown preview bolds the user's text.",
+  "The guide greets the user by name.",
+  "The docs endpoint is served at /docs with an entry per route.",
+  "docs/api.md is generated with every endpoint of the service.",
+  "templates/welcome.md goes out to every new user.",
+  "Users sign in with their email, and README.md mentions it.",
+  "The CHANGELOG notes the new endpoint for orders.",
 ];
 
 describe("the words' list does not overrule a text review that confirmed and passed, and nothing else changes", () => {
@@ -252,7 +265,8 @@ describe("the words' reading of a reviewed row, over generated sentences", () =>
       if (now !== old) {
         count.changed += 1;
         // `ACTION` also holds "request"/"error"... words the list calls action: a changed sentence must hold none of the oracle's action words, and must name a document.
-        if (ACTION.test(text.replace(/\b(?:new-user|users?|customers?|visitors?|endpoints?|routes?|API)\b/giu, " ")) || !DOCUMENT.test(text)) count.oracleDisagrees += 1;
+        const documentSubject = /^(?:the\s+)?(?:readme(?:\.md)?|contributing(?:\.md)?|changelog|docs|guide)\s+(?:has|gains|lists|names|contains|holds|says|answers)\b/iu.test(text) || /^[\w.-]+\.md\s+(?:has|gains|lists|names|contains)\b/iu.test(text);
+        if (ACTION.test(text.replace(/\b(?:new-user|users?|customers?|visitors?|endpoints?|routes?|API)\b/giu, " ")) || !DOCUMENT.test(text) || !documentSubject) count.oracleDisagrees += 1;
       }
     }
     if (process.env["COMPARE_OUT_WORDS"] !== undefined) writeFileSync(process.env["COMPARE_OUT_WORDS"], JSON.stringify(count));

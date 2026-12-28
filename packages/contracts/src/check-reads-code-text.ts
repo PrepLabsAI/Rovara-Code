@@ -103,15 +103,18 @@ export function requirementIsAboutFileText(text: string): boolean {
   return !saysBehaviour(subject);
 }
 
+/** The document itself is the SUBJECT and it HOLDS text: "README.md gains a section ...", "The README lists ...", "docs/limits.md names ...". A document only mentioned later in the sentence ("..., as described in docs/limits.md") is not. */
+const DOCUMENT_HOLDS = /^\s*(?:the\s+|a\s+)?(?:(?:[\w.-]+\/)*[\w.-]+\.(?:md|mdx|rst|txt|adoc)|readme|contributing|changelog|docs|documentation|guide|wiki)\s+(?:file\s+)?(?:has|gains|holds|contains|includes|lists|names|says|answers)\b/iu;
+
 /**
- * OP-RULES 1227 (owner B, H3): whether a requirement a row's independent text review CONFIRMED as file text may be read as about text although the words' list (`requirementIsAboutFileText`) finds a behaviour word in it: only when it
- * names a document (a README, docs, a guide, a .md file) AND every behaviour word it finds merely names something (a user, a customer, an endpoint, a route: "README.md gains a section answering three new-user questions"). A word that
- * says an action (can, returns, shows, clicks, when, runs ...) keeps the words' reading, and so does a requirement that names no document ("the section for signed-in users lists their orders" is a page): a requirement about what a
- * page or a program does is never provable by reading a file because a reviewer called it text. The caller uses it only for such a row, and beside `requirementIsAboutFileText`, never instead of it.
+ * OP-RULES 1227 (owner B, H3): whether a requirement that a row's independent text review CONFIRMED as file text and passed may be read as about text although the words' list (`requirementIsAboutFileText`) finds a behaviour word in it.
+ * Only when a document is the SUBJECT and holds text (`DOCUMENT_HOLDS`) AND every behaviour word the sentence holds merely names something (a user, a customer, an endpoint, a route: "README.md gains a section answering three
+ * new-user questions"). An action word (can, returns, shows, clicks, when, runs, serves ...) keeps the words' reading, and so does a requirement whose subject is not a document, or that only mentions one. The review can still be wrong
+ * about a requirement it is shown: this narrows what its word may lift, it does not make the review infallible. The caller uses it beside `requirementIsAboutFileText`, and only for a row whose review confirmed and passed.
  */
 export function requirementIsAboutFileTextBeyondNames(text: string): boolean {
   const subject = subjectOf(text.replace(/(['"`])[^'"`]*\1/gu, " "));
-  return NAMES_DOCUMENT.test(subject) && !ACTION_WORDS.test(plainWordsOf(subject));
+  return DOCUMENT_HOLDS.test(subject) && !ACTION_WORDS.test(plainWordsOf(subject));
 }
 
 /** Words that say a file HOLDS, ENDS WITH or LACKS some text, or that a line is added to it: the shape of a requirement the built-in file check proves. */
