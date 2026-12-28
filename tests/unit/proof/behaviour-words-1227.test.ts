@@ -2,7 +2,7 @@
 // with an untagged plan and no review at all. The words that say what a program DOES (works, serves, prints, rejects, limits, accepts, allows, locks ...) are now behaviour words, and the whole requirement is read, not only the first 300
 // characters. Texts are made up. Each group names what it kills.
 import { describe, expect, it } from "vitest";
-import { requirementIsAboutFileText } from "@agentx/contracts";
+import { requirementIsAboutFileText, requirementIsAboutFileTextBeyondNames, textRequirementFiles } from "@agentx/contracts";
 import { build } from "../../support/file-text-world-1227.js";
 
 // Said as behaviour now: each holds a word that says what a program does.
@@ -33,6 +33,8 @@ const DOCUMENT = [
   "The existing README content stays as it is, including the title and the command block.",
   "The README explains how to start the app.",
   "The CHANGELOG has an entry for version 2.1.0.",
+  // A word inside a file's own name says nothing of what a program does.
+  "docs/limits.md names the three plans.",
 ];
 
 describe("the words of what a program does are behaviour words", () => {
@@ -44,6 +46,32 @@ describe("the words of what a program does are behaviour words", () => {
   // Kills: a word added that costs an honest document row (the replay of 483 plan texts lost none).
   it.each(DOCUMENT)("%s: still read as text", (text) => {
     expect(requirementIsAboutFileText(text)).toBe(true);
+  });
+
+  // Kills: these words put in the shared list: a row about a comment then stopped being a text row, was read as an implementation detail, and its parent became Proven while the row itself was still unproven.
+  it.each([
+    ["The docstring in src/main/java/Echo.java lists the formats it accepts.", "src/main/java/Echo.java"],
+    ["A comment in src/lock.ts covers how the parser works.", "src/lock.ts"],
+    ["A comment in src/lock.ts covers the lock order.", "src/lock.ts"],
+    ["The constant MAX_TRIES in src/limits.ts holds the limit.", "src/limits.ts"],
+  ])("%s: still a requirement about the text of that file, which decides its parent", (text, file) => {
+    expect(textRequirementFiles(text)).toEqual([file]);
+  });
+
+  // Kills: an honest row about a document refused even after its text review confirmed and passed it.
+  it.each(["README.md lists the limits of the free plan.", "The README has a How it works section.", "The CHANGELOG has an entry about the lock file."])("%s: not proven by the words alone, but a passed text review may prove it", (text) => {
+    expect(requirementIsAboutFileText(text)).toBe(false);
+    expect(build(text, "none").status).not.toBe("proven");
+    expect(requirementIsAboutFileTextBeyondNames(text)).toBe(true);
+    expect(build(text, "confirmed").status).toBe("proven");
+  });
+
+  // Kills: a page of the product, or a second sentence, lifted by a text review (and the document read anywhere but at the start of the sentence).
+  it.each([
+    "The wiki has a user picker.", "The guide answers a user in under two seconds.", "The docs has a route for each user.",
+    "The README has a section for each endpoint; the endpoint refuses a bad token.", "The endpoint README has a badge.",
+  ])("%s: a passed text review does not lift it", (text) => {
+    expect(requirementIsAboutFileTextBeyondNames(text)).toBe(false);
   });
 
   // Kills: the words applied inside a quotation (the text a file must hold is quoted, whatever it says).

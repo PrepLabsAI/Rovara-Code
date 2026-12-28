@@ -36,7 +36,12 @@ const TEMPLATE_FILE = /\.(?:vue|svelte|html?|astro|erb|ejs|hbs|php)$/iu;
 /** A path that is a code file (or a template) a check might read. */
 const isCodeFile = (path: string): boolean => isMutationCodePath(path) || TEMPLATE_FILE.test(path);
 /** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
-const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|returned|responds?|calls?|called|invoked?|invokes|triggered|fired|sent|emitted|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?|works?|working|serves?|serving|prints?|printing|outputs?|rejects?|rejected|limits?|limited|accepts?|redirects?|allows?|validates?|locks?|locked";
+const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|returned|responds?|calls?|called|invoked?|invokes|triggered|fired|sent|emitted|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?";
+/**
+ * More words that say what a program does ("the README command works", "the service rejects a fourth attempt"). Read only where a file read would PROVE the row (`requirementIsAboutFileText`), with file paths taken out first: in the
+ * shared list they would make a row about a comment ("the docstring lists the formats it accepts") an implementation detail that no longer decides its parent.
+ */
+const MORE_BEHAVIOUR_WORDS = /\b(?:works?|working|serves?|serving|prints?|printing|outputs?|rejects?|rejected|limits?|limited|accepts?|redirects?|allows?|validates?|locks?|locked)\b/iu;
 const BEHAVIOUR_WORDS = new RegExp(`\\b(?:${BEHAVIOUR_WORD_LIST})\\b`, "iu");
 /**
  * OP-RULES 1227 (owner B, H3): the behaviour words that only NAME something (an audience: a user, a customer, a visitor; a thing a document lists: an endpoint, an API, a route). Every other word of the list says an action (can, returns,
@@ -100,21 +105,21 @@ export function textRequirementFiles(text: string, ancestors: readonly string[] 
 export function requirementIsAboutFileText(text: string): boolean {
   const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
   const subject = subjectOf(outsideQuotes);
-  return !saysBehaviour(subject);
+  return !saysBehaviour(subject) && !MORE_BEHAVIOUR_WORDS.test(plainWordsOf(subject).replace(/\S+\.\w+/gu, " "));
 }
 
 /** The document itself is the SUBJECT and it HOLDS text: "README.md gains a section ...", "The README lists ...", "docs/limits.md names ...". A document only mentioned later in the sentence ("..., as described in docs/limits.md") is not. */
-const DOCUMENT_HOLDS = /^\s*(?:the\s+|a\s+)?(?:(?:[\w.-]+\/)*[\w.-]+\.(?:md|mdx|rst|txt|adoc)|readme|contributing|changelog|docs|documentation|guide|wiki)\s+(?:file\s+)?(?:has|gains|holds|contains|includes|lists|names|says|answers)\b/iu;
+const DOCUMENT_HOLDS = /^\s*(?:the\s+|a\s+)?(?:(?:[\w.-]+\/)*[\w.-]+\.(?:md|mdx|rst|txt|adoc)|readme|contributing|changelog)\s+(?:file\s+)?(?:has|gains|holds|contains|includes|lists|names|says|answers)\b/iu;
 
 /**
  * OP-RULES 1227 (owner B, H3): whether a requirement that a row's independent text review CONFIRMED as file text and passed may be read as about text although the words' list (`requirementIsAboutFileText`) finds a behaviour word in it.
  * Only when a document is the SUBJECT and holds text (`DOCUMENT_HOLDS`) AND every behaviour word the sentence holds merely names something (a user, a customer, an endpoint, a route: "README.md gains a section answering three
- * new-user questions"). An action word (can, returns, shows, clicks, when, runs, serves ...) keeps the words' reading, and so does a requirement whose subject is not a document, or that only mentions one. The review can still be wrong
+ * new-user questions"). An action word (can, returns, shows, clicks, when, runs ...) keeps the words' reading, and so does a requirement whose subject is not a document, or that only mentions one, or that goes on after a semicolon. A bare "the guide" or "the wiki" is not a document here: it may be a page of the product. The review can still be wrong
  * about a requirement it is shown: this narrows what its word may lift, it does not make the review infallible. The caller uses it beside `requirementIsAboutFileText`, and only for a row whose review confirmed and passed.
  */
 export function requirementIsAboutFileTextBeyondNames(text: string): boolean {
   const subject = subjectOf(text.replace(/(['"`])[^'"`]*\1/gu, " "));
-  return DOCUMENT_HOLDS.test(subject) && !ACTION_WORDS.test(plainWordsOf(subject));
+  return DOCUMENT_HOLDS.test(subject) && !subject.includes(";") && !ACTION_WORDS.test(plainWordsOf(subject));
 }
 
 /** Words that say a file HOLDS, ENDS WITH or LACKS some text, or that a line is added to it: the shape of a requirement the built-in file check proves. */
