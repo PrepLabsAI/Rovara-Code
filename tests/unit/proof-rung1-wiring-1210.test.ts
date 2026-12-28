@@ -713,7 +713,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     const malformed = world({ call: async () => "I think it is fine" });
     const workflow = workflowOf();
     await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched });
-    expect((await keptOf(malformed.deps))?.reviews["check:ui#claim:1"]).toEqual({ ran: false, failure: "malformed" });
+    expect((await keptOf(malformed.deps))?.reviews["check:ui#claim:1"]).toEqual({ ran: false, failure: "answer_cut_again" });
     const before = malformed.prompts.length;
     expect(await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
     expect(malformed.prompts).toHaveLength(before);

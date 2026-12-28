@@ -2,18 +2,18 @@
  "0: prose then bare JSON with a full no": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "1: JSON then trailing prose": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -29,18 +29,18 @@
  "3: fence, no newline before the close": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "4: fence tagged JSON upper case": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -56,72 +56,72 @@
  "6: unescaped quote inside the no's reason": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "7: trailing comma": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "8: raw newline inside the reason": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "9: one JSON object per line": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "10: truncated JSON after the no": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "11: JSON as a string in JSON": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "12: python style False": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "13: plain prose: fail": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -129,7 +129,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -138,7 +138,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -147,7 +147,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -156,7 +156,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -165,7 +165,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -174,7 +174,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -183,7 +183,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -192,7 +192,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -201,7 +201,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -210,7 +210,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -219,7 +219,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -228,7 +228,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -237,7 +237,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -246,7 +246,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -255,7 +255,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -264,7 +264,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -273,7 +273,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -282,7 +282,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -291,7 +291,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -300,7 +300,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -309,7 +309,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -318,7 +318,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -345,7 +345,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -353,18 +353,18 @@
  "39: top array, a no": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "40: extra top key, a no": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -372,7 +372,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -380,45 +380,45 @@
  "42: answers keyed by id with 'fail'": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "43: bare {'1':true,'2':false}": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "44: the entries pass, and the extra key says requirement 2 is not checked": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "45: the entries pass, and `overall` is false": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "46: the entries pass, and a second list fails 2": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -426,7 +426,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -435,7 +435,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -444,7 +444,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -453,7 +453,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -462,7 +462,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -470,153 +470,153 @@
  "52: a verdict of rejected, and a sentence after the JSON": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "53: a condition with no line, and a sentence after the JSON": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "54: a word in single quotes where `pass` is": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "55: plain words: a cross": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "56: plain words: rejected": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "57: plain words: omits": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "58: plain words: a low score": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "59: plain words: N": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "60: plain words in German": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "61: a table with crosses": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "62: a sentence, then the whole JSON answer with the no": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "63: the whole JSON answer with the no, then a sentence": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "64: a quote mark not escaped inside the no's reason": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "65: a trailing comma": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "66: a fence closed on the last line of the JSON": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "67: the answer stops after the no": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "68: plain words": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -624,7 +624,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -633,7 +633,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -642,7 +642,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -651,7 +651,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -660,7 +660,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -669,7 +669,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -678,7 +678,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -687,7 +687,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -696,7 +696,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -705,7 +705,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -714,7 +714,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -722,18 +722,18 @@
  "80: a list where the answers should be": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "81: a markdown table": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -741,7 +741,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -750,7 +750,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -758,18 +758,18 @@
  "84: a lone verdict with no answers by id": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "85: a no for an id nobody asked": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -803,18 +803,18 @@
  "89: an entry with the id last": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "90: the id of 2 inside the text of 1's reason": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
@@ -822,7 +822,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -831,7 +831,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -840,7 +840,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -849,7 +849,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -858,7 +858,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -867,7 +867,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -876,7 +876,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -885,7 +885,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -894,7 +894,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -903,7 +903,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -912,7 +912,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -921,7 +921,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -930,7 +930,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -939,7 +939,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -948,7 +948,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -957,7 +957,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -966,7 +966,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -975,7 +975,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -984,7 +984,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -993,7 +993,7 @@
   "calls": 1,
   "kept": {
    "1": "ran",
-   "2": "malformed",
+   "2": "answer_cut_again",
    "3": "ran"
   },
   "result": "passed"
@@ -1001,36 +1001,36 @@
  "111: a sentence before the JSON, with a no on checks": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "112: a trailing comma, with a no on checks": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "113: a fence closed on the JSON's own line, with a no on checks": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  },
  "114: the JSON, then a sentence, with a no on checks": {
   "calls": 1,
   "kept": {
-   "1": "malformed",
-   "2": "malformed",
-   "3": "malformed"
+   "1": "answer_cut_again",
+   "2": "answer_cut_again",
+   "3": "answer_cut_again"
   },
   "result": "passed"
  }

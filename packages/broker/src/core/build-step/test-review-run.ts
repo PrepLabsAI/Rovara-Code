@@ -85,7 +85,9 @@ export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): b
  * OP-FIVE: what is kept for a requirement whose review gave `outcome`, after `earlier` (what was kept before). A cut answer after a cut answer is final (`ANSWER_CUT_AGAIN`); an outage or a not-set-up failure after a cut stays the cut
  * (the one re-ask is not used up by it, and a later cut is then the second: a paid answer is never bought a third time); anything else is as it came.
  */
-export function outcomeAfterCut(earlier: TestReviewOutcome | undefined, outcome: TestReviewOutcome): TestReviewOutcome {
+export function outcomeAfterCut(earlier: TestReviewOutcome | undefined, answered: TestReviewOutcome): TestReviewOutcome {
+  // OP-RULES 1227 (H2): a reply that did not read and was not asked again (`withUnreadableReasked`) is kept as the final `ANSWER_CUT_AGAIN`. A `malformed` already kept (by a server before this rule) stays final as it is: its text was never kept, so nobody can say it showed no "no".
+  const outcome: TestReviewOutcome = !answered.ran && answered.failure === "malformed" ? { ran: false, failure: ANSWER_CUT_AGAIN } : answered;
   if (earlier === undefined || earlier.ran || earlier.failure !== ANSWER_CUT || outcome.ran) return outcome;
   if (outcome.failure === ANSWER_CUT) return { ran: false, failure: ANSWER_CUT_AGAIN };
   // OP-HOLD 1225 (hole 3): an outage, or an install that is not set up (`no_meter`, `no_model`, `no_reviewer`), is not an answer: it must not erase the kept cut, or a later cut reads as the first again and a third paid answer is bought.
@@ -191,9 +193,9 @@ function answersOfRow(row: Record<string, unknown>, texts: ReadonlyMap<string, s
     const outcome = outcomeOf(value);
     if (outcome === undefined) return undefined;
     if (texts !== undefined && !askedForTheseWords(key, asked[key], texts)) continue;
-    reviews[key] = outcome;
     const count = counted[key];
     attempts[key] = typeof count === "number" && Number.isInteger(count) && count >= 1 ? count : 1;
+    reviews[key] = outcome;
   }
   return { reviews, attempts };
 }
@@ -941,7 +943,7 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - nowMs - TEST_REVIEW_COMMIT_MARGIN_MS);
   if (stopped === undefined && callMs !== undefined && callMs < TEST_REVIEW_CALL_MIN_MS) return undefined;
   if (stopped !== undefined || call === undefined || checking === undefined) return Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]));
-  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), testDiff, otherTestDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), ...(input.repositories === undefined ? {} : { severalRepositories: true as const }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
+  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), testDiff, otherTestDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), ...(input.repositories === undefined ? {} : { severalRepositories: true as const }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, onUnreadable: (note) => { log(deps, { event: "test_review.unreadable", taskId: task.taskId, ...note }); }, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
   // Batch TR: a call the time left cannot cover (its estimate from the prompt it would send) is not started: nothing is metered, held or paid, and the next pass asks it (the first claim at its start).
   if (!callFitsPass(review, endsAt, nowMs)) return undefined;
   const promptChars = testDiff.length + otherTestDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0);
