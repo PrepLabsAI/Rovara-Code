@@ -193,7 +193,7 @@ describe("the open pull request's text of a task whose other pull request ended"
           expect(bodies.get(open)).not.toMatch(/being reviewed/iu);
           expect(bodies.get(open)).toContain("couldn't check");
         }
-        expect((await rows())["descriptionEndMarked"]).toBe(true);
+        expect((await rows())["descriptionEndMarked"]).toBe(2);
         expect((await rows())["descriptionPending"] ?? []).toEqual([]);
         // Nothing was asked and nothing was put on the review pass's list: only the text is retried.
         expect(due).toBe(0);

@@ -78,7 +78,7 @@ describe("L2: the once-only mark of the rewrite an end makes is cleared when eve
   it("marked while one is merged, cleared when all are open again, marked and rewritten again at the next end", async () => {
     const { w, setState, writes, bodies } = await severalWorld(["MERGED", "OPEN"], "Rovara's test is being reviewed");
     await w.mergeJob();
-    expect(await markOf(w), "marked at the end").toBe(true);
+    expect(await markOf(w), "marked at the end").toBe(2);
     const first = writes.length;
     expect(first, "the open one's text was rewritten").toBeGreaterThan(0);
     setState("fx-web", "OPEN");
@@ -93,7 +93,7 @@ describe("L2: the once-only mark of the rewrite an end makes is cleared when eve
     setState("fx-web", "MERGED");
     await keepTask(w);
     await w.mergeJob();
-    expect(await markOf(w), "marked again at the next end").toBe(true);
+    expect(await markOf(w), "marked again at the next end").toBe(2);
     expect(writes.length, "and its text rewritten again").toBeGreaterThan(first);
     expect(bodies.get("fx-api"), "no longer says it is being reviewed").not.toMatch(/being reviewed/iu);
   });
@@ -104,7 +104,7 @@ describe("L2: the once-only mark of the rewrite an end makes is cleared when eve
     setState("fx-api", "CLOSED");
     await keepTask(w);
     await w.mergeJob();
-    expect(await markOf(w), "ended pull requests only: the mark stands").toBe(true);
+    expect(await markOf(w), "ended pull requests only: the mark stands").toBe(2);
     const open = await severalWorld(["OPEN", "OPEN"]);
     await open.w.mergeJob();
     expect(await markOf(open.w)).toBeUndefined();
