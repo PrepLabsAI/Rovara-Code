@@ -76,3 +76,58 @@ describe("the rule: a requirement linked to a whole Java test file sees that fil
     expect(reasonOf([perTest("demo/CalcGcdTest::gcdOfZero", "proves_change", "assertion_failed_on_old")], "src/test/java/other/CalcGcdTest.java")).toEqual([["checked_not_proven", "test_not_among_new"]]);
   });
 });
+
+// A JVM or Go test id names a class or a package, never the module or the file: the same class path can be in two modules of one repository. A source link (a whole file, or `file::name`) speaks only for a test file the change holds.
+describe("a source link speaks only for a test file the change really holds", () => {
+  const B = "moduleB/src/test/java/demo/CalcTest.java";
+  const A = "moduleA/src/test/java/demo/CalcTest.java";
+  const ID = "demo/CalcTest::adds";
+
+  // Kills: the module's own file standing for another module's class of the same name (both link forms).
+  it("a link to another module's file never matches, whole file or file::name; the file the change holds does", () => {
+    expect(testMatchesLink(ID, A, [B])).toBe(false);
+    expect(testMatchesLink(ID, `${A}::adds`, [B])).toBe(false);
+    expect(testMatchesLink(ID, B, [B])).toBe(true);
+    expect(testMatchesLink(ID, `${B}::adds`, [B])).toBe(true);
+    expect(testMatchesLink(ID, `./${B}`, [B])).toBe(true);
+  });
+
+  // Kills: a link that leaves out the module, or one that names more of the path than the change's list does, being refused.
+  it("a link may leave out the module, or the change's own list may", () => {
+    expect(testMatchesLink(ID, "src/test/java/demo/CalcTest.java", [B])).toBe(true);
+    expect(testMatchesLink(ID, "src/test/java/demo/CalcTest.java::adds", [B])).toBe(true);
+    expect(testMatchesLink(ID, A, ["src/test/java/demo/CalcTest.java"])).toBe(true);
+    // A path that only ends alike is no suffix of a folder.
+    expect(testMatchesLink(ID, "src/test/java/demo/CalcTest.java", ["xmoduleB/src/test/java/demo/CalcTestX.java"])).toBe(false);
+    expect(testMatchesLink(ID, "src/test/java/demo/CalcTest.java", ["xsrc/test/java/demo/CalcTest.java"])).toBe(false);
+  });
+
+  // Kills: the change's list being read when it is not known (the sources were not read), which would turn a missing list into "no test is held".
+  it("a change whose files are not known reads the link as it always did", () => {
+    expect(testMatchesLink(ID, A)).toBe(true);
+    expect(testMatchesLink(ID, A, [])).toBe(true);
+    expect(testMatchesLink(ID, `${A}::adds`, [])).toBe(true);
+  });
+
+  // Kills: Go's file link staying outside the rule.
+  it("a Go file link needs its file in the change, too", () => {
+    expect(testMatchesLink("example.com/mod/pkg::TestGcd", "pkg/calc_test.go::TestGcd", ["other/calc_test.go"])).toBe(false);
+    expect(testMatchesLink("example.com/mod/pkg::TestGcd", "pkg/calc_test.go::TestGcd", ["pkg/calc_test.go"])).toBe(true);
+  });
+
+  // Kills: the rule reading the link without the change's files (the review's inputs keep the older read: more tests, never fewer, so the rule is the tighter).
+  it("the rule reads the change's test files: another module's link finds nothing, the held file's link proves", () => {
+    const claims = [{ claimId: "1", text: "adds two numbers", visual: false }];
+    const item: TestRequirementItem = { checkId: "k", granularity: "test", test: ID, verdict: "proves_change", reason: "assertion_failed_on_old" };
+    const answer = { pass: true, reason: "ok" };
+    const reviewed = { ran: true as const, verdict: { checks: answer, failsForRightReason: answer, real: answer } };
+    const run = (link: string) => testRequirementProofOf({
+      claims, checkProves: { k: ["1"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [item], weakening: [], changedTests: [{ path: B, source: "x" }], changedSources: [],
+      reviews: { [testReviewKey("k")]: reviewed, [testReviewKeyForRequirement("k", "1")]: reviewed }, testLinks: { "1": [link] },
+    }).map((verdict) => [verdict.result, verdict.reason]);
+    expect(run(A)).toEqual([["checked_not_proven", "test_not_among_new"]]);
+    expect(run(`${A}::adds`)).toEqual([["checked_not_proven", "test_not_among_new"]]);
+    expect(run(B)).toEqual([["proven", "test_failed_before_passes_now"]]);
+    expect(run(`${B}::adds`)).toEqual([["proven", "test_failed_before_passes_now"]]);
+  });
+});

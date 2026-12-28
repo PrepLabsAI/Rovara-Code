@@ -595,8 +595,11 @@ function keepItemsOf(items: readonly TestRequirementItem[], scopedChecks: readon
   });
 }
 
+/** The paths of the change's test files, as the rule reads them (`changeHolds`). */
+const changedPathsOf = (input: Pick<TestRequirementInput, "changedTests">): string[] => input.changedTests.map((file) => file.path);
+
 /** Whether a test id (`file::name`) is one a plan link names: the same id, a test file, or a test name (a file link may be a path suffix). */
-export function testMatchesLink(testId: string, link: string): boolean {
+export function testMatchesLink(testId: string, link: string, changedPaths?: readonly string[]): boolean {
   // A JUnit 5 report names a Java test `name()`, a plan link may not: the trailing empty brackets are not part of the name on either side.
   const plain = (text: string): string => text.trim().replace(/^\.\//u, "").replace(/\(\)$/u, "");
   const wanted = plain(link);
@@ -605,8 +608,8 @@ export function testMatchesLink(testId: string, link: string): boolean {
   const at = id.indexOf("::");
   const file = at < 0 ? "" : id.slice(0, at);
   const name = at < 0 ? id : id.slice(at + 2);
-  if (wanted.includes("::")) return id === wanted || id.endsWith(`/${wanted}`) || sourceLinkMatches(file, name, wanted);
-  return name === wanted || file === wanted || file.endsWith(`/${wanted}`) || wholeSourceFileHolds(file, wanted);
+  if (wanted.includes("::")) return id === wanted || id.endsWith(`/${wanted}`) || sourceLinkMatches(file, name, wanted, changedPaths);
+  return name === wanted || file === wanted || file.endsWith(`/${wanted}`) || wholeSourceFileHolds(file, wanted, changedPaths);
 }
 
 /** The source files of the languages whose test ids name a class or package, not a file (JUnit's `demo/CalcTest`, Go's import path): a plan link may still name the file. */
@@ -622,11 +625,11 @@ const CLASS_SOURCE_ROOT = /(?:^|\/)(?:java|kotlin|groovy|scala)$/u;
  * `src/demo/CalcTest.java` never picks a default-package `CalcTest`. Go: the link's folder must end the id's import path (`pkg/calc_test.go` and `example.com/mod/pkg`); a link with no folder (the module's root package) never
  * matches, since the module path is not known here. A match only lets a requirement see its own test's measurement: it still needs `proves_change` and a passed review.
  */
-function sourceLinkMatches(idFile: string, idName: string, link: string): boolean {
+function sourceLinkMatches(idFile: string, idName: string, link: string, changedPaths: readonly string[] | undefined): boolean {
   const at = link.indexOf("::");
   const linkFile = link.slice(0, at);
   const linkName = link.slice(at + 2);
-  if (idFile === "" || linkName !== idName || idFile.includes("::")) return false;
+  if (idFile === "" || linkName !== idName || idFile.includes("::") || !changeHolds(changedPaths, linkFile)) return false;
   if (GO_TEST_SOURCE.test(linkFile)) return goSourceMatches(idFile, linkFile);
   if (CLASS_SOURCE.test(linkFile) || RUST_SOURCE.test(linkFile)) return classSourceMatches(idFile, linkFile);
   return false;
@@ -638,9 +641,20 @@ function sourceLinkMatches(idFile: string, idName: string, link: string): boolea
  * another package never matches. A link with no folder (`CalcGcdTest.java`) names no package and matches nothing, and so does any other kind of file (Go's id is a package, which cannot say which file; a Rust or JS link keeps the
  * exact rule): unsure is no match, as before. A match only lets a requirement see its own test's measurement: it still needs `proves_change` and a passed review.
  */
-function wholeSourceFileHolds(idFile: string, link: string): boolean {
-  if (!CLASS_SOURCE.test(link) || !link.includes("/")) return false;
+function wholeSourceFileHolds(idFile: string, link: string, changedPaths: readonly string[] | undefined): boolean {
+  if (!CLASS_SOURCE.test(link) || !link.includes("/") || !changeHolds(changedPaths, link)) return false;
   return classSourceMatches(idFile.replace(/\$.*$/u, ""), link);
+}
+
+/**
+ * A test id of a JVM or Go test names a class or a package, never the module or the file, so the same class path can be in two modules of one repository. A source link (a whole file, or `file::name`) therefore speaks only for a test
+ * file the change really holds: the path it names is one of the change's test files, or the end of one (a link may leave out the module), or the other way round. A link to a file the change did not touch never stands for another module's
+ * class of the same name. The change's files not given, or none (their sources were not read): the rule as it was. Only where a link NAMES the tests that prove a requirement: the check that a requirement's linked test failed on the original
+ * code (`linkedOnOld`) keeps the wider read, for a test the change did not touch can still be the one that blocks.
+ */
+function changeHolds(changedPaths: readonly string[] | undefined, linkFile: string): boolean {
+  if (changedPaths === undefined || changedPaths.length === 0) return true;
+  return changedPaths.some((path) => path === linkFile || path.endsWith(`/${linkFile}`) || linkFile.endsWith(`/${path}`));
 }
 
 /** Go: the link's folder must end the id's import path; a link with no folder never matches (see sourceLinkMatches). */
@@ -669,7 +683,7 @@ function itemsOfClaim(claimId: string, checkIds: readonly string[], input: TestR
   const items: TestRequirementItem[] = [];
   const scopedChecks: string[] = [];
   for (const checkId of checkIds) {
-    const linked = linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId);
+    const linked = linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId, changedPathsOf(input));
     if (linked === undefined) { items.push(...input.proofItems.filter((item) => item.checkId === checkId && item.verdict !== "not_applicable")); continue; }
     scopedChecks.push(checkId);
     items.push(...linked);
@@ -681,10 +695,10 @@ function itemsOfClaim(claimId: string, checkIds: readonly string[], input: TestR
  * The per-test items of ONE check that speak for a requirement with plan links (`links`): the new or changed tests of that check the links name (possibly none: "not among the new tests"). Undefined when the check is read as a
  * whole for it: the requirement has no link, or the check wrote no per-test report. The rule (T1 to T3) and the review (T6) read the same tests through this one function.
  */
-export function linkedTestItemsOf(links: readonly string[] | undefined, items: readonly TestRequirementItem[], checkId: string): TestRequirementItem[] | undefined {
+export function linkedTestItemsOf(links: readonly string[] | undefined, items: readonly TestRequirementItem[], checkId: string, changedPaths?: readonly string[]): TestRequirementItem[] | undefined {
   const perTest = items.filter((item) => item.checkId === checkId && item.verdict !== "not_applicable" && item.granularity === "test" && item.test !== undefined);
   if (links === undefined || links.length === 0 || perTest.length === 0) return undefined;
-  return perTest.filter((item) => links.some((link) => testMatchesLink(item.test!, link)));
+  return perTest.filter((item) => links.some((link) => testMatchesLink(item.test!, link, changedPaths)));
 }
 
 /**
