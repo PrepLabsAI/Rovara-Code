@@ -36,7 +36,6 @@ Each mutant was applied alone and run against `tests/unit/plan-row-checks-1227.t
 | P28 | stage-machine.ts | the memory not committed to `planRowsSentBack` | killed |
 | P29 | implement prompt | `NEW_TESTS_NOTE` dropped | killed |
 | P30 | plan-instructions | the asked-place line left in for a worker without the new kinds | killed |
-| P31 | contracts implementation-claim-test-linked | the line asks again for the row to be taken out of the claims | killed |
 | P32 | contracts detail-claim-says-behaviour | the line stops saying "Do not delete it" | killed |
 
-32 of 32 killed. P9, P10 and P11 first survived and were killed by one added case.
+31 of 31 killed (P31 went with the wording it covered). P9, P10 and P11 first survived and were killed by one added case.

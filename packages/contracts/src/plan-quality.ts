@@ -83,8 +83,8 @@ export const PLAN_QUALITY_CODES = [
   /**
    * REVIEW PER REQUIREMENT (complete retest 1214, fix 2): a claim that names code structure (a file, "uses strings.Fields", "delegates to", "`__all__` gains", "the comment is updated") is linked to a check that runs a test of the
    * code. A behaviour test does not check how the code is written, so the review fails that claim (W3, W4, W5, X5, X9). Such a claim is a design note or a fact read from the file, not a test-proved requirement. Shown on the card;
-   * the planner revises the plan once for it. Owner decision 1a (2026-12-14): the planner writes behaviour only, so this goes back BEFORE the owner sees the plan (revisable), and its one fix (the row is rewritten as the behaviour a test asserts, or kept as a detail sub-claim that no check
-   * names; nothing is deleted, PLAN ROWS 1227) leaves no `claim-not-covered`, `claim-static-only` or `claim-names-path` behind.
+   * the planner revises the plan once for it. Owner decision 1a (2026-12-14): the planner writes behaviour only, so this goes back BEFORE the owner sees the plan (revisable), and its one fix (delete the requirement, the how goes to
+   * filesChanged or decisions) leaves no `claim-not-covered`, `claim-static-only` or `claim-names-path` behind.
    */
   "implementation-claim-test-linked",
   /**
@@ -111,7 +111,7 @@ export const PLAN_QUALITY_CODES = [
   "placement-claim-mismapped",
   /**
    * PLAN ROWS 1227 (A1): a requirement the planner tagged `detail` names a file path the person's own request names. It stays a requirement and must be checkable as one (a `placement` row of the file's path, or a behaviour row with a test). A
-   * first plan only. Revisable. Nothing is ever sent back to be taken out of the claims.
+   * first plan only. Revisable. This finding never asks for a row to be taken out of the claims.
    */
   "asked-place-not-placement",
   /**
@@ -612,7 +612,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     case "implementation-claim-test-linked":
       return {
         owner: `${claimWords(input.claimIds)} says how the code is written, not what it does, but a test of the code's behaviour is planned as its proof. A behaviour test does not check how the code is written, so its review cannot pass it. The plan goes back to the planner to state behaviour only.`,
-        planner: `implementation-claim-test-linked: ${idList(input.claimIds)} states how the code is written (a file, a function or module used, a helper delegated to, an export list, a comment, where something sits) and a check that runs a test is named for it in proves. Requirements state behaviour only. Do not delete it and do not take it out of the claims. If it hides behaviour, rewrite it as the behaviour a test asserts and keep it on the test. If it only says how the code is written, tag it "detail", make it a sub-claim of the requirement it serves, and remove it from every proves list. Do not move it to a file check (that reads as static-only) and do not leave a requirement with no check (that reads as not covered).`,
+        planner: `implementation-claim-test-linked: ${idList(input.claimIds)} states how the code is written (a file, a function or module used, a helper delegated to, an export list, a comment, where something sits) and a check that runs a test is named for it in proves. Requirements state behaviour only. Delete the requirement: remove it from claims and from every proves list, and put the how in filesChanged or decisions. If it hides behaviour, replace it with a requirement that states that behaviour and keep that one on the test. Do not move it to a file check (that reads as static-only) and do not leave it with no check (that reads as not covered). If deleting it leaves its parent with no parts, link the parent to the test.`,
       };
     case "structure-claim-test-linked":
       return {

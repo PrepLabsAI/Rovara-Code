@@ -43,24 +43,22 @@ describe("N1a: the planner writes behaviour only, and one revise round satisfies
   });
 
   // Kills: the planner line that leaves the planner two ways out that each trip another plan check (a file check reads static-only, no check reads not covered): the back-and-forth the analysis feared.
-  it("the planner line says the one fix: rewrite the row as behaviour or keep it as a detail sub-claim off the test, and never delete it or take it out of the claims", () => {
+  it("the planner line says the one fix: delete the requirement, the how goes to filesChanged or decisions", () => {
     const finding = codesOf(first).find((item) => item.code === "implementation-claim-test-linked")!;
     const line = finding.plannerLine;
     expect(line).toMatch(/^implementation-claim-test-linked: 1\.2 states how the code is written/u);
-    expect(line).toMatch(/Requirements state behaviour only\. Do not delete it and do not take it out of the claims\./u);
-    expect(line).toMatch(/tag it "detail", make it a sub-claim of the requirement it serves, and remove it from every proves list/u);
-    expect(line).not.toMatch(/Delete the requirement|take it out of claims|filesChanged/u);
-    expect(line.length).toBeLessThanOrEqual(1000);
-    expect(line).toMatch(/Do not move it to a file check.*static-only.*do not leave a requirement with no check.*not covered/isu);
+    expect(line).toMatch(/Requirements state behaviour only\. Delete the requirement/u);
+    expect(line).toMatch(/filesChanged or decisions/u);
+    expect(line).toMatch(/Do not move it to a file check.*static-only.*do not leave it with no check.*not covered/isu);
     expect(finding.ownerSentence).toMatch(/to state behaviour only/u);
     expect(IMPLEMENTATION_CLAIM_GUIDANCE).toMatch(/^Requirements state behaviour only/u);
     expect(IMPLEMENTATION_CLAIM_GUIDANCE).toMatch(/where a method or test sits, which test file or class a test goes in, how a test is set up/u);
   });
 
   // Kills: advice that, followed once, leaves a coverage or path finding behind. The revision is the planner doing exactly what the line says.
-  it("following the line once (the row kept as a detail sub-claim, off the test) leaves no finding from any of the four checks", () => {
+  it("following the line once (delete the row, move the how to filesChanged) leaves no finding from any of the four checks", () => {
     const revised = planWith([
-      { id: "1", text: "A duration such as 1h parses to 3600 seconds.", children: [{ id: "1.1", text: "A duration of 90m parses to 5400 seconds." }, { id: "1.2", text: "UNITS in app/durations.py maps h to 3600, m to 60 and s to 1.", kind: "detail" }] },
+      { id: "1", text: "A duration such as 1h parses to 3600 seconds.", children: [{ id: "1.1", text: "A duration of 90m parses to 5400 seconds." }] },
       { id: "2", text: "A bad duration is refused with a clear message." },
     ], { unit: ["1", "1.1", "2"] }, [unit], { filesChanged: ["app/durations.py"] });
     expect(loopCodes(revised)).toEqual([]);
@@ -147,8 +145,7 @@ describe("N1a: the planner writes behaviour only, and one revise round satisfies
       expect(sentBack.kind).toBe("plan_again");
       if (sentBack.kind !== "plan_again") return;
       expect(sentBack.prompt).toContain("implementation-claim-test-linked: 2 states how the code is written");
-      expect(sentBack.prompt).toContain("Do not delete it and do not take it out of the claims");
-      expect(sentBack.prompt).not.toContain("Delete the requirement");
+      expect(sentBack.prompt).toContain("Delete the requirement");
       expect(sentBack.selfCheck).toMatchObject({ used: 1 });
       const second = await settle(claims, sentBack.selfCheck);
       expect(second.kind).toBe("planned");

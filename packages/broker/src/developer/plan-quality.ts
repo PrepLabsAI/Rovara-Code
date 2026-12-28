@@ -862,7 +862,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...runInclusionFindings(plan),
     ...placementFindings(plan),
   ];
-  // PLAN ROWS 1227: a row another finding already names (a detail on a test, a tag its links contradict) is sent back by that finding, once: its line was written not to delete anything and to say what to do when the request asks for it.
+  // PLAN ROWS 1227: a row another finding already names (a detail on a test, a tag its links contradict) is sent back by that finding alone, never twice for one fault.
   const named = new Set(found.filter((finding) => finding.code === "implementation-claim-test-linked" || finding.code === "requirement-kind-mismatch").flatMap((finding) => finding.claimIds ?? []));
   return [
     ...found,

@@ -22,7 +22,7 @@ const plan = (claims: PlanClaim[], more: Partial<PlanDocument> = {}): PlanDocume
 const codes = (found: readonly PlanQualityFinding[]): string[] => found.map((finding) => finding.code);
 const find = (doc: PlanDocument, needs: Parameters<typeof planQualityFindings>[1]["needs"]) => planQualityFindings(doc, { kind: "plan", needs });
 const FIRST = { firstPlan: true } as const;
-/** What a planner is told to do to a row, and to leave out: no line of any finding asks for a row to leave the claims. */
+/** Words that ask for a row to leave the claims: no line this lane adds says so. (`implementation-claim-test-linked` is older and keeps its own wording.) */
 const ASKS_TO_LEAVE = /take it out of claims|move it out|moved out|out of the claims[^.]*\b(?:and|then)\b[^.]*filesChanged|delete the requirement|put it in the steps|filesChanged or decisions/iu;
 
 describe("A1: a detail row is never sent back to leave the claims", () => {
@@ -92,17 +92,13 @@ describe("A1: a detail row is never sent back to leave the claims", () => {
       expect(codes(found)).not.toContain("asked-place-not-placement");
     }
   });
-  // Kills: two findings for one fault (a detail on a test is already sent back by implementation-claim-test-linked, whose line keeps the row).
+  // Kills: two findings for one fault (a detail on a test is already sent back by implementation-claim-test-linked, whose wording this lane does not change).
   it("leaves a row another finding already names to that finding", () => {
     const TEST = { id: "proposed-1", label: "tests", command: { cwd: "repo/app", executable: "npx", args: ["vitest", "run", "test/clamp.test.ts"], timeoutSeconds: 60 } };
     const doc = plan(row("clamp never goes below the low bound, in src/helpers.ts."), { checks: { proposed: [TEST], proves: { "proposed-1": ["1", "1.1"] }, expectOnBase: { "proposed-1": "fail" } } });
     const found = find(doc, { request: "Add clamp.", ...FIRST });
     expect(codes(found)).toContain("implementation-claim-test-linked");
     expect(codes(found)).not.toContain("detail-claim-says-behaviour");
-    const line = found.find((item) => item.code === "implementation-claim-test-linked")?.plannerLine ?? "";
-    expect(line).toMatch(/Do not delete it and do not take it out of the claims/u);
-    expect(line).not.toMatch(ASKS_TO_LEAVE);
-    expect(line).not.toMatch(/placement/u);
   });
 
   // The asked reading, over requests of many styles. A path the request names is asked (by its path, its file name, or the file's name without the extension); anything else is not.
