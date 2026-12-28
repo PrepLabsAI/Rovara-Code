@@ -36,7 +36,7 @@ const TEMPLATE_FILE = /\.(?:vue|svelte|html?|astro|erb|ejs|hbs|php)$/iu;
 /** A path that is a code file (or a template) a check might read. */
 const isCodeFile = (path: string): boolean => isMutationCodePath(path) || TEMPLATE_FILE.test(path);
 /** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
-const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|returned|responds?|calls?|called|invoked?|invokes|triggered|fired|sent|emitted|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?";
+const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|returned|responds?|calls?|called|invoked?|invokes|triggered|fired|sent|emitted|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?|works?|working|serves?|serving|prints?|printing|outputs?|rejects?|rejected|limits?|limited|accepts?|redirects?|allows?|validates?|locks?|locked";
 const BEHAVIOUR_WORDS = new RegExp(`\\b(?:${BEHAVIOUR_WORD_LIST})\\b`, "iu");
 /**
  * OP-RULES 1227 (owner B, H3): the behaviour words that only NAME something (an audience: a user, a customer, a visitor; a thing a document lists: an endpoint, an API, a route). Every other word of the list says an action (can, returns,

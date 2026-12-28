@@ -11,6 +11,8 @@ import { NOT_TESTED_REASONS, allAlreadyFailing, placedFieldsOf, PLACEMENT_EVIDEN
 import { inertLine } from "./inert-text.js";
 
 const TEXT_MAX = 300;
+/** The longest requirement the words' list reads (a requirement is cut to `TEXT_MAX` only to be SHOWN). */
+const WHOLE_TEXT_MAX = 20_000;
 const NAME_MAX = 120;
 /** The most pictures kept (the record's own cap). */
 const PICTURES_MAX = 30;
@@ -291,8 +293,18 @@ const pendingMarks = (pending: ReturnType<typeof pendingOf>): { reviewPending?: 
   ...(pending.reviewPending ? { reviewPending: true as const } : {}), ...(pending.picturePending ? { picturePending: true as const } : {}), ...(pending.measurePending ? { measurePending: true as const } : {}),
 });
 
+/**
+ * Whether the words' list reads the requirement as about a file's text: both on the shown text (cut to `TEXT_MAX`) and on the WHOLE text, so a behaviour word after the cut is not missed (OP-RULES 1227: tightening only, a row that reads as text
+ * on the cut text and as behaviour on the whole one is behaviour). With a confirmed, passed text review (`reviewed`) the review stands over the words where `requirementIsAboutFileTextBeyondNames` allows it.
+ */
+const aboutFileText = (shown: string, whole: string, reviewed: boolean): boolean => {
+  const everywhere = (reads: (text: string) => boolean): boolean => reads(shown) && reads(clean(whole, WHOLE_TEXT_MAX));
+  return everywhere(requirementIsAboutFileText) || (reviewed && everywhere(requirementIsAboutFileTextBeyondNames));
+};
+
 function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
-  const text = clean(input.claimTexts?.get(row.claimId) ?? row.requirement, TEXT_MAX);
+  const rawText = input.claimTexts?.get(row.claimId) ?? row.requirement;
+  const text = clean(rawText, TEXT_MAX);
   const link = input.proofLink ?? "";
   const pictures: EvidenceRef[] = (input.pictures ?? []).filter((candidate) => pictureShownFor(row.claimId, text, candidate, input.pictureCovers)).map((picture) => ({ kind: "picture" as const, label: clean(`Picture of ${picture.page}`, NAME_MAX), link: picture.after }));
   const verdict = assertionVerdict(row.claimId, text, input);
@@ -323,7 +335,7 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
     // A requirement proven only by reading the file says so ("Proven: file contents read", the weakest method), and only a requirement about a document's or file's text may be proven that way.
     if (row.basis !== "file_content") return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], testMethodOf(row), row.ruleVerdict?.signIn), why: undefined };
     // OP-RULES 1227 (H3): a requirement the independent text review confirmed as file text and passed, for this code (`row.textReviewed`, set in proof-table.ts from the reviews kept for this code), is not overruled by the words' list where a document is the subject and holds text, and the only behaviour words it finds merely name something (`requirementIsAboutFileTextBeyondNames`: a user, an endpoint; an action word such as shows, returns, can, when keeps the words' reading). Without one (none, failed, for other code, doubted: `rowCountsAsProven` above), the words decide as before.
-    if (requirementIsAboutFileText(text) || (row.textReviewed === true && requirementIsAboutFileTextBeyondNames(text))) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "file-read"), why: undefined };
+    if (aboutFileText(text, rawText, row.textReviewed === true)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "file-read"), why: undefined };
     fileReadRefused = true;
   }
   const checks = assertionEvidence(verdict, row, link);
