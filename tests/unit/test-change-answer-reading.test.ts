@@ -249,8 +249,8 @@ describe("the questions Rovara writes for the reviewers are carried as blocks", 
 });
 
 // Kills: a finding with no text (a record from another version) that stops the whole task from being read.
-it("a finding with no text is returned as it is", () => {
-  expect(plainFindingText(undefined as unknown as string)).toBeUndefined();
+it("a finding with no text reads as empty words", () => {
+  expect(plainFindingText(undefined as unknown as string)).toBe("");
 });
 
 describe("the sign-in question: a plain no is no finding, and anything that is not certainly a no stays one", () => {

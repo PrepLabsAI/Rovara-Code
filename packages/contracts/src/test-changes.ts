@@ -205,8 +205,8 @@ export const testChangeNamedAs = (test: string): string => test.replace(/`/gu, "
  * (what an accepted finding may hold). An answer that gives a number in place of a name has no name to say here: it is said as the code review's note.
  */
 export function plainFindingText(text: string): string {
-  // A record from another version can hold a finding with no text: it is shown as it always was, and never stops the whole task from being read.
-  if (typeof text !== "string") return text;
+  // A record from another version can hold a finding with no text: it reads as empty words, and never stops the whole task from being read.
+  if (typeof text !== "string") return "";
   const lead = text.startsWith(NOT_FIXED_LEAD) ? NOT_FIXED_LEAD : "";
   const body = text.slice(lead.length);
   const pieces = testChangeMarkerPieces(body);
