@@ -14,7 +14,10 @@ import type { ProofRow, ProofTableInput } from "../../../packages/broker/src/cor
 import { withoutChecks } from "../../../packages/broker/src/core/proof/settle-doubts.js";
 import { requirementSummaryOf } from "../../../packages/broker/src/core/build-step/requirement-proof.js";
 import { endHeldTestReviews, testReviewHeldOf } from "../../../packages/broker/src/core/build-step/owed-reviews.js";
-import { ensureRow, owedTestReviewIdsOf, readKeptTestRules, testSourcesOf, withTestRules } from "../../../packages/broker/src/core/build-step/test-review-run.js";
+import { ensureRow, keepReview, owedTestReviewIdsOf, requirementTextDigest, rowThatCounts, readKeptTestRules, runTestReviews, testSourcesOf, withTestRules } from "../../../packages/broker/src/core/build-step/test-review-run.js";
+import { asKeptNow, promptRequirements, replyForEach } from "../../support/test-review-replies.js";
+import { workspaceKeys } from "../../../packages/broker/src/core/task-flow/workspace-location.js";
+import { ORG } from "../../support/service-host.js";
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
 
 const now = "2026-12-27T21:00:00.000Z";
@@ -76,6 +79,8 @@ interface Case {
   /** A requirement with a signed-out page check (which has no independent review). */
   pageCheckOf?: string;
   extra?: Partial<ProofContext>;
+  /** The change's files, where they are not the default ones. */
+  changedFiles?: NonNullable<Parameters<typeof proofParts>[2]>;
   results?: Readonly<Record<string, "PASS" | "FAILED">>;
 }
 
@@ -154,7 +159,7 @@ function worldOf(o: Case): { workflow: WorkflowSnapshot; proof: ProofContext; fi
   const proof = {
     plan, planOnly: true, checkBaseRuns: Object.fromEntries(proposed.map((check) => [check.id, (check.id === "proposed-1" ? o.doubtedMeasured : o.testMeasured) === "passed_on_old" ? "passed" : "failed"])),
     testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 2, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items, ...o.proofParts },
-    testRules: { reviews, testSources: testSourcesOf(patched) },
+    testRules: { reviews: asKeptNow(reviews), testSources: testSourcesOf(patched) },
     ...(measures.length === 0 ? {} : {
       pageMeasureRun: { schemaVersion: "page-measure-run/v1", policyId: policy.id, outcomes: measures.map((check) => ({ id: `${check.id}.1`, viewport: { width: 1280, height: 720 }, before: shown(o.measureCanFail === false), after: shown(true) })) },
       pageMeasureReviews: measureReviews,
@@ -163,7 +168,7 @@ function worldOf(o: Case): { workflow: WorkflowSnapshot; proof: ProofContext; fi
     ...o.extra,
   } as unknown as ProofContext;
   const files = { files: [{ repository: "app", path: "src/orders.js", added: 6, removed: 1 }, { repository: "app", path: "test/orders.test.js", added: 9, removed: 0 }, { repository: "app", path: "test/text.test.js", added: 9, removed: 0 }], complete: true };
-  return { workflow, proof, files };
+  return { workflow, proof, files: o.changedFiles ?? files };
 }
 const partsOf = (o: Case) => { const { workflow, proof, files } = worldOf(o); return proofParts(workflow, proof, files)!; };
 const rowsOf = (o: Case): ProofRow[] => partsOf(o).table.rows;
@@ -171,6 +176,16 @@ const rowOf = (o: Case, id = "1"): ProofRow => rowsOf(o).find((row) => row.claim
 const counts = (o: Case, id = "1"): boolean => rowCountsAsProven(rowOf(o, id));
 /** The doubted check of a row, as the evidence lists it. */
 const doubtedItem = (row: ProofRow) => row.evidence.find((item) => item.kind === "check" && item.label.includes(DOUBTED.label));
+
+/** What every reader of a table says: the rows, the pull request text, the record, the merge card. */
+const readersOf = (o: Case) => {
+  const parts = partsOf(o);
+  const record = buildProofSummary({ table: parts.table, checkResults: Object.keys({ "proposed-1": 1, ...(o.testProves === undefined ? {} : { "proposed-2": 1 }) }).map((checkId) => ({ checkId, label: checkId, status: o.results?.[checkId] ?? "PASS" as const })), pictures: [] });
+  const standing = mergeProofStandingOf(record);
+  const ids = parts.table.rows.map((row) => row.claimId);
+  const lines = parts.render(0).requirements;
+  return { rows: parts.table.rows.map(rowCountsAsProven), text: ids.map((id) => /✅ Proven/u.test(lines.find((line) => line.includes(`${id}: `))!)), record: record.requirements.map((entry) => entry.status === "proven"), card: mergeAskOf(record).state, inputs: mergeProofInputsOf(standing).length, refusal: mergeProofRefusal(standing, {})?.kind, all: lines.join("\n") };
+};
 
 describe("a separate reviewed proof is not cancelled by a doubted check", () => {
   it("the beta case: a measured page change the reviewer agreed with counts, and every reader says the same", () => {
@@ -337,6 +352,15 @@ describe("a doubted check that is itself weak does not cancel a separate reviewe
     expect(counts(proofOf({ items: [] }))).toBe(false);
     expect(counts(proofOf({ items: [], status: "no_changed_tests", note: "no_changed_tests" }))).toBe(true);
     expect(counts(proofOf({ items: [], status: "not_checked", note: "original_code_unavailable" }))).toBe(true);
+    // The worker keeps its items for checks that run no test there: they hide nothing. One item that did not pass on the new code is a result.
+    const part = (verdict: string, reason: string) => ({ checkId: "readiness:0", label: "t", granularity: "check", verdict, reason });
+    for (const note of ["original_code_unavailable", "stopped"]) {
+      const partial = (items: unknown[]) => counts({ ...proofOf({ items, status: "not_checked", note }), testProves: ["2"], claims: [{ id: "1", text: "The heading reads Orders." }, { id: "2", text: "Totals are sorted." }], doubtedProves: ["1"], doubt: { claimIds: ["1"] } });
+      expect(partial([part("not_applicable", "not_a_test_check")]), note).toBe(true);
+      expect(partial([part("not_checked", "not_passed_on_new")]), note).toBe(false);
+      // The other check's, in a proof that says nothing of the doubted one: hidden, so nothing is set aside.
+      expect(partial([{ ...part("not_checked", "not_passed_on_new"), checkId: "readiness:1" }]), note).toBe(false);
+    }
     expect(counts(proofOf({ candidateDigest: "b".repeat(64), items: [{ checkId: "readiness:0", label: "t", granularity: "check", verdict: "not_checked", reason: "not_passed_on_new" }] }))).toBe(true);
     expect(counts({ measured: ["1"], extra: { testProof: undefined } })).toBe(true);
   });
@@ -513,7 +537,7 @@ describe("a doubted check whose own review is still to be asked", () => {
   });
   it("behind another doubted check's answer it is still waited for, and only while it can be asked", () => {
     const o: Case = { doubtedReview: "missing", measured: ["1"], third: { proves: ["1"], doubted: true } };
-    const refused = (more: Case): Case => { const { proof } = worldOf(more); return { ...more, extra: { testRules: { ...proof.testRules!, reviews: { ...proof.testRules!.reviews, [testReviewKeyForRequirement("proposed-3", "1")]: review(false) } } } }; };
+    const refused = (more: Case): Case => { const { proof } = worldOf(more); return { ...more, extra: { testRules: { ...proof.testRules!, reviews: asKeptNow({ ...proof.testRules!.reviews, [testReviewKeyForRequirement("proposed-3", "1")]: review(false) } as Record<string, TestReviewOutcome>) } } }; };
     expect(rowOf(refused(o)).ruleVerdict?.reason).toBe("review_failed");
     expect(counts(refused(o))).toBe(false);
     expect(counts(refused({ ...o, doubtedReview: "not_run" }))).toBe(true);
@@ -522,7 +546,7 @@ describe("a doubted check whose own review is still to be asked", () => {
     const above = refused(part);
     const reviews = above.extra!.testRules!.reviews as Record<string, TestReviewOutcome>;
     delete reviews[testReviewKeyForRequirement("proposed-1", "1")];
-    reviews[testReviewKeyForRequirement("proposed-3", "1.1")] = review(true);
+    Object.assign(reviews, asKeptNow({ [testReviewKeyForRequirement("proposed-3", "1.1")]: review(true) }));
     expect(["1.1", "1"].map((id) => counts(above, id))).toEqual([true, true]);
     // One that runs no tests is never asked for.
     expect(counts(refused({ ...o, setupStep: true }))).toBe(true);
@@ -539,14 +563,6 @@ describe("the pull request text, the card and the merge gate read the one row", 
   const STATES: Readonly<Record<string, readonly [Case, Said]>> = {
     "weak, set aside": [{ doubtedMeasured: "passed_on_old" }, "proven"], "a setup step, set aside": [{ setupStep: true, extra: { checkBaseRuns: {} } }, "proven"],
     "failed on the clean copy": [{ doubtedReason: "not_passed_on_new" }, "not proven"], "failed on the new code": [{ results: { "proposed-1": "FAILED" } }, "failed"],
-  };
-  const readersOf = (o: Case) => {
-    const parts = partsOf(o);
-    const record = buildProofSummary({ table: parts.table, checkResults: Object.keys({ "proposed-1": 1, ...(o.testProves === undefined ? {} : { "proposed-2": 1 }) }).map((checkId) => ({ checkId, label: checkId, status: o.results?.[checkId] ?? "PASS" as const })), pictures: [] });
-    const standing = mergeProofStandingOf(record);
-    const ids = parts.table.rows.map((row) => row.claimId);
-    const lines = parts.render(0).requirements;
-    return { rows: parts.table.rows.map(rowCountsAsProven), text: ids.map((id) => /✅ Proven/u.test(lines.find((line) => line.includes(`${id}: `))!)), record: record.requirements.map((entry) => entry.status === "proven"), card: mergeAskOf(record).state, inputs: mergeProofInputsOf(standing).length, refusal: mergeProofRefusal(standing, {})?.kind, all: lines.join("\n") };
   };
   for (const [kind, separate] of Object.entries(KINDS_OF_ROW)) {
     for (const [state, [shape, said]] of [...Object.entries(STATES), ...(kind === "a requirement to keep" ? [] : [["its review is owed", [{ doubtedReview: "missing" }, "waiting"]] as const])]) {
@@ -722,4 +738,193 @@ describe("property: the doubted check never makes a requirement Proven that is n
     for (const name of ["missing", "notPassed", "sameCommand", "setupStep", "signedIn", "two"]) expect(seen[name]!.not, name).toBeGreaterThan(50);
     for (const name of ["sameCommand", "setupStep", "signedIn", "two"]) expect(seen[name]!.proven, name).toBeGreaterThan(50);
   }, 240_000);
+});
+
+// ---- W5 (live, 2026-12-27): "Existing pricing tests pass" ran two cases of a file the change did not touch, and its review passed on the new file only a doubted check runs. Through the real asker and the real table.
+
+/** The line that tests the requirement: it is in the doubted (or other) check's file alone. */
+const GOLD = "assert.equal(price(gold).total, 9500)";
+const GOLD_FILE = { path: "test/text.test.js", status: "added", patch: `@@ -0,0 +1 @@\n+test("summary", () => { ${GOLD}; });` };
+const OTHER_FILE = { path: "test/orders.test.js", status: "added", patch: '@@ -0,0 +1 @@\n+test("summary", () => { assert.equal(round(1.4), 1); });' };
+const PRICES: PlanClaim[] = [{ id: "1", kind: "keep", text: "Pricing an order gives the same amounts as before.", children: [{ id: "1.1", kind: "keep", text: "Loyalty discounts give the same results." }] }];
+interface Data { requirements: Array<{ id: string }>; testDiff: string; otherTestDiff?: string; testFiles?: unknown; results: { keptTests?: string[] } }
+const dataOf = (prompt: string): Data => { const lines = prompt.split("\n"); return JSON.parse(lines[lines.findIndex((line) => line.startsWith("--- BEGIN UNTRUSTED DATA")) + 1]!) as Data; };
+/** Runs the real reviews with a reviewer that says a requirement is tested only where the check's OWN test diff tests it (whatever the other files hold), then reads the table with what was kept. */
+async function askedOf(o: Case, patched: ReadonlyArray<{ path: string; status: string; patch: string }>, stored?: Record<string, TestReviewOutcome>, over = false) {
+  const { workflow, proof } = worldOf(o);
+  const files = { files: [{ repository: "app", path: "src/orders.js", added: 6, removed: 1 }, ...patched.map(({ path }) => ({ repository: "app", path, added: 1, removed: 0 }))], complete: true };
+  const plan = { ...proof.plan!, ...(o.links === undefined ? { provesTests: undefined } : {}) } as PlanDocument;
+  const unasked = { ...proof, plan, testRules: undefined } as ProofContext;
+  const store = new MemoryDocumentStore();
+  const prompts: string[] = [];
+  const deps = {
+    store, companyId: ORG, now: () => new Date(now), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined }, tierReviewMeter: async () => true,
+    tierReviewCall: async ({ prompt }: { prompt: string }) => {
+      prompts.push(prompt);
+      const { testDiff } = dataOf(prompt);
+      return replyForEach({ checks: { pass: testDiff.includes(GOLD), reason: "r" }, failsForRightReason: { pass: true, reason: "r" }, real: { pass: true, reason: "r" }, kind: (o.claims ?? [])[0]?.kind === "keep" ? "keep" : "behaviour", members: [], conditions: [] })(prompt);
+    },
+  } as never;
+  const task = { taskId: workflow.taskId, workspaceId: "ws-1", project: "app", startingRevision: 1 } as never;
+  const run = () => runTestReviews(deps, task, { workflow, proof: unasked, read: files, files: patched });
+  const { workspaceKey } = await workspaceKeys(deps, "ws-1");
+  if (stored !== undefined) await keepReview(deps, workspaceKey, workflow.candidate!.digest, { answers: Object.entries(stored).map(([key, outcome]) => ({ key, outcome, attempts: 1, asked: requirementTextDigest(flat(plan.claims).find((claim) => key.endsWith(`#claim:${claim.id}`))!.text) })), testSources: testSourcesOf(patched) });
+  // `over`: the task ended, so what is still held gets its final word in place of a review.
+  await (over ? endHeldTestReviews(deps, workspaceKey, workflow, { ...unasked, testRules: await readKeptTestRules(deps, workspaceKey, workflow.candidate!.digest) }, files) : run());
+  const testRules = await readKeptTestRules(deps, workspaceKey, workflow.candidate!.digest);
+  const read: Case = { ...o, changedFiles: files, extra: { ...o.extra, plan, testRules } };
+  return { prompts, testRules: testRules!, read, run, row: (id = "1") => rowOf(read, id), counts: (id = "1") => counts(read, id) };
+}
+const perTest = (checkId: string, test: string, old: boolean) => ({ checkId, label: "t", granularity: "test", test, verdict: old ? "does_not_prove" : "proves_change", reason: old ? "passed_on_old" : "assertion_failed_on_old" });
+const wholeCheck = (checkId: string, old: boolean) => ({ ...perTest(checkId, "", old), granularity: "check", test: undefined });
+const KEPT_RUN = { checkId: "readiness:1", command: "check", after: "passed", exitCode: 0, tests: "read", keptPassed: ["test/orders.test.js::order summary"], keptPassedCount: 1, controlPassedCount: 1, headPassedCount: 1, controlFailed: [], controlFailedCount: 0, regressedCount: 0 };
+const W5: Case = { claims: PRICES, testProves: ["1", "1.1"], testMeasured: "passed_on_old", doubtedMeasured: "passed_on_old", predicts: { doubted: "pass", test: "pass" }, proofParts: { items: [perTest("readiness:0", DOUBTED_TEST, true), wholeCheck("readiness:1", true)] } };
+
+describe("a check's review is shown that check's own tests (W5)", () => {
+  const everyReader = (o: Case) => { const read = readersOf(o); expect(read.text).toEqual(read.rows); expect(read.record).toEqual(read.rows); expect(read.inputs === 0).toBe(read.rows.every(Boolean)); expect(read.refusal === undefined).toBe(read.rows.every(Boolean)); return read; };
+  for (const [name, more] of Object.entries({ "with kept tests": { proofParts: { ...W5.proofParts, controlRuns: [KEPT_RUN] } }, "with none": {} })) {
+    it(`the two-case check ${name} is not Proven on the doubted check's file, and is Proven again once a person trusted that check`, async () => {
+      const asked = await askedOf({ ...W5, ...more }, [GOLD_FILE]);
+      expect([asked.counts("1"), asked.counts("1.1")]).toEqual([false, false]);
+      expect(everyReader(asked.read).rows).toEqual([false, false]);
+      const own = asked.prompts.map(dataOf).filter((data) => data.testDiff === "");
+      expect(own).toHaveLength(name === "with none" ? 0 : 1);
+      for (const data of own) { expect(data.results.keptTests).toEqual(KEPT_RUN.keptPassed); expect(JSON.stringify(data)).not.toContain("9500"); }
+      const trusted = await askedOf({ ...W5, ...more, doubt: null }, [GOLD_FILE]);
+      expect([trusted.counts("1"), trusted.counts("1.1")]).toEqual([true, true]);
+      expect(everyReader(trusted.read).rows).toEqual([true, true]);
+    });
+  }
+  it("an answer given before reviews were scoped is not read for a check that did not run every changed test file, and is asked again", async () => {
+    const reviews = Object.fromEntries(["proposed-1", "proposed-2"].flatMap((checkId) => ["1", "1.1"].map((id) => [testReviewKeyForRequirement(checkId, id), review(true, undefined, "keep")])));
+    const testSources = testSourcesOf([GOLD_FILE]);
+    const old: Case = { ...W5, extra: { testRules: { reviews, testSources } } };
+    for (const id of ["1", "1.1"]) expect(rowOf(old, id).ruleVerdict, id).toMatchObject({ reason: "review_not_asked" });
+    expect(everyReader(old).rows).toEqual([false, false]);
+    // Kept as given on the check's own files, the same answers count: the case is not empty.
+    expect(counts({ ...old, extra: { testRules: { reviews: asKeptNow(reviews), testSources } } })).toBe(true);
+    // An old answer of the check that did run them all still counts.
+    expect(counts({ doubtedProves: null, testProves: ["1"], extra: { testRules: { reviews: { [testReviewKeyForRequirement("proposed-2", "1")]: review(true) }, testSources: testSourcesOf([OTHER_FILE]) } } })).toBe(true);
+    // In the store: an open task asks only for the answers that no longer count, once, and keeps them marked.
+    const again = await askedOf(W5, [GOLD_FILE], reviews);
+    expect(again.prompts).toHaveLength(0);
+    expect(again.testRules.reviews[testReviewKeyForRequirement("proposed-2", "1")]).toEqual({ ran: false, failure: "empty" });
+    expect(again.testRules.reviews[testReviewKeyForRequirement("proposed-1", "1")]).toMatchObject({ ran: true });
+    const kept = await askedOf({ ...W5, proofParts: { ...W5.proofParts, controlRuns: [KEPT_RUN] } }, [GOLD_FILE], reviews);
+    expect(kept.prompts).toHaveLength(1);
+    expect(kept.testRules.reviews[testReviewKeyForRequirement("proposed-2", "1")]).toMatchObject({ ran: true, scoped: true });
+    expect(kept.counts("1")).toBe(false);
+    // An ended task: no call, and "couldn't check".
+    const ended = await askedOf(W5, [GOLD_FILE], reviews, true);
+    expect(ended.prompts).toHaveLength(0);
+    expect(ended.testRules.reviews[testReviewKeyForRequirement("proposed-2", "1")]).toEqual({ ran: false, failure: "gave_up" });
+    expect(ended.testRules.reviews[testReviewKeyForRequirement("proposed-1", "1")]).toMatchObject({ ran: true });
+    expect(ended.row("1").ruleVerdict).toMatchObject({ result: "could_not_check" });
+    // A run of the whole suite was shown the doubted check's file too, so its old answer does not count either.
+    const suiteOf = (doubt: null | undefined) => { const o: Case = { testProves: ["1"], ...(doubt === null ? { doubt } : {}) }; const { proof } = worldOf(o); const plan = { ...proof.plan!, provesTests: undefined, checks: { ...proof.plan!.checks!, proposed: proof.plan!.checks!.proposed.map((check) => (check.id === "proposed-2" ? { ...check, command: { ...check.command, executable: "npm", args: ["test"] } } : check)) } } as PlanDocument; return rowOf({ ...o, extra: { plan, testRules: { reviews: Object.fromEntries(["proposed-1", "proposed-2"].map((id) => [testReviewKeyForRequirement(id, "1"), review(true)])), testSources: testSourcesOf([GOLD_FILE]) } }, proofParts: { items: [perTest("readiness:0", DOUBTED_TEST, false), wholeCheck("readiness:1", false)] } }); };
+    expect(rowCountsAsProven(suiteOf(null))).toBe(true);
+    expect(rowCountsAsProven(suiteOf(undefined))).toBe(false);
+    // In a change in several repositories the row's test text does not say whose file it is: no unmarked answer counts, a marked one does.
+    const { workflow, proof } = worldOf({ doubtedProves: null, testProves: ["1"] });
+    const key = testReviewKeyForRequirement("proposed-2", "1");
+    const row = (kept: Record<string, TestReviewOutcome>) => ({ rules: { reviews: kept, testSources: testSourcesOf([OTHER_FILE]), changedSources: [] }, attempts: { [key]: 1 } }) as unknown as NonNullable<Parameters<typeof rowThatCounts>[0]>;
+    const several = { ...workflow, candidate: createCandidateManifest(["app", "api"].map((repositoryId) => ({ repositoryId, commitSha: "f".repeat(40), treeSha: "9".repeat(40), baseCommitSha: "6".repeat(40) }))) };
+    const left = (kept: Record<string, TestReviewOutcome>, of: typeof workflow) => Object.keys(rowThatCounts(row(kept), proof, of)!.rules.reviews);
+    expect(left({ [key]: review(true) }, workflow)).toEqual([key]);
+    expect(left({ [key]: review(true) }, several)).toEqual([]);
+    expect(left(asKeptNow({ [key]: review(true) }), several)).toEqual([key]);
+    // The mark never reaches the row or the record (its schema is strict).
+    const marked = rowOf({ testProves: ["1"] });
+    expect(JSON.stringify(marked.ruleVerdict)).not.toContain("scoped");
+  });
+  const CHANGED: PlanClaim[] = [{ id: "1", text: "Gold loyalty gives five percent off." }, { id: "2", text: "An unknown region has no tax." }];
+  const BOTH = [perTest("readiness:0", DOUBTED_TEST, false), perTest("readiness:1", GOOD_TEST, false)];
+  const table: Record<string, [Case, ReadonlyArray<typeof GOLD_FILE>]> = {
+    "to keep, no doubt, the other check is linked to another requirement": [{ claims: [{ ...PRICES[0]!, children: [] }, CHANGED[1]!], doubt: null, doubtedProves: ["2"], testProves: ["1"], testMeasured: "passed_on_old", predicts: { doubted: "fail", test: "pass" }, proofParts: { items: [perTest("readiness:0", DOUBTED_TEST, false), wholeCheck("readiness:1", true)] } }, [GOLD_FILE]],
+    "changed, no doubt, read as a whole": [{ claims: CHANGED, doubt: null, doubtedProves: ["2"], testProves: ["1"], proofParts: { items: [perTest("readiness:0", DOUBTED_TEST, false), wholeCheck("readiness:1", false)] } }, [GOLD_FILE]],
+    "changed, no doubt, per test": [{ claims: CHANGED, doubt: null, doubtedProves: ["2"], testProves: ["1"], proofParts: { items: BOTH } }, [GOLD_FILE, OTHER_FILE]],
+    "changed, doubted, per test": [{ claims: [CHANGED[0]!], testProves: ["1"], proofParts: { items: BOTH } }, [GOLD_FILE, OTHER_FILE]],
+  };
+  for (const [name, [o, files]] of Object.entries(table)) {
+    it(`${name}: another check's file proves nothing for it, and no reader says so`, async () => {
+      const asked = await askedOf(o, files);
+      expect(asked.counts("1")).toBe(false);
+      everyReader(asked.read);
+      // The check that ran the file is still shown it, and only that one.
+      const shown = asked.prompts.map(dataOf).filter((data) => JSON.stringify(data).includes("9500"));
+      expect(shown.length).toBeGreaterThan(0);
+      for (const data of shown) expect(data.testDiff).toContain("test/text.test.js");
+      const byTest = asked.prompts.map(dataOf).filter((data) => data.testDiff.includes("round(1.4)"));
+      for (const data of byTest) expect(data.testDiff).not.toContain("9500");
+    });
+  }
+  it("a check that ran the file itself still passes on it", async () => {
+    const asked = await askedOf({ claims: [CHANGED[0]!], doubt: null, doubtedProves: ["1"] }, [GOLD_FILE]);
+    expect(asked.counts("1")).toBe(true);
+    const kept = asked.testRules.reviews[testReviewKeyForRequirement("proposed-1", "1")];
+    expect(kept).toMatchObject({ ran: true, scoped: true });
+    await asked.run();
+    expect(asked.prompts).toHaveLength(1);
+  });
+  it("a changed existing test file another check runs is shown as counting against only", async () => {
+    const edited = { path: "test/text.test.js", status: "modified", patch: `@@ -1,2 +1 @@\n-  assert.equal(total, 100);\n+  ${GOLD};` };
+    const o: Case = { claims: [CHANGED[0]!], doubtedProves: ["1"], testProves: ["1"], proofParts: { items: BOTH } };
+    const asked = await askedOf(o, [edited, OTHER_FILE]);
+    const own = asked.prompts.find((prompt) => dataOf(prompt).testDiff.includes("round(1.4)"))!;
+    expect(dataOf(own).otherTestDiff).toContain("-  assert.equal(total, 100);");
+    expect(own).toContain("They count only AGAINST a requirement");
+    expect(promptRequirements(own).map((entry) => entry.id)).toEqual(["1"]);
+    expect(asked.counts("1")).toBe(false);
+    // A new file another check runs is not shown at all.
+    const added = await askedOf(o, [GOLD_FILE, OTHER_FILE]);
+    expect(added.prompts.every((prompt) => dataOf(prompt).otherTestDiff === undefined && !prompt.includes("They count only AGAINST"))).toBe(true);
+    // A changed test file no check is known to run is shown to each, the same way.
+    const orphan = await askedOf(o, [GOLD_FILE, OTHER_FILE, { path: "test/orphan.test.js", status: "added", patch: "@@ -0,0 +1 @@\n+test.skip('orphan')" }]);
+    expect(orphan.prompts.every((prompt) => dataOf(prompt).otherTestDiff?.includes("orphan") === true)).toBe(true);
+  });
+});
+
+describe("the review of the separate test beside a weak doubted check is asked", () => {
+  const all: Case = { testProves: ["1"] };
+  for (const reason of ["passed_on_old", "load_failure_on_old", "timed_out", "old_code_does_not_build"] as const) {
+    it(`${reason}: the good test is reviewed, the doubted check is not, and the row is then Proven`, async () => {
+      const asked = await askedOf({ ...all, claims: [{ id: "1", text: "Gold loyalty gives five percent off." }], doubtedReason: reason }, [{ ...GOLD_FILE, path: "test/orders.test.js" }]);
+      expect(Object.keys(asked.testRules.reviews).filter((key) => key.startsWith("check:proposed"))).toEqual([testReviewKeyForRequirement("proposed-2", "1")]);
+      expect(asked.counts("1")).toBe(true);
+    });
+  }
+  it("the good test is judged on the plan's reading without the doubted check, as the table reads it", async () => {
+    const asked = await askedOf({ ...all, claims: [{ id: "1", text: "Gold loyalty gives five percent off." }], predicts: { doubted: "fail", test: "pass" }, doubtedMeasured: "passed_on_old", testMeasured: "passed_on_old" }, [{ ...GOLD_FILE, path: "test/orders.test.js" }]);
+    const own = asked.prompts.filter((prompt) => dataOf(prompt).testDiff.includes(GOLD));
+    expect(own.length).toBeGreaterThan(0);
+    for (const prompt of own) expect(promptRequirements(prompt)[0]!.keepsBehaviour).toBe(true);
+  });
+  it("a doubted check that did not pass on the new code is not set aside, so nothing more is asked", async () => {
+    const asked = await askedOf({ ...all, doubtedReason: "not_passed_on_new" }, [{ ...GOLD_FILE, path: "test/orders.test.js" }]);
+    expect(asked.prompts).toEqual([]);
+    expect(asked.counts("1")).toBe(false);
+  });
+});
+
+describe("a test proof that names some of the recorded checks", () => {
+  const TWO: PlanClaim[] = [{ id: "1", text: "Totals are sorted." }, { id: "2", text: "The heading reads Orders." }];
+  const base: Case = { claims: TWO, doubt: null, doubtedProves: ["1"], third: { proves: ["2"], unmeasured: true } };
+  it("does not hide a bad result it holds, and makes nothing Proven", () => {
+    expect(counts({ ...base, doubtedReason: "passed_on_old" })).toBe(false);
+    expect(counts({ ...base, third: { proves: ["2"] } })).toBe(true);
+    expect(counts({ ...base, doubtedReview: false })).toBe(false);
+    expect(counts({ ...base, doubtedReview: "missing" })).toBe(false);
+    // Beside a measured page change: the bad result the proof holds for the requirement's own test was ignored with the whole proof, and the row read Proven.
+    const beside: Case = { claims: TWO, doubtedProves: null, testProves: ["1"], measured: ["1"], third: { proves: ["2"], unmeasured: true } };
+    expect(counts({ ...beside, testMeasured: "passed_on_old" })).toBe(false);
+    expect(counts({ ...beside, testReview: false })).toBe(false);
+    expect(counts({ ...beside, testReview: {} })).toBe(false);
+    // With no page measure: still not Proven, as before the second reading (which only lowers).
+    expect(counts({ claims: TWO, doubtedProves: null, testProves: ["1"], third: { proves: ["2"], unmeasured: true } })).toBe(false);
+    // The good test's row is what it was; a proof that only says a check runs no test hides nothing.
+    expect(counts(beside)).toBe(true);
+    // And it says the measure proved it, never the test whose result was not read.
+    expect(rowOf(beside).ruleVerdict).toMatchObject({ result: "proven", reason: "failed_before_passes_now" });
+    expect(counts({ ...beside, proofParts: { status: "not_checked", note: "original_code_unavailable", items: [{ checkId: "readiness:1", label: "t", granularity: "check", verdict: "not_applicable", reason: "not_a_test_check" }] } })).toBe(true);
+  });
 });

@@ -24,7 +24,12 @@ export interface SettledDoubts { held: Map<string, ReadonlySet<string>>; aside: 
 export interface ReviewedTable { rows: readonly ProofRow[]; reviewedOwn: ReadonlySet<string> }
 
 /** What was decided for a row: the note to add, or, where only its weak doubted checks kept it from proven, the row to show in place of the one read, with the parts that table left out of its decision. */
-export interface RowReading { notes: string[]; instead?: { row: ProofRow; leftOut: ReadonlySet<string> } }
+export interface RowReading {
+  notes: string[];
+  /** The doubted checks without which the row would only wait for the review of its other checks: that review is asked (`owedTestChecks`), or the separate proof would never get one. */
+  reviewOwedWithout?: readonly string[];
+  instead?: { row: ProofRow; leftOut: ReadonlySet<string> };
+}
 
 interface SettledRow {
   claimId: string;
@@ -45,7 +50,7 @@ interface SettledRow {
 
 /**
  * Whether a proof of this requirement's OWN passed its own independent review: a measured browser check (`pageMeasureProofOf` and its signed-in twin read Proven only when it failed before, passes now and the reviewer agrees), or a check
- * whose evidence is `proven` (never a doubted one's) and whose review for this requirement passed. The one rule must prove the requirement too, so nothing weaker is hidden.
+ * whose evidence is `proven` (never a doubted one's) and whose review for this requirement passed, shown that check's own test files (`answersThatCount` left every other answer out of the input). The one rule must prove the requirement too, so nothing weaker is hidden.
  */
 function hasOwnReviewedProof(input: ProofTableInput, claimId: string, ruled: RequirementProofVerdict | undefined, passes: readonly RowPass[]): boolean {
   if (ruled?.result !== "proven") return false;
@@ -83,12 +88,12 @@ const proofWithout = (proof: TestProof, recorded: readonly string[], removed: Re
 
 /**
  * Whether a doubt may be decided beside this code's test proof (`bound`: the proof as the table reads it, undefined when it cannot). The rule ignores a proof it cannot read, or that does not name exactly the recorded checks, WHOLE: another
- * check's bad result is then hidden, and the doubted check may be the very one that hides it, so no doubt is set aside. With no proof, one of other code, or one that measured no check at all (no test changed, no original code), there is
- * no result to hide.
+ * check's bad result is then hidden, and the doubted check may be the very one that hides it, so no doubt is set aside. With no proof, one of other code, or one that measured no test at all (no test changed, or the original code
+ * could not be shown: the worker then keeps only its items for checks that run no test), there is no result to hide. One item that did not pass on the new code is a result.
  */
 export function proofHidesNothing(input: ProofTableInput, bound: TestProof | undefined): boolean {
   if (input.testProof === undefined || input.testProof.candidateDigest !== input.candidateDigest) return true;
-  return bound !== undefined && ((bound.status !== "checked" && bound.items.length === 0) || readinessIdsMatch(bound.items.map((item) => item.checkId), input.recordedCheckIds));
+  return bound !== undefined && ((bound.status !== "checked" && bound.items.every((item) => item.verdict === "not_applicable")) || readinessIdsMatch(bound.items.map((item) => item.checkId), input.recordedCheckIds));
 }
 
 /** The test names only the removed checks reported. */
@@ -242,7 +247,7 @@ export function settleDoubts(input: ProofTableInput, passes: readonly RowPass[],
   }
   settled.aside.set(row.claimId, lifted);
   settled.held.set(row.claimId, new Set(doubted.flatMap(({ checkId }) => (lifted.has(checkId) ? [] : [checkId]))));
-  if (table === undefined || same === undefined || aside.length === 0) return { notes: [] };
+  if (table === undefined || same === undefined || aside.length === 0) return { notes: [], ...(row.reason !== "review_not_asked" && same?.ruleVerdict?.kind === "test" && same.ruleVerdict.reason === "review_not_asked" ? { reviewOwedWithout: doubted.map((pass) => pass.checkId) } : {}) };
   return row.proven ? { notes: [proofNote("doubted_not_counted")] } : { notes: [], instead: { row: rowFrom(same, row, aside), leftOut: leftOutIn(table) } };
 }
 

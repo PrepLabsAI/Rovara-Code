@@ -333,6 +333,8 @@ export interface TestRequirementInput {
    * requirement to keep (`keepShownByControl`); never for any other requirement, and never as a proof without the review.
    */
   controlRuns?: readonly TestRequirementControlRun[] | undefined;
+  /** The changed test files each check ran, by check id (`check-test-files.ts`). A rule that reads the test's text reads the files of the requirement's own checks, never another check's. A check that is not here is not known: every file is read for it. */
+  checkTestFiles?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
 /** One control run under the plan's check id: the parts of `TestProofControlRun` the keep reading uses. */
@@ -723,13 +725,25 @@ export const REVIEW_NOT_SET_UP_FAILURES: ReadonlySet<string> = new Set(["no_revi
 export const testReviewKey = (checkId: string): string => `check:${checkId}`;
 
 /**
+ * The reviews that decide a requirement. A check KNOWN to have run none of the change's test files (an existing suite, run again beside the new test) has none of its own to show: its review finds nothing (`empty`), or answers only that its
+ * tests do not check the requirement. That says nothing against ANOTHER check's own test that passed its own review, so it is left out beside one. Any other failure stays (a wrong reason, a test that is not real, a weakened test), and so does
+ * a review not asked yet, one that could not run, and any answer of a check whose files are not known.
+ */
+function reviewsThatDecide(answers: ReadonlyArray<{ ownTests: number | undefined; review: TestReviewOutcome | undefined }>): Array<TestReviewOutcome | undefined> {
+  const passed = (review: TestReviewOutcome | undefined): boolean => review?.ran === true && testReviewPasses(review.verdict);
+  const shown = answers.some(({ ownTests, review }) => ownTests !== undefined && ownTests > 0 && passed(review));
+  const saysNothing = (review: TestReviewOutcome | undefined): boolean => review !== undefined && (review.ran ? !review.verdict.checks.pass && review.verdict.failsForRightReason.pass && review.verdict.real.pass : review.failure === "empty");
+  return answers.filter(({ ownTests, review }) => !(shown && ownTests === 0 && saysNothing(review))).map(({ review }) => review);
+}
+
+/**
  * T6: the independent review of every test check linked to the requirement. Every other rule has to pass first, so a test that fails them is never paid for a review. The weakest review wins: a review that failed, then one
  * that could not run, then one not asked yet; only when every linked test passed its review is the requirement Proven.
  */
 function reviewVerdict(claimId: string, checkIds: readonly string[], input: TestRequirementInput, provenReason: TestRequirementReason): { verdict: Verdict; review?: TestReviewOutcome } {
   // REVIEW PER REQUIREMENT (1214): a requirement answers only through the answer the reviewer gave for ITS id, on each of its checks: never another requirement's answer, never a check's shared verdict, never an older row's.
   // A requirement the reviewer was not shown, or did not answer, has no entry here and reads "not asked" or "couldn't check", never Proven.
-  const reviews = checkIds.map((checkId) => input.reviews[testReviewKeyForRequirement(checkId, claimId)]);
+  const reviews = reviewsThatDecide(checkIds.map((checkId) => ({ ownTests: input.checkTestFiles?.[checkId]?.length, review: input.reviews[testReviewKeyForRequirement(checkId, claimId)] })));
   const failed = reviews.find((review) => review?.ran === true && !testReviewPasses(review.verdict));
   if (failed !== undefined) return { verdict: verdictOf("checked_not_proven", "review_failed"), review: failed };
   const notRun = reviews.find((review) => review?.ran === false);
@@ -739,9 +753,16 @@ function reviewVerdict(claimId: string, checkIds: readonly string[], input: Test
   return { verdict: verdictOf("proven", provenReason), review: passed };
 }
 
+/** The changed test files a requirement's own checks ran; every one of them where one of its checks is not known. */
+function testsOfChecks(input: TestRequirementInput, checkIds: readonly string[]): readonly ChangedTestSource[] {
+  const ran = checkIds.map((checkId) => input.checkTestFiles?.[checkId]);
+  return ran.some((files) => files === undefined) ? input.changedTests : input.changedTests.filter((file) => ran.some((files) => files!.includes(file.path)));
+}
+
 /** The verdict a refusal or a visual requirement decides before any review is asked (none while the review is pending, or for any other requirement). */
-function kindVerdict(claim: TestRequirementInput["claims"][number], input: TestRequirementInput): Verdict | undefined {
-  if (input.reviewPending === true) return undefined;
+function kindVerdict(claim: TestRequirementInput["claims"][number], whole: TestRequirementInput, checkIds: readonly string[]): Verdict | undefined {
+  if (whole.reviewPending === true) return undefined;
+  const input = { ...whole, changedTests: testsOfChecks(whole, checkIds) };
   if (claim.refusal === true) return refusalVerdict(input);
   if (!claim.visual) return undefined;
   // Issue 8a: a proven page check of this very requirement already showed the screen change; only the visual naming rule gives way (the measurement above and the review below still decide).
@@ -767,7 +788,7 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
     const checkIds = backedChecksOf(claim, input);
     if (checkIds.length === 0) continue;
     const keeps = keepsOf(claim);
-    const early = measuredVerdict(claim.claimId, checkIds, input, keeps) ?? kindVerdict(claim, input);
+    const early = measuredVerdict(claim.claimId, checkIds, input, keeps) ?? kindVerdict(claim, input, checkIds);
     const { items, scopedChecks } = itemsOfClaim(claim.claimId, checkIds, input);
     // A requirement to keep reads "behaviour unchanged" when a linked test passed on the original code; one a linked test failed on there reads as any other.
     const unchanged = keeps && (items.some((item) => item.verdict === "does_not_prove") || checkIds.some((checkId) => keepShownByControl(input.controlRuns, checkId, input.testLinks?.[claim.claimId])?.shown === true));

@@ -28,7 +28,7 @@ function doubtedEverywhere(count: number, weak = false): ProofTableInput {
     } as never,
     pageMeasures: ids.map((id) => ({ claimId: id, result: "proven", reason: "measured_failed_before_passes_now", checkIds: [`pm${id}`], policyId: DEFAULT_PAGE_MEASURE_POLICY.id })) as never,
     testRules: {
-      reviews: Object.fromEntries(ids.map((id) => [testReviewKeyForRequirement(check(id), id), { ran: true, verdict: { checks: pass, failsForRightReason: pass, real: pass } }])) as never,
+      reviews: Object.fromEntries(ids.map((id) => [testReviewKeyForRequirement(check(id), id), { ran: true, verdict: { checks: pass, failsForRightReason: pass, real: pass }, scoped: true }])) as never,
       testSources: ids.map((id) => ({ path: `test/t${id}.test.js`, source: `test("t${id}", () => { assert.equal(count("/orders/${id}"), 3); });` })), changedSources: ["src/orders.js"],
     },
   };

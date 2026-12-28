@@ -86,6 +86,8 @@ export interface TestReviewInput {
   requirements: readonly ReviewedRequirement[];
   /** The diff of the test files the change added or changed (nothing else). */
   testDiff: string;
+  /** Changes to test files this check did not run, or is not known to have run: shown only so that a weakened existing test is never lost sight of (`OTHER_TESTS_RULE`). They never count for a requirement. */
+  otherTestDiff?: string | undefined;
   /** Fix 4 (1214): the whole changed test files and the files they import or read (fixtures, seed data), bounded (`test-review-context.ts`). Absent or empty: the reviewer sees the diff alone. */
   context?: ReviewContext | undefined;
   /** Batch P (P2, C3a): the whole text of the files `results.keptTests` are in, read at the head (`test-review-run.ts` `keptTestFilesOf`), bounded. */
@@ -480,7 +482,7 @@ export const KIND_AND_DOUBT_RULES = [
 const SEVERAL_REPOSITORIES_RULE = "The change is in several repositories. Each file of the test diff is headed with its repository in square brackets (--- [repository] path), and each file in testFiles, readFiles and keptTestFiles names its repository: the same path in two repositories is two different files, each with its own text.";
 
 /** The prompt: the three questions and how to answer, per requirement id, then the data as untrusted text between two lines that carry a boundary made fresh for this call. */
-export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "testDiff" | "results"> & { providedServices?: readonly string[] | undefined; context?: ReviewContext | undefined; keptTestFiles?: readonly ReviewContextFile[] | undefined; severalRepositories?: true | undefined }, boundary: string = randomUUID()): string {
+export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "testDiff" | "otherTestDiff" | "results"> & { providedServices?: readonly string[] | undefined; context?: ReviewContext | undefined; keptTestFiles?: readonly ReviewContextFile[] | undefined; severalRepositories?: true | undefined }, boundary: string = randomUUID()): string {
   // The requirements are the plan's words, which can quote what a person pasted into the task: redacted like every other text Rovara sends on, then escaped. Each is sent whole.
   const requirements = input.requirements.map((requirement) => ({ id: requirement.id, text: escapedForPrompt(redactText(requirement.text)), ...(requirement.keepsBehaviour === true ? { keepsBehaviour: true, ...(requirement.plannedToFailOnOld === true ? { plannedToFailOnOld: true } : {}) } : {}),
     ...(requirement.plannedKind === undefined ? {} : { plannedKind: requirement.plannedKind }), ...(requirement.doubt === undefined ? {} : { planCheckDoubt: escapedForPrompt(redactText(requirement.doubt)) }) }));
@@ -491,7 +493,8 @@ export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "
   const keptTestFiles = asShown(input.keptTestFiles ?? []);
   // The kept test ids come from the runner's reports of the repository's tests (their names are the author's words): redacted and escaped like the files.
   const keptTests = input.results.keptTests ?? [];
-  const data = JSON.stringify({ requirements, testDiff: escapedForPrompt(input.testDiff), ...(testFiles.length === 0 ? {} : { testFiles }), ...(readFiles.length === 0 ? {} : { readFiles }), ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), results: keptTests.length === 0 ? input.results : { ...input.results, keptTests: keptTests.map((test) => escapedForPrompt(redactText(test))) } });
+  const other = otherTestsShown(input.otherTestDiff);
+  const data = JSON.stringify({ requirements, testDiff: escapedForPrompt(input.testDiff), ...other.data, ...(testFiles.length === 0 ? {} : { testFiles }), ...(readFiles.length === 0 ? {} : { readFiles }), ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), results: keptTests.length === 0 ? input.results : { ...input.results, keptTests: keptTests.map((test) => escapedForPrompt(redactText(test))) } });
   return [
     "You are an independent reviewer of a test that was written together with a code change. You did not write the change or the test. Decide, for EACH listed requirement on its own, whether the test can be trusted as proof of that requirement.",
     "The data lists requirements, each with an id. Judge every requirement separately: a requirement the test does not check fails only that requirement, never another one. Answer three questions for each requirement, each with a pass and a one-line reason:",
@@ -515,6 +518,7 @@ export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "
     ...KIND_AND_DOUBT_RULES,
     ...(testFiles.length === 0 && readFiles.length === 0 ? [] : ["testFiles, when present, holds the whole text of each changed test file as it is in the change, the lines the diff does not show included: the test is what the diff adds or changes, read in that file. readFiles, when present, holds files those tests import or read (source, fixtures, seed data), for context only: use them to know what data and code the test runs against (an order's quantities in the seed data, an existing table of cases), never as a test themselves. A condition's line is still copied from the test diff, never from testFiles outside the diff or from readFiles."]),
     ...(keptTests.length === 0 ? [] : [KEPT_TESTS_RULE]),
+    ...other.rules,
     ...(input.severalRepositories === true ? [SEVERAL_REPOSITORIES_RULE] : []),
     "When results.linkedTests is present, answer all three questions about THOSE tests only (find them in the test diff by file and name): question 1 passes only if those tests themselves check the behaviour the requirement asks for, not another requirement's behaviour and not only that some new function, route or element exists. If a linked test cannot be found in the diff, fail question 1.",
     "Reply with JSON only: {\"answers\": [{\"id\": string, \"checks\": {\"pass\": boolean, \"reason\": string}, \"failsForRightReason\": {\"pass\": boolean, \"reason\": string}, \"real\": {\"pass\": boolean, \"reason\": string}, \"kind\": \"behaviour\" or \"keep\" or \"detail\" or \"file-text\" or \"placement\" or \"run-inclusion\", \"doubt\": {\"pass\": boolean, \"reason\": string} (only for a requirement with planCheckDoubt), \"conditions\": [{\"condition\": string, \"line\": string or null}], \"members\": [{\"member\": string, \"line\": string or null, \"masked\": boolean}]}]}, with exactly one answer for each listed requirement id, using the id exactly as given, and no other ids. A reason is one short line about that requirement. A question that does not pass must say why. \"conditions\" lists every condition that requirement states (an empty list when it states none), each with the line of the test diff that creates it copied exactly, or null when no line does. \"members\" lists the named members of that requirement as described under question 1 (an empty list when it has none), one entry per member and line, each with the line of the test diff that exercises it copied exactly (or null) and whether it is masked.",
@@ -531,6 +535,19 @@ export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "
  */
 export const KEPT_TESTS_RULE = "results.keptTests, when present: tests that existed before this change, in test files the change did not touch, that Rovara ran on the old code with the old tests and on the new code, and that PASSED both times (the same test ids). keptTestFiles, when present, holds the whole text of the files they are in. For a requirement with keepsBehaviour true, answer all three questions about THESE tests (not the test diff): read their old-code reason as passed_on_old whatever results.original says; pass question 1 only if one of them really exercises the behaviour the requirement names (find it in keptTestFiles by its name; a test whose text is not shown is judged by its name and the files you are shown, and fails question 1 when they do not show that it exercises the behaviour) and would fail if that behaviour changed. They never count for a requirement without keepsBehaviour. For a requirement with keepsBehaviour true that names members, a member's line may also be copied from keptTestFiles (what you are shown of them, not what is cut off), not only from the test diff; a condition's line is still copied from the test diff only. The test diff still counts against the requirement: if it edits or removes an existing test of this behaviour (so it expects a different result, or no longer checks it), fail question 1 whatever the kept tests show.";
 
+/** How the reviewer reads `otherTestDiff` (shown only when there is one). */
+export const OTHER_TESTS_RULE = "otherTestDiff, when present: changes to OTHER test files, which the check you are judging did not run or is not known to have run. They count only AGAINST a requirement: when they make an existing test of the requirement's behaviour check less than before (an assert removed, loosened or skipped, or its expected value changed to match the new output), fail question 2 for that requirement. They never count FOR one: nothing in otherTestDiff shows that a requirement is tested, so when the test diff (or, for a requirement to keep, results.keptTests) does not itself check it, fail question 1 whatever otherTestDiff holds, and never copy a line of otherTestDiff into conditions or members.";
+
+/** What the prompt holds of `otherTestDiff`: the field and its rule, or nothing at all. */
+const otherTestsShown = (diff = ""): { data: { otherTestDiff?: string }; rules: string[] } => (diff === "" ? { data: {}, rules: [] } : { data: { otherTestDiff: escapedForPrompt(diff) }, rules: [OTHER_TESTS_RULE] });
+
+/** Whether a requirement has any test to be judged on: the check's own changed tests, or, for one to keep, the kept tests a control run showed it by. */
+const hasTests = (input: Pick<TestReviewInput, "testDiff" | "results">, requirement: ReviewedRequirement): boolean =>
+  input.testDiff.trim() !== "" || (requirement.shownByKeptTests === true && (input.results.keptTests ?? []).length > 0);
+/** The requirements a call is made for (words to judge, and a test to judge them on), and whether the tests are too much to read. */
+const askableOf = (input: Omit<TestReviewInput, "call" | "meter">): { requirements: ReviewedRequirement[]; tooLarge: boolean } =>
+  ({ requirements: input.requirements.filter((requirement) => requirement.text.trim() !== "" && hasTests(input, requirement)), tooLarge: input.testDiff.length + (input.otherTestDiff ?? "").length > REVIEW_PATCH_MAX_CHARS });
+
 /** The same outcome for every requirement of a call that did not answer (or could not be asked). */
 const allOf = (requirements: readonly ReviewedRequirement[], outcome: TestReviewOutcome): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, outcome]));
 
@@ -541,11 +558,10 @@ const allOf = (requirements: readonly ReviewedRequirement[], outcome: TestReview
  * call's time.
  */
 export async function reviewRovaraTest(input: TestReviewInput): Promise<TestReviewAnswers> {
-  const requirements = input.requirements.filter((requirement) => requirement.text.trim() !== "");
-  const empties = allOf(input.requirements.filter((requirement) => requirement.text.trim() === ""), { ran: false, failure: "empty" });
+  const { requirements, tooLarge } = askableOf(input);
+  const empties = allOf(input.requirements.filter((requirement) => !requirements.includes(requirement)), { ran: false, failure: "empty" });
   if (input.model.refused !== undefined) return { ...empties, ...allOf(requirements, { ran: false, failure: "refused" }) };
-  if (input.testDiff.trim() === "") return { ...empties, ...allOf(requirements, { ran: false, failure: "empty" }) };
-  if (input.testDiff.length > REVIEW_PATCH_MAX_CHARS) return { ...empties, ...allOf(requirements, { ran: false, failure: "too_large" }) };
+  if (tooLarge) return { ...empties, ...allOf(requirements, { ran: false, failure: "too_large" }) };
   const answered = await Promise.all(callChunksOf(input, requirements).map((chunk) => reviewChunk(input.afterCut?.has(chunk[0]!.id) === true && input.meterAfterCut !== undefined ? { ...input, meter: input.meterAfterCut } : input, chunk)));
   return Object.assign(empties, ...answered) as TestReviewAnswers;
 }
@@ -555,8 +571,8 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
  * much to read, a refused model: answered without a call). The same prompt the call sends, so its size is what the gateway reads.
  */
 export function reviewCallPromptBytes(input: Omit<TestReviewInput, "call" | "meter">): number | undefined {
-  const requirements = input.requirements.filter((requirement) => requirement.text.trim() !== "");
-  if (requirements.length === 0 || input.model.refused !== undefined || input.testDiff.trim() === "" || input.testDiff.length > REVIEW_PATCH_MAX_CHARS) return undefined;
+  const { requirements, tooLarge } = askableOf(input);
+  if (requirements.length === 0 || input.model.refused !== undefined || tooLarge) return undefined;
   return Math.max(...callChunksOf(input, requirements).map((chunk) => Buffer.byteLength(testReviewPrompt({ ...input, requirements: chunk }))));
 }
 
