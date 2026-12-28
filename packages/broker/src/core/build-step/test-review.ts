@@ -16,7 +16,7 @@ import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../
 import { kindLetsRowCount, reviewedKindsOf } from "../proof/row-kind.js";
 import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
-import { unreadableAskOf, type UnreadableNote } from "./unreadable-ask.js";
+import { shapeOf, unreadableAskOf, type UnreadableNote } from "./unreadable-ask.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
 import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
@@ -607,11 +607,12 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
 export function withUnreadableReasked(answers: TestReviewAnswers, text: string, requirements: ReadonlyArray<{ id: string; plannedKind?: string | undefined }>, counts: (id: string, entry: unknown) => boolean, onUnreadable?: (note: UnreadableNote) => void): TestReviewAnswers {
   const unreadable = requirements.filter((requirement) => { const outcome = answers[requirement.id]; return outcome?.ran === false && outcome.failure === "malformed"; });
   if (unreadable.length === 0) return answers;
-  const { ask, misread } = unreadableAskOf(text, jsonIn(text), requirements.map((requirement) => requirement.id), unreadable, counts);
+  const { ask, misread, why } = unreadableAskOf(text, jsonIn(text), requirements.map((requirement) => requirement.id), unreadable, counts);
   const kept = { ...answers };
   for (const requirement of unreadable) if (ask[requirement.id] === "ask_again") kept[requirement.id] = { ran: false, failure: ANSWER_CUT };
   const askAgain = unreadable.filter((requirement) => ask[requirement.id] === "ask_again").length;
-  onUnreadable?.({ length: text.length, stopReason: "complete", misread, askAgain, stopped: unreadable.length - askAgain });
+  const stopped = unreadable.length - askAgain;
+  onUnreadable?.({ length: text.length, stopReason: "complete", misread, askAgain, stopped, stopWhy: stopped === 0 ? "none" : why, ...shapeOf(text) });
   return kept;
 }
 

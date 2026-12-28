@@ -4,6 +4,8 @@
 //     every requirement without a complete entry is stopped; a requirement with no entry begun may be asked again;
 //   - an id nobody asked, an id twice, an entry that does not parse, an entry that never closes (it swallows the next: more than one `"id":`, or another asked id named in it), or anything after the answers' end that is not the format's own end: every requirement is stopped.
 export type CutAsk = "ask_again" | "stopped";
+/** Why a cut or unreadable reply was not asked again for a requirement: one fixed word (never text), for the log line of an unreadable reply. */
+export type CutWhy = "start_not_format" | "list_shape" | "entry_unparsed" | "id_bad" | "entry_cut" | "entry_not_counting";
 
 /** Where the entries start, `"partial"` when the text ends inside the opening, undefined when it does not start as the format. */
 function entriesStart(text: string): number | "partial" | undefined {
@@ -84,9 +86,9 @@ function entriesOf(text: string, from: number): Entry[] | undefined {
   return entries;
 }
 
-/** The entries, or undefined when the text is not the format or an entry that closed does not parse. */
-function entriesOrUndefined(text: string, from: number): Entry[] | undefined {
-  try { return entriesOf(text, from); } catch { return undefined; }
+/** The entries, undefined when the text is not the format, or `"unparsed"` when an entry that closed does not parse. */
+function entriesOrUndefined(text: string, from: number): Entry[] | undefined | "unparsed" {
+  try { return entriesOf(text, from); } catch { return "unparsed"; }
 }
 
 /** An entry that never closes swallows the ones after it: its raw text holds more than one `"id":`, or names another asked id as a key or as an id value. What it hides cannot be told from what is not begun. */
@@ -109,19 +111,36 @@ function idsBreakFormat(entries: readonly Entry[], askedIds: readonly string[]):
   return false;
 }
 
-/** Per asked id, whether the cut answer may be asked again for it (`readEntry`: the normal reader's whole reading of one complete entry says it would count). */
-export function cutAskOf(text: string, askedIds: readonly string[], readEntry: (id: string, entry: Record<string, unknown>) => boolean): Record<string, CutAsk> {
+/** Per asked id, whether the cut answer may be asked again for it (`readEntry`: the normal reader's whole reading of one complete entry says it would count), and the one word that says why the first requirement stopped (undefined: none did). */
+export function cutDecisionOf(text: string, askedIds: readonly string[], readEntry: (id: string, entry: Record<string, unknown>) => boolean): { ask: Record<string, CutAsk>; why: CutWhy | undefined } {
   const all = (ask: CutAsk): Record<string, CutAsk> => Object.fromEntries(askedIds.map((id) => [id, ask]));
+  const stopped = (why: CutWhy) => ({ ask: all("stopped"), why });
   const from = entriesStart(text);
-  if (from === "partial") return all("ask_again");
-  const scanned = from === undefined ? undefined : entriesOrUndefined(text, from);
-  if (scanned === undefined || idsBreakFormat(scanned, askedIds)) return all("stopped");
-  const out = all("ask_again"), given = new Set<string>();
+  if (from === "partial") return { ask: all("ask_again"), why: undefined };
+  if (from === undefined) return stopped("start_not_format");
+  const scanned = entriesOrUndefined(text, from);
+  if (scanned === "unparsed") return stopped("entry_unparsed");
+  if (scanned === undefined) return stopped("list_shape");
+  if (idsBreakFormat(scanned, askedIds)) return stopped("id_bad");
+  const read = readEntries(scanned, all("ask_again"), readEntry);
+  // An entry cut before its id is visible could be any requirement without a complete entry.
+  if (scanned.some((entry) => entry.id === undefined)) return { ask: Object.fromEntries(askedIds.map((id): [string, CutAsk] => [id, read.given.has(id) ? read.out[id]! : "stopped"])), why: read.why ?? "entry_cut" };
+  return { ask: read.out, why: read.why };
+}
+
+/** Each entry with an id, read by the normal reader: `out` says what each one may be, `given` which ids had an entry, and `why` is the first reason one stopped (a cut entry, or one that would not count). */
+function readEntries(scanned: readonly Entry[], out: Record<string, CutAsk>, readEntry: (id: string, entry: Record<string, unknown>) => boolean): { out: Record<string, CutAsk>; given: Set<string>; why: CutWhy | undefined } {
+  const given = new Set<string>();
+  let why: CutWhy | undefined;
   for (const { value, id } of scanned) {
     if (typeof id !== "string") continue;
     given.add(id);
-    out[id] = value !== undefined && readEntry(id, value) ? "ask_again" : "stopped";
+    const counts = value !== undefined && readEntry(id, value);
+    out[id] = counts ? "ask_again" : "stopped";
+    if (!counts) why ??= value === undefined ? "entry_cut" : "entry_not_counting";
   }
-  // An entry cut before its id is visible could be any requirement without a complete entry.
-  return scanned.some((entry) => entry.id === undefined) ? Object.fromEntries(askedIds.map((id): [string, CutAsk] => [id, given.has(id) ? out[id]! : "stopped"])) : out;
+  return { out, given, why };
 }
+
+/** Per asked id, whether the cut answer may be asked again for it (`cutDecisionOf`). */
+export const cutAskOf = (text: string, askedIds: readonly string[], readEntry: (id: string, entry: Record<string, unknown>) => boolean): Record<string, CutAsk> => cutDecisionOf(text, askedIds, readEntry).ask;
