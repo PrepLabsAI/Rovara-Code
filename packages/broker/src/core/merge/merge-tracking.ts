@@ -66,9 +66,9 @@ import { failureClassOf, type PassFailureClass } from "./failure-class.js";
 import { readHostHold, hostRecheck } from "./host-hold.js";
 import { orderHoldsReady, providersWaitingFor } from "./order-watch.js";
 import { requireRepositoryKey } from "./repository-key.js";
-import { SETTINGS_UNKNOWN, ciEvidencePass, readEvidenceSettings } from "../ci-evidence/tracking.js";
+import { SETTINGS_UNKNOWN, SETTINGS_UNPARSED, ciEvidencePass, readEvidenceSettings } from "../ci-evidence/tracking.js";
 import { settingsWithRequiredMarked } from "../ci-evidence/required-checks.js";
-import { evalCiPass, withdrawEvalLine, writeEvalDescription } from "../ci-evidence/eval-ci.js";
+import { droppedEvalOf, evalCiPass, writeEvalDescription } from "../ci-evidence/eval-ci.js";
 import { syncNoCiLine } from "./no-ci-line.js";
 import type { CodeMilestones, CodeSettingsReader, HumanEditSink, LinkedChangeRequestFinder, MergePassHooks, MergeTask, SessionTimeline } from "./seams.js";
 import type { MergePeople } from "./people.js";
@@ -1090,7 +1090,8 @@ async function trackOne(
   // Settings that could not be read are not "nothing marked": the pass is tried again rather than run as if no check were the customer's real one.
   if (read === SETTINGS_UNKNOWN) throw agentXError("RUNTIME_UNAVAILABLE", "the project's CI evidence settings could not be read");
   // Hosted: the base branch's required checks are the ones to follow when the customer marked none (ci-evidence/required-checks.ts).
-  const evidence = settingsWithRequiredMarked(read, deps.ciEvidence !== undefined, status.requiredChecks, status.checks);
+  const unparsed = read === SETTINGS_UNPARSED;
+  const evidence = settingsWithRequiredMarked(unparsed ? undefined : read, deps.ciEvidence !== undefined, status.requiredChecks, status.checks);
   const marked = evidence === undefined || evidence.markedChecks.length === 0 ? undefined : evidence.markedChecks;
   const reviewsOf = (reviews: ReviewReading) => deriveTrackingFields({ task, pullRequest, status, prior, recordedHead, reviews, now, ...(marked === undefined ? {} : { marked }), ...(openedAt === undefined ? {} : { openedAt }) });
   // What does not depend on the reviews comes first: whether to mark ready needs only the checks and the head. The effects come before the reviews' permission lookups so
@@ -1192,8 +1193,8 @@ async function trackOne(
     eval: evidence.evalCheck, settings: evidence, status, prior, fields, now, runner: home.checkRunner, ref, repository: { url }, scope, budget, ...(deps.reportParser === undefined ? {} : { reportParser: deps.reportParser }),
     describe: describeEval, ...evalLog,
   });
-  // The settings dropped the eval check the item still holds an entry for: what the description said for it is taken out, once.
-  if (evidence?.evalCheck === undefined && prior?.ciEval !== undefined) await withdrawEvalLine({ describe: describeEval, ...evalLog });
+  // The settings dropped the eval check the item still holds an entry for: what the description said is taken out (`droppedEvalOf`; settings that did not parse are no word of it).
+  Object.assign(fields, await droppedEvalOf({ prior, named: evidence?.evalCheck !== undefined, unparsed, describe: describeEval, ...evalLog }));
   if (evalPass !== undefined) {
     Object.assign(fields, evalPass.fields);
     if (evalPass.recheckAt !== undefined) ci.recheckAt = ci.recheckAt === undefined ? evalPass.recheckAt : Math.min(ci.recheckAt, evalPass.recheckAt);

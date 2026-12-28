@@ -175,12 +175,14 @@ const soonest = (left: number | undefined, right: number | undefined): number | 
 
 /** What a settings read that failed gives: not "nothing marked" (that would treat a marked check as an ordinary one, and hand its log to a model), but "not known", so the pass is tried again. */
 export const SETTINGS_UNKNOWN = "settings_unknown" as const;
+/** What an answer that does not parse gives: nothing marked (as ever), but not "no eval check named" either, so a line the description says for one is not taken out on it. */
+export const SETTINGS_UNPARSED = "settings_unparsed" as const;
 
 /**
- * The settings for a task, read through the pass's port and parsed at run time. A port that is absent or answers nothing gives undefined (nothing marked), and so does an answer that does not parse (a
+ * The settings for a task, read through the pass's port and parsed at run time. A port that is absent or answers nothing gives undefined (nothing marked); an answer that does not parse gives `SETTINGS_UNPARSED` (also nothing marked: a
  * project's settings that are wrong are not marks). A port that throws gives `SETTINGS_UNKNOWN`: the caller does not run the pass on a guess.
  */
-export async function readEvidenceSettings(deps: { ciEvidence?(task: never): unknown; log?(event: string, fields: Record<string, unknown>): void }, task: unknown): Promise<CiEvidenceSettings | typeof SETTINGS_UNKNOWN | undefined> {
+export async function readEvidenceSettings(deps: { ciEvidence?(task: never): unknown; log?(event: string, fields: Record<string, unknown>): void }, task: unknown): Promise<CiEvidenceSettings | typeof SETTINGS_UNKNOWN | typeof SETTINGS_UNPARSED | undefined> {
   if (deps.ciEvidence === undefined) return undefined;
   let answer: unknown;
   try {
@@ -193,7 +195,7 @@ export async function readEvidenceSettings(deps: { ciEvidence?(task: never): unk
   const parsed = parseCiEvidenceSettings(answer);
   if (!parsed.ok) {
     deps.log?.("ci_evidence.settings_unreadable", {});
-    return undefined;
+    return SETTINGS_UNPARSED;
   }
   return parsed.settings;
 }
