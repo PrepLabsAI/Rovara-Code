@@ -17,7 +17,7 @@ import {
   WorkflowSnapshotSchema,
   WorkflowTransitionError,
   answerWorkflowIntent,
-  blockWorkflow, endWorkflowBranchSync,
+  SYNC_FAILURES_MAX, blockWorkflow, blockWorkflowBranchSync, branchSyncGiveUpMessage, endWorkflowBranchSync,
   change,
   isContextSourceStage,
   recordIntentAssessment,
@@ -64,7 +64,7 @@ import { blockStoppedStep } from "./stopped-step.js";
 import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
 import { isInstallPhase, startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
-import { noteRePrepareFailed, rePreparing, REPREPARE_FAILED_TASK, RE_PREPARE_NO_HEAD, RE_PREPARE_NO_HEAD_TASK } from "./re-prepare.js";
+import { noteRePrepareFailed, rePrepareFailed, rePreparing, REPREPARE_FAILED_TASK, RE_PREPARE_NO_HEAD, RE_PREPARE_NO_HEAD_TASK } from "./re-prepare.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
 import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexSteps, decisionIndexStepsOfStep, notWrittenBy, peopleFenceMoved } from "./decision-index.js";
@@ -721,6 +721,12 @@ async function recordDispatchRowError(deps: TaskFlowDeps, row: DispatchRowRecord
 
 async function processDueDispatchRow(deps: TaskFlowDeps, row: DispatchRowRecord, report: DispatchSweepReport): Promise<void> {
   try {
+    // A step whose preparation made again failed with the stop for it lost (a store that failed once, a restart) is stopped here, before the sweep drops its row as stale: no later pass would see it again. A failure of this is the row's own, retried.
+    if (await stopForFailedRePrepare(deps, row.taskId)) {
+      await deps.store.transact([resolveRowItem(deps, row.taskId, row.workflowRevision)]);
+      report.stale += 1;
+      return;
+    }
     const result = await runDispatchRow(deps, row);
     if (result === "STARTED" || result === "DUPLICATE") {
       report.started += 1;
@@ -859,23 +865,59 @@ async function keepPreparedCommits(deps: TaskFlowDeps, task: TaskRecord, operati
  * A preparation made again for a released volume that did not succeed (OP-FIX 1227). The step that waited for it is dropped (`locate`), so a task whose workflow was READY for that step would stand there with nothing running and nothing
  * to press: Retry said "already running again", Merge "still changing", and no pass parks a READY task, so it held its place with no limit. It is stopped like any step that cannot run: the workflow is BLOCKED with plain words
  * (`REPREPARE_FAILED_TASK`), which waits on a person, so the park pass gives the place back once, and Retry opens the failed workspace and prepares it again. The failure's revision is written FIRST so that the Retry's step (a
- * later revision) is the one that opens it. Only a failure the workspace still shows (still failed) acts: a repeated result, one after a Retry started again, or after a close or merge, changes nothing. A task waiting
- * on a person already (the merge wait, a block) needs nothing more. A FIRST preparation's failure is the task's end and is handled in `preparationResultItems`, not here.
+ * later revision) is the one that opens it. A FIRST preparation's failure is the task's end and is handled in `preparationResultItems`, not here.
  */
 async function stopAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord): Promise<void> {
   await noteRePrepareFailed(deps, task, operation);
   if (operation.rePrepare !== true) return;
-  const workspace = await readWorkspace(deps, operation.workspaceId);
-  if (workspace === undefined || workspace.status !== "PREPARATION_FAILED") return;
-  const fresh = await readTask(deps, task.taskId);
+  await stopForFailedRePrepare(deps, task.taskId);
+}
+
+/**
+ * Stops the step that waited for a preparation made again that failed, once. It acts only on the failure THIS step waited for: the workspace is still failed, still released and idle, and the revision it noted for the failure is the workflow's
+ * own (an old result arriving again, or a step that came later and never tried to prepare, is not that step). So a repeated result, one after a Retry started again, after a close or merge, or for a newer step changes nothing. Three places stand
+ * waiting for it and each is ended in the way that fits it:
+ *   - a step that was due (READY): BLOCKED in plain words, or, for a merge of the base branch, ended as a failed merge is (below);
+ *   - a feedback review queued at the merge wait (WAITING, COLLECTING): failed in the words of its own failure, so the person's Retry review prepares again (`failQueuedReview`); left, its row is dropped as stale, the next
+ *     tracking pass writes a new one, and its deadline never comes;
+ *   - a task waiting on a person already (a block, the merge wait with nothing queued) needs nothing more.
+ * Run by the failure's own result, and by the dispatch of the step's row (`runDispatchRow`), so a failure whose stop was lost (a store that failed once, a restart) is healed by the next pass and not only by a result sent again.
+ */
+async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string): Promise<boolean> {
+  const fresh = await readTask(deps, taskId);
   const workflow = fresh?.workflow;
-  if (fresh === undefined || workflow === undefined || workflow.state !== "READY") return;
-  // A merge of the base branch that was due ends as every one that cannot run does (`startBranchSync`): the task waits for the merge as it did, the failure counted as a transient one (a backoff before the next try). Nothing to Retry there.
-  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.branchSync !== undefined) {
-    await commitWorkflow(deps, fresh, endWorkflowBranchSync(workflow, iso(deps), { failed: "transient" }));
-    return;
+  if (fresh === undefined || workflow === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return false;
+  const workspace = await readWorkspace(deps, fresh.workspaceId);
+  if (workspace === undefined || !rePrepareFailed(workspace) || workspace.activeOperationId !== null || workspace.rePrepareFailedRevision !== workflow.revision) return false;
+  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING" && workflow.feedbackReview?.status === "COLLECTING") {
+    const { failQueuedReview } = await import("../pr-feedback/recovery.js");
+    return failQueuedReview(deps, fresh, REPREPARE_FAILED_TASK);
   }
-  await blockTaskWorkflow(deps, task.taskId, workflow.revision, REPREPARE_FAILED_TASK);
+  if (workflow.state !== "READY") return false;
+  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.branchSync !== undefined) return endBranchSyncAfterFailedRePrepare(deps, fresh, workflow);
+  const before = workflow.revision;
+  await blockTaskWorkflow(deps, taskId, before, REPREPARE_FAILED_TASK);
+  return (await readTask(deps, taskId))?.workflow?.revision !== before;
+}
+
+/**
+ * A merge of the base branch that was due when its preparation failed ends as a merge that failed does (`planBranchSyncOutcome`): the task waits for the merge again. The failure counts toward the stop the merge's own failures reach
+ * (`SYNC_FAILURES_MAX` on the same head), so a preparation that never succeeds is not tried for ever with no one told: at the stop the task gives up in the merge's existing words ("Update it on GitHub", with the Update now press), as a
+ * merge that did not go through does; a conflict round's merge blocks the task with them, as it does there.
+ */
+async function endBranchSyncAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<boolean> {
+  const now = iso(deps);
+  const marker = workflow.branchSync!;
+  const ended = endWorkflowBranchSync(workflow, now, { failed: "real" });
+  if ((ended.syncFailures?.count ?? 0) < SYNC_FAILURES_MAX) return commitWorkflow(deps, task, ended);
+  const message = branchSyncGiveUpMessage("other");
+  const next = marker.reason === "conflict" ? blockWorkflowBranchSync(ended, { reason: message, now }) : ended;
+  const url = workflow.pullRequests?.find((entry) => entry.repositoryId === marker.repositoryId && entry.number === marker.number)?.url;
+  const items = deps.milestones === undefined || url === undefined ? [] : deps.milestones.items({
+    kind: "stuck", orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: message.slice(0, 500),
+    pullRequests: [{ repository: marker.repositoryId, number: marker.number, url }],
+  }, next.revision);
+  return commitWorkflow(deps, task, next, items);
 }
 
 async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer: TaskPointerRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {

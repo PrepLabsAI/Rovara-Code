@@ -77,8 +77,8 @@ export async function expireStalledCheck(deps: TaskFlowDeps, workspaceId: string
 async function failPreparation(deps: TaskFlowDeps, workspaceId: string, operationId: string, error: string): Promise<boolean> {
   const workspace = await readWorkspace(deps, workspaceId);
   const operation = await readOperation(deps, workspaceId, operationId);
-  // The install phase of a two-phase preparation holds the workspace BUSY (the task is already past its start), the first operation holds it PREPARING.
-  const holding = workspace?.status === "PREPARING" || (workspace?.status === "BUSY" && operation !== undefined && isInstallPhase(operation));
+  // The install phase of a two-phase preparation holds the workspace BUSY (the task is already past its start), and so does a preparation made again (`startRePrepare` writes this row for it); the first operation holds it PREPARING.
+  const holding = workspace?.status === "PREPARING" || (workspace?.status === "BUSY" && operation !== undefined && (isInstallPhase(operation) || operation.rePrepare === true));
   if (holding && workspace?.activeOperationId === operationId && operation?.kind === "prepare" && operation.fence === workspace.fence && !isTerminalStatus(operation.status)) {
     await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "FAILED", error });
     return true;
