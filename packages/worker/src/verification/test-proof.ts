@@ -430,9 +430,15 @@ async function installedOf(runners: CheckRunners): Promise<InstalledNames | unde
 /** The facts' part for the package lists: both sides' lists when the runners keep them, else nothing (the check reads as it always did). */
 const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean; onlyCode: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged, onlyCode: changed.onlyCode } });
 
-/** Deep check 1227: the files that cannot alter what a side installs (code, text, markup, queries): with only these changed, both sides declare the same tools. */
-const ONLY_CODE_FILE = /\.(?:py|pyi|pyx|md|rst|html|css|js|ts|sql)$/u;
-const onlyCodeChanged = (buildChanged: boolean, perRepository: ReadonlyArray<{ changed: Pick<ChangedTests, "sources"> }>): boolean => !buildChanged && perRepository.every(({ changed }) => changed.sources.every((path) => ONLY_CODE_FILE.test(path)));
+/**
+ * Deep check 1227: the changed files that cannot alter what a side installs. Turned around (DR5): a change's file is code unless it is one that can DECLARE packages, so a fix that also touches a `.json`, `.yaml`, `.tsx`, `.png` or shell
+ * file keeps its credit when a name drifts. Compared as before (not code): a file with no extension (`Pipfile`, `Procfile`), a dependency list or a setting (`.txt`, `.in`, `.pip`, `.req`, `.cfg`, `.toml`, `.ini`, `.lock`), a package or
+ * archive (`.whl`, `.egg`, `.gz`, `.tgz`, `.zip`, `.tar`) and a conda environment file (`environment.yml`, `conda*.yaml`). The build files (`setup.py`, `noxfile.py`, `Pipfile`, `pyproject.toml`, `requirements*.txt`, `tox.ini`, ...) never get here:
+ * `isBuildFile` takes them out of `sources`, and one of them changed is `buildChanged`, which is never `onlyCode`.
+ */
+const ONLY_CODE_FILE = /\.(?!(?:txt|in|pip|req|cfg|toml|ini|lock|whl|egg|gz|tgz|zip|tar)$)[A-Za-z0-9]+$/u;
+const CONDA_ENVIRONMENT_FILE = /(?:^|\/)(?:environment|conda|conda-env|conda-lock)[\w.-]*\.ya?ml$/u;
+export const onlyCodeChanged = (buildChanged: boolean, perRepository: ReadonlyArray<{ changed: Pick<ChangedTests, "sources"> }>): boolean => !buildChanged && perRepository.every(({ changed }) => changed.sources.every((path) => ONLY_CODE_FILE.test(path) && !CONDA_ENVIRONMENT_FILE.test(path)));
 
 /** The runners, with each planned id named as its check, keeping the runners' own report of each planned command by its position in the sub-plan (the first command of a check is its result; a rerun is not). */
 function capturingReports(runners: CheckRunners, ids: readonly string[]): { runners: CheckRunners; reports: Map<number, CommandRunReport | undefined> } {

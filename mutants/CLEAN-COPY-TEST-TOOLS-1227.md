@@ -123,3 +123,17 @@ Four mutants of the fourth pass survived the recheck (no list for pip, no list f
 | N38 | test-proof.ts `ONLY_CODE_FILE` | every changed file counts as code | killed (runTestProof: a `.cfg` file keeps the comparison) |
 | N39 | fails-without-change.ts `toolsLack` | `onlyCode` credits an unreadable list | killed |
 | N40 | proof-round.ts `recordToolsOf` | a tool that failed on one side only is not refused | killed (flow V3, V2) |
+
+## DR5 (reviewer): the code-only rule turned around
+
+`ONLY_CODE_FILE` listed the code kinds, so a fix that also touched a `.json`, `.yaml`, `.tsx`, `.png` or shell file compared the names and a drift lost an honest credit. Now a changed file is code unless it can declare packages: no extension, `.txt .in .pip .req .cfg .toml .ini .lock`, a package or archive (`.whl .egg .gz .tgz .zip .tar`), or a conda environment file (`environment*.yml`, `conda*.yaml`). The build files (`setup.py`, `noxfile.py`, `Pipfile`, `pyproject.toml`, `requirements*.txt`, `tox.ini`, ...) are taken out of the sources by `isBuildFile` and one changed is `buildChanged`, never `onlyCode`. `environment.yml` is no build file and ends in `.yml`, so it has its own pattern (`CONDA_ENVIRONMENT_FILE`).
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| D1 | test-proof.ts `onlyCodeChanged` | `every` repository to `some` (the surviving mutant of the last review) | killed (two-repository unit test) |
+| D2 | `onlyCodeChanged` | `every` source to `some` | killed |
+| D3 | `onlyCodeChanged` | a conda environment file counts as code | killed |
+| D4 | `ONLY_CODE_FILE` | archives and wheels count as code | killed |
+| D5 | `ONLY_CODE_FILE` | `.txt` counts as code | killed |
+| D6 | `ONLY_CODE_FILE` | a file with no extension counts as code | killed |
+| D7 | `ONLY_CODE_FILE` | the old list of code kinds back | killed (flow DR5: json, yaml, tsx, png, sh) |

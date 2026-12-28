@@ -340,6 +340,21 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { "tox.ini": TOX("    freezegun\n"), "tests/test_new.py": FREEZE }, PYTEST_M, drift.around, 2, drift.between));
   });
 
+  // DR5 (reviewer): a fix that also touches a file of another kind (data, markup, a script, an image) is still only code as far as the installed tools go, so a name drift keeps its credit. A file that can declare packages still compares.
+  const MORE: ReadonlyArray<readonly [string, string]> = [["data.json", "{\"a\": 1}\n"], ["config.yaml", "a: 1\n"], ["ui/app.tsx", "export const A = () => null;\n"], ["assets/logo.png", "\u0089PNG\n"], ["scripts/lint.sh", "#!/bin/sh\necho ok\n"]];
+  for (const [file, text] of MORE) {
+    run(`DR5 name drift with a ${file} changed beside the fix: the honest fix keeps its credit`, async () => {
+      const drift = drifting(() => driftNameConfig);
+      expect(only(await go(start({ "tox.ini": TOX() }), { ...FIX, [file]: text, "tests/test_new.py": REAL }, PYTEST_M, drift.around, 2, drift.between))).toEqual(PROVES);
+    });
+  }
+  for (const [file, text] of [["Procfile", "web: x\n"], ["environment.yml", "dependencies:\n  - idna\n"], ["notes/data.txt", "x\n"], ["vendor/x.whl", "x"]] as const) {
+    run(`DR5b name drift with ${file} changed beside the fix: the lists are still compared, so no credit (a file that can declare packages)`, async () => {
+      const drift = drifting(() => driftNameConfig);
+      NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { ...FIX, [file]: text, "tests/test_new.py": REAL }, PYTEST_M, drift.around, 2, drift.between));
+    });
+  }
+
   // A tool that failed to install on ONE side only is refused by the round itself (`recordToolsOf`) whatever the lists say, with only code changed.
   run("V3 only code changed and a declared tool fails to install on the CANDIDATE's side only (every prefetch and offline step): the sides did not have the same tools, nothing is credited", async () => {
     const around: Around = async (command, root, actual) => {
