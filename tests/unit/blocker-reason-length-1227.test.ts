@@ -63,3 +63,4 @@ describe("the form of an approval stops at the length the gate takes", () => {
     expect(decide).toHaveBeenCalledWith(expect.objectContaining({ reason: typed }));
   });
 });
+
