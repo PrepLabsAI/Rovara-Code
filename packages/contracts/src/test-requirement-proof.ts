@@ -1,5 +1,6 @@
 import type { TestProofControlRun, TestProofItem } from "./test-proof.js";
 import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from "./test-review-verdict.js";
+import { argumentLiterals, codeOf, literalFrom, statementsOf } from "./test-source-literals.js";
 
 /**
  * The proof rule for a requirement carried by a test in the task's own change ("Rung 1" of the zero-setup design). A pure function: it reads no file, no store and no clock.
@@ -401,10 +402,9 @@ export function testRequirementSentence(verdict: Pick<TestRequirementVerdict, "r
 
 // ---- reading a test's source (best effort, fails safe)
 
-/** Calls whose string arguments name what the test looks for. The role argument of `getByRole` is not a name; its `name:` option is. */
-const NAME_CALL = /\b(?:(?:get|query|find)(?:All)?By(?:Text|LabelText|Label|PlaceholderText|Placeholder|Title|AltText|DisplayValue|TestId)|toHaveTextContent|toHaveText|toContainText|toHaveAccessibleName|toHaveValue|hasText)\s*\(([^)]{0,300})\)/gu;
-const ROLE_NAME = /\bname\s*:\s*(\/(?:\\.|[^/\n])+\/[a-z]*|"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*'|`[^`\n]*`)/gu;
-const STRING_OR_REGEX = /"((?:\\.|[^"\n])*)"|'((?:\\.|[^'\n])*)'|`([^`\n]*)`|\/((?:\\.|[^/\n])+)\/[a-z]*/gu;
+/** Calls whose string arguments name what the test looks for. The role argument of `getByRole` is not a name; its `name:` option is. Found in the code of a statement (`codeOf`), read to their first closing bracket that is code (`argumentLiterals`). */
+const NAME_CALL = /\b(?:(?:get|query|find)(?:All)?By(?:Text|LabelText|Label|PlaceholderText|Placeholder|Title|AltText|DisplayValue|TestId)|toHaveTextContent|toHaveText|toContainText|toHaveAccessibleName|toHaveValue|hasText)\s*\(/gu;
+const ROLE_NAME = /\bname\s*:\s*/gu;
 const NEGATION = /\.not\.|\bnot\s*\.|toBeNull|toBeUndefined|toBeHidden|toBeFalsy|toHaveCount\(\s*0\s*\)|toHaveLength\(\s*0\s*\)|not_to|assert\s+not\b|assertNot|assertFalse|\.toBe\(\s*false\s*\)/u;
 const POSITIVE_QUERY = /\b(?:get|find)(?:All)?By(?:Role|Text|LabelText|Label|PlaceholderText|TestId|Title|DisplayValue|AltText)\b/u;
 const POSITIVE_MATCHER = /toBeInTheDocument|toBeVisible|toHaveTextContent|toHaveText\b|toContainText|toHaveAccessibleName|toBeEnabled|toBeAttached|toHaveValue|toBeTruthy|toBeDefined|toHaveLength\(\s*[1-9]/u;
@@ -423,22 +423,16 @@ function quotedTextsOf(claimText: string): string[] {
   return [...claimText.matchAll(/"([^"]+)"|“([^”]+)”/gu)].map((match) => normalised(match[1] ?? match[2] ?? "")).filter((text) => text.length > 0);
 }
 
-/** The text of every string or regular-expression literal inside `span`, regex source with its escapes dropped. */
-function literalsOf(span: string): string[] {
-  return [...span.matchAll(STRING_OR_REGEX)].map((match) => normalised((match[1] ?? match[2] ?? match[3] ?? (match[4] ?? "").replace(/\\(.)/gu, "$1")).replace(/[\\^$]/gu, "")));
-}
-
-/** The statements of a test source: cut at `;` and where a new test block starts, so a negation belongs to its own statement only. */
-function statementsOf(source: string): string[] {
-  return source.split(/;|\n(?=\s*(?:it|test|describe|def|func)\b)/u).map((part) => part.trim()).filter((part) => part.length > 0);
-}
-
-/** The name-bearing literals of a statement: arguments of a text, label or test-id query or matcher, and a `name:` option. */
+/** The name-bearing literals of a statement: arguments of a text, label or test-id query or matcher, and a `name:` option, each read as a whole string (`test-source-literals.ts`). */
 function namingLiteralsOf(statement: string): string[] {
+  const code = codeOf(statement);
   const literals: string[] = [];
-  for (const match of statement.matchAll(NAME_CALL)) literals.push(...literalsOf(match[1] ?? ""));
-  for (const match of statement.matchAll(ROLE_NAME)) literals.push(...literalsOf(match[1] ?? ""));
-  return literals;
+  for (const match of code.matchAll(NAME_CALL)) literals.push(...argumentLiterals(statement, match.index + match[0].length));
+  for (const match of code.matchAll(ROLE_NAME)) {
+    const text = literalFrom(statement, match.index + match[0].length);
+    if (text !== undefined) literals.push(text);
+  }
+  return literals.map(normalised);
 }
 
 function literalNames(literal: string, claim: TestRequirementClaim, quoted: readonly string[]): boolean {
