@@ -20,9 +20,19 @@ const PLAIN_WORD = /^(?:env|corepack|npx|bunx|pnpx|uvx|uv|poetry|pipenv|bundle|t
 /** Flags that take the next word as their value and select no test. */
 const VALUE_FLAG = /^(?:--reporter|--outputFile|--junit-?xml|--config|-c|-lc|--tb|--cov|--cov-report|--rootdir|--console|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--maxWorkers|--minWorkers|--pool|--environment|--timeout|--format|--out|-o|-n|-j|-W|-count|-timeout|--color|--durations)$/u;
 /** Other flags and settings that run only part of a suite, or another project's, beside `FILTER_ARG`. */
-const SELECTING_WORD = /^(?:(?:-e|--testsuite|--group|--exclude-group|--tags?|--example|--pattern|--include|--dir|--root|--rootDir|--roots|--scope|-pl|--projects|-w|--workspace|-p|--package|-F|--testcase|--name|--features?)(?:=|$)|-Dtest|-Dgroups|-DincludeTags|TESTS?=|TEST_\w+=)/u;
+const SELECTING_WORD = /^(?:(?:-c|--config|--lib|--bins?|--doc|--examples|--bench(?:es)?|-e|--testsuite|--group|--exclude-group|--tags?|--example|--pattern|--include|--dir|--root|--rootDir|--roots|--scope|-pl|--projects|-w|--workspace|-p|--package|-F|--testcase|--name|--features?)(?:=|$)|--(?:manifest-path|prefix|cwd|directory|file)=|-Dtest|-Dgroups|-DincludeTags|TESTS?=|TEST_\w+=)/u;
 /** Flags whose value is what is NOT run. */
 const LEFT_OUT_FLAG = /^--(?:ignore|ignore-glob|deselect|exclude|testPathIgnorePatterns)$/u;
+/** Flags whose value is loaded before the tests (a setup file), never run as one. */
+const LOADED_FLAG = /^(?:-r|--import|--require|--loader|--experimental-loader|--setupFiles|--setupFilesAfterEnv|--globalSetup)(?:=|$)/u;
+const loadsFile = (words: readonly string[], at: number): boolean => LOADED_FLAG.test(words[at] ?? "") && (words[at]!.includes("=") || namesSourceFile(words[at + 1] ?? ""));
+/** One command of a shell line that reads or checks files and runs no test (`npx eslint a.test.js`, `test -f a.test.js`, `git diff -- a.test.js`): a file it names is not one it ran. */
+const READING_COMMAND = /^[\s(!]*(?:if\s+)?(?:(?:test|\[)\s+(?:!\s+)?-[a-z]\s|(?:(?:\w+=\S*|env|npx|bunx|pnpx|uvx|npm|pnpm|yarn|bun|uv|poetry|exec|dlx|run|--no-install|--yes|-y)\s+)*(?:\S*\/)?(?:eslint|prettier|biome|oxlint|tsc|lint|format|typecheck|ruff|black|flake8|mypy|pylint|git|cat|ls|grep|rg|find|echo|cp|mv|rm|touch|mkdir|diff|wc|head|tail|sed|stat|chmod)(?:\s|$))/u;
+/** The language of the test files a runner runs, by the program a command starts. A project's `npm test` is read as JavaScript's: this is asked only where a doubted check runs the other language (`suiteLeavesOut`). */
+const LANGUAGES: ReadonlyArray<readonly [runner: RegExp, files: RegExp]> = [
+  [/^(?:pytest|py\.test|unittest|tox|nox)$/u, /\.py$/u], [/^go$/u, /\.go$/u], [/^(?:cargo|nextest)$/u, /\.rs$/u], [/^(?:mvn|mvnw|mvnd|gradle\d*|gradlew)$/u, /\.(?:java|kts?|scala|groovy)$/u],
+  [/^(?:rspec|rake|rails)$/u, /\.rb$/u], [/^(?:phpunit|pest|artisan)$/u, /\.php$/u], [/^dotnet$/u, /\.(?:cs|fs|vb)$/u], [/^(?:npm|npx|pnpm|pnpx|yarn|bun|bunx|node|jest|vitest|mocha|ava)$/u, /\.(?:[cm]?[jt]sx?|vue|svelte)$/u],
+];
 const JVM_SELECTOR = /^(?:--tests=?|-Dtest=)(.*)$/u;
 /** Runners that run every file whose path holds the word given. */
 const PATH_FILTER_RUNNER = /^(?:vitest|jest)$/u;
@@ -43,14 +53,16 @@ export const joinedPath = (folder: string, path: string): string => (folder === 
 const globOf = (path: string): RegExp => new RegExp(`^${path.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replace(/\*\*\/|\*\*|\*|\?/gu, (mark) => (mark === "**/" ? "(?:.*/)?" : mark === "**" ? ".*" : mark === "*" ? "[^/]*" : "[^/]"))}$`, "u");
 
 /** The words of a command. A shell wrapper's script is read as the command it runs, `cd <folder> && ...` in front of it as the folder that command runs in. */
-function readCommand({ cwd, executable, args }: Command): ReadCommand {
+function readCommand({ cwd, executable, args }: Command, readingToo = false): ReadCommand {
+  // A command that only reads files is left out of its line (its joiners stay, so the line is no plain command).
+  const running = (line: string): string => (readingToo ? line : line.split(/(&&|\|\||[;|\n])/u).map((part, at) => (at % 2 === 0 && READING_COMMAND.test(part) ? " " : part)).join(""));
   const unquoted = (words: string[]): string[] => words.map((word) => word.replace(/^["']+|["';]+$/gu, "")).filter((word) => word !== "");
   const script = /^(?:ba|z|da)?sh$/u.test(baseOf(executable)) && /^-[a-z]*c$/u.test(args[0] ?? "") ? args[1] : undefined;
-  if (script === undefined) return { words: unquoted(argWordsOf([executable, ...args])), folders: foldersOf(cwd), plain: true };
+  if (script === undefined) return { words: !readingToo && READING_COMMAND.test([baseOf(executable), ...args].join(" ")) ? [] : unquoted(argWordsOf([executable, ...args])), folders: foldersOf(cwd), plain: true };
   const moved = /^\s*cd\s+["']?([^\s"';&|$]+)["']?\s*&&\s*(.*)$/su.exec(script);
   const line = moved?.[2] ?? script;
   const folder = moved?.[1];
-  return { words: unquoted(argWordsOf([line])), folders: foldersOf(cwd).map((from) => (folder === undefined ? from : foldedPath(joinedPath(from, normalFolder(folder))))), plain: !/[;&|<>$`(){}\n]/u.test(line) };
+  return { words: unquoted(argWordsOf([running(line)])), folders: foldersOf(cwd).map((from) => (folder === undefined ? from : foldedPath(joinedPath(from, normalFolder(folder))))), plain: !/[;&|<>$`(){}\n]/u.test(line) };
 }
 /** A path with its `..` taken out. */
 const foldedPath = (path: string): string => path.split("/").reduce<string[]>((parts, part) => (part === ".." ? parts.slice(0, -1) : part === "." || part === "" ? parts : [...parts, part]), []).join("/");
@@ -71,7 +83,7 @@ const hasRunner = (words: readonly string[], runner: RegExp): boolean => words.s
 /** The words of a command that may name what it runs: not the values of its reporting flags, and a word such as `test` only for a runner that takes folders. */
 function namingWordsOf(words: readonly string[]): string[] {
   const direct = hasRunner(words, DIRECT_RUNNER);
-  return words.slice(1).filter((word, at) => !word.startsWith("-") && !VALUE_FLAG.test(words[at]!) && !LEFT_OUT_FLAG.test(words[at]!) && pathWord(word) !== "" && !(PLAIN_WORD.test(word) && !(direct && word === "test")));
+  return words.slice(1).filter((word, at) => !word.startsWith("-") && !VALUE_FLAG.test(words[at]!) && !loadsFile(words, at) && !LEFT_OUT_FLAG.test(words[at]!) && pathWord(word) !== "" && !(PLAIN_WORD.test(word) && !(direct && word === "test")));
 }
 
 /** The Java or Kotlin classes a command selects (`--tests demo.CalcTest`, `-Dtest=CalcTest#adds`), as the class paths a report names; none for any other command. */
@@ -147,7 +159,7 @@ function ignoring<File extends RunFile>({ words, folders, plain }: ReadCommand, 
   return { runs: "files", files: files.filter((file) => folders.some((folder) => underFolder(file.path, folder)) && !ignored.some((word) => wordNames(word, folders, file.path))) };
 }
 
-const selects = (words: readonly string[]): boolean => runsPartOfSuite({ command: { args: words } }) || words.some((word) => SELECTING_WORD.test(word));
+const selects = (words: readonly string[]): boolean => runsPartOfSuite({ command: { args: words } }) || words.some((word, at) => SELECTING_WORD.test(word) || loadsFile(words, at));
 
 function jvmRuns<File extends RunFile>({ words }: ReadCommand, files: readonly File[]): CommandRuns<File> | undefined {
   const classes = jvmClassesOf(words);
@@ -156,7 +168,7 @@ function jvmRuns<File extends RunFile>({ words }: ReadCommand, files: readonly F
 
 /** A run of the whole suite, or of the folders and patterns it names: each of them must hold some changed test file, or it selects something this code cannot read. */
 function suiteRuns<File extends RunFile>({ words, folders, plain }: ReadCommand, isSuite: boolean, files: readonly File[]): CommandRuns<File> {
-  if (!isSuite || !plain || selects(words)) return { runs: "unknown" };
+  if (!isSuite || !plain || words.length === 0 || selects(words)) return { runs: "unknown" };
   const naming = namingWordsOf(words);
   if (naming.length === 0) return { runs: "suite" };
   const filters = hasRunner(words, PATH_FILTER_RUNNER);
@@ -164,9 +176,22 @@ function suiteRuns<File extends RunFile>({ words, folders, plain }: ReadCommand,
   return naming.every((word) => files.some((file) => names(word, file))) ? { runs: "files", files: files.filter((file) => naming.some((word) => names(word, file))) } : { runs: "unknown" };
 }
 
-/** What a check's command runs of these changed test files (`CommandRuns`). `isSuite`: the command is a run of the project's tests (`isTestSuiteRun`). */
-export function commandRuns<File extends RunFile>(command: Command, isSuite: boolean, files: readonly File[]): CommandRuns<File> {
-  const read = readCommand(command);
+/** What a check's command runs of these changed test files (`CommandRuns`). `isSuite`: the command is a run of the project's tests (`isTestSuiteRun`). `readingToo`: a file a command only reads counts as named by it. */
+export function commandRuns<File extends RunFile>(command: Command, isSuite: boolean, files: readonly File[], readingToo = false): CommandRuns<File> {
+  const read = readCommand(command, readingToo);
   const run = unittestRuns(read, files) ?? namedFiles(read, files) ?? cargoRuns(read, files) ?? goRuns(read, files) ?? jvmRuns(read, files) ?? ignoring(read, files) ?? suiteRuns(read, isSuite, files);
   return run.runs === "files" && !read.plain ? { ...run, more: true } : run;
+}
+
+/** The test files of the language a command's own runner runs; undefined when its program does not say (a script, `make`). */
+function languageOf(command: Command): RegExp | undefined {
+  const { words } = readCommand(command);
+  return LANGUAGES.find(([runner]) => hasRunner(words, runner))?.[1];
+}
+
+/** Whether a run of a whole suite cannot be taken to have run a file that a doubted run of another suite did: it is of the doubted one's language (`pytest -q`) and not of this one's (`npm test`). */
+export function suiteLeavesOut(suite: Command, doubted: readonly Command[]): (path: string) => boolean {
+  const own = languageOf(suite);
+  const others = doubted.flatMap((command) => languageOf(command) ?? []);
+  return (path) => own !== undefined && !own.test(path) && others.some((files) => files.test(path));
 }

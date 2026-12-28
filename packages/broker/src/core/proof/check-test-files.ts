@@ -9,7 +9,7 @@ import { TestProofSchema, testMatchesLink, type PlanDocument, type TestReviewOut
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { referencedPathsOf } from "../build-step/test-review-context.js";
 import { insideRepository, normalFolder, underFolder } from "./check-command.js";
-import { commandRuns, foldersOf, joinedPath, namesSourceFile, type CommandRuns } from "./command-runs.js";
+import { commandRuns, foldersOf, joinedPath, namesSourceFile, suiteLeavesOut, type CommandRuns } from "./command-runs.js";
 import { checkIdOfProofItem } from "./readiness-ids.js";
 import { KIND_REVIEW_CHECK_ID } from "./row-kind.js";
 
@@ -102,17 +102,17 @@ function filesWhereRun<File extends ChangedTest>(cwd: string, files: readonly Fi
   return inRepositoryOf(cwd, files).filter((file) => underFolder(file.path, folder));
 }
 
-interface OtherRun<File> { doubted: boolean; cwd: string; run: CommandRuns<File>; /** The files a check measured to run no test still names in its command. */ named: File[] }
+interface OtherRun<File> { doubted: boolean; command: PlanCheck["command"]; run: CommandRuns<File>; /** The files a check measured to run no test still names in its command. */ named: File[] }
 /** What each other check ran. */
 const othersOf = <File extends ChangedTest>(scope: CheckScope, checkId: string, files: readonly File[]): OtherRun<File>[] =>
-  [...scope.checks].filter(([id]) => id !== checkId).map(([id, other]) => ({ doubted: scope.doubted.has(id), cwd: other.command.cwd, run: runOfCheck(scope, id, files), named: scope.notTests.has(id) ? namedByCommand(other, files) : [] }));
-const namedByCommand = <File extends ChangedTest>(check: PlanCheck, all: readonly File[]): File[] => { const run = commandRuns(check.command, false, inRepositoryOf(check.command.cwd, all)); return run.runs === "files" ? run.files : []; };
+  [...scope.checks].filter(([id]) => id !== checkId).map(([id, other]) => ({ doubted: scope.doubted.has(id), command: other.command, run: runOfCheck(scope, id, files), named: scope.notTests.has(id) ? namedByCommand(other, files) : [] }));
+const namedByCommand = <File extends ChangedTest>(check: PlanCheck, all: readonly File[]): File[] => { const run = commandRuns(check.command, false, inRepositoryOf(check.command.cwd, all), true); return run.runs === "files" ? run.files : []; };
 
 /** The files the doubted ones of these checks run, or name; undefined where one of them is not known. */
 function filesOfDoubted<File extends ChangedTest>(others: readonly OtherRun<File>[], files: readonly File[]): Set<File> | undefined {
   const doubted = others.filter((other) => other.doubted);
   if (doubted.some(({ run }) => run.runs === "unknown" || (run.runs === "files" && run.more === true))) return undefined;
-  return new Set(doubted.flatMap(({ cwd, run, named }) => (run.runs === "files" ? [...run.files, ...named] : run.runs === "suite" ? filesWhereRun(cwd, files) : [])));
+  return new Set(doubted.flatMap(({ command: { cwd }, run, named }) => (run.runs === "files" ? [...run.files, ...named] : run.runs === "suite" ? filesWhereRun(cwd, files) : [])));
 }
 
 /** The changed test files a check ran, with those they read; undefined when it is not known. */
@@ -129,7 +129,9 @@ export function testFilesOfCheck<File extends ChangedTest>(scope: CheckScope, ch
   // A whole suite ran them all: only a file a doubted check NAMES, and no undoubted one does, is that check's alone (another whole suite says nothing of it).
   const named = (doubted: boolean): Set<File> => new Set(others.flatMap((other) => (other.doubted === doubted && other.run.runs === "files" ? other.run.files : [])));
   const [namedByDoubted, namedByOthers] = [named(true), named(false)];
-  return there.filter((file) => namedByOthers.has(file) || !namedByDoubted.has(file));
+  // Nor did it run a file of another language that a doubted run of that language's tests did (`pytest -q` beside `npm test`).
+  const leavesOut = suiteLeavesOut(check.command, others.flatMap((other) => (other.doubted && other.run.runs === "suite" ? [other.command] : [])));
+  return there.filter((file) => namedByOthers.has(file) || (!namedByDoubted.has(file) && !leavesOut(file.path)));
 }
 
 /** A review's answer as it is kept: `scoped` when the reviewer was shown the files of the check alone. The mark is part of the kept answer, so an older broker that writes a new answer over it takes the mark away with the old one. */

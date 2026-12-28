@@ -84,7 +84,7 @@ describe("one weak link blocks", () => {
     expect(testRequirementProofOf(input({ ...base, proofItems: [PROVES, item("not_checked", "timed_out", "k2")] }))[0]).toMatchObject({ result: "could_not_check", reason: "test_old_run_unclear" });
   });
 
-  // Kills (W5, 2026-12-27): any answer on one linked check being left out because another check passed its own review; and a check with none of the change's tests being waited for, or read as anything but "couldn't check".
+  // Kills (W5, 2026-12-27): any answer on one linked check being left out because another check passed its own review; and a check with none of the change's tests being waited for.
   it("the weakest review of the linked checks wins, also on a check that ran none of the change's tests", () => {
     const says = (checks: boolean, right = true, real = true): TestReviewOutcome => ({ ran: true, verdict: { checks: answer(checks, "no"), failsForRightReason: answer(right, "no"), real: answer(real, "no") } });
     const base = { checkProves: { k1: ["c1"], k2: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" as const }, { checkId: "k2", status: "PASS" as const }], proofItems: [PROVES, item("proves_change", "assertion_failed_on_old", "k2")] };
@@ -94,7 +94,20 @@ describe("one weak link blocks", () => {
     for (const failure of ["empty", "outage"]) expect(read({ ran: false, failure })).toBe("review_not_checked");
     expect(read(says(true))).toBe("test_failed_before_passes_now");
     // Nothing kept: with no test of its own there is nothing to wait for; with one, the review is still to be asked.
-    expect(read(undefined)).toBe("review_not_checked");
+    // Changed 2026-12-28 (was `review_not_checked`): a check never asked because it has nothing to review does not cancel another undoubted check's own reviewed test; the project's suite beside the check that names the new test read worse than live.
+    expect(read(undefined)).toBe("test_failed_before_passes_now");
+    const NOTHING = { checkTestFiles: { k1: NEW, k2: [] }, checksWithNoTests: ["k2"] };
+    // Neither a doubted check's tests, nor a doubted check with nothing to review, let a review go; and with no other check's tests to review nothing is.
+    for (const over of [{ ...NOTHING, doubtedChecks: ["k1"] }, { ...NOTHING, doubtedChecks: ["k2"] }, { ...NOTHING, doubtedChecks: ["k1", "k2"] }, { checksWithNoTests: ["k1", "k2"] }]) expect(read(undefined, over), JSON.stringify(over)).toBe("review_not_checked");
+    // The other check's own review still decides, and is waited for.
+    const alone = (reviews: TestRequirementInput["reviews"], over: Partial<TestRequirementInput> = {}) => testRequirementProofOf(input({ ...base, ...NOTHING, reviews, ...over }))[0]!.reason;
+    expect(alone({})).toBe("review_not_asked");
+    expect(alone({ "check:k1#claim:c1": says(false) })).toBe("review_failed");
+    expect(alone({ "check:k1#claim:c1": { ran: false, failure: "outage" } })).toBe("review_not_checked");
+    // The one with nothing to review must still have passed, on this code and as measured.
+    expect(alone({ "check:k1#claim:c1": says(true) }, { checkResults: [{ checkId: "k1", status: "PASS" }, { checkId: "k2", status: "FAILED" }] })).toBe("test_failed_now");
+    expect(alone({ "check:k1#claim:c1": says(true) }, { checkResults: [{ checkId: "k1", status: "PASS" }] })).toBe("test_not_run");
+    expect(alone({ "check:k1#claim:c1": says(true) }, { proofItems: [PROVES, item("does_not_prove", "passed_on_old", "k2")] })).toBe("test_passes_without_change");
     expect(read(undefined, { checkTestFiles: { k1: NEW, k2: NEW }, checksWithNoTests: [] })).toBe("review_not_asked");
     expect(read(undefined, {})).toBe("review_not_asked");
   });
@@ -129,6 +142,13 @@ describe("(b): a member is refused when calling the action", () => {
     expect(testRequirementProofOf(other)[0]).toMatchObject({ reason: "test_not_a_refusal" });
     expect(testRequirementProofOf({ ...other, checkTestFiles: { k1: [REFUSAL_TEST.path] } })[0]).toMatchObject({ result: "proven" });
     expect(testRequirementProofOf({ ...other, checkTestFiles: {} })[0]).toMatchObject({ result: "proven" });
+  });
+
+  // Kills: a check left out for having nothing to review (its files are not known) still lending the rule every changed test, a doubted check's too.
+  it("a check with nothing to review lends the refusal rule no other check's test", () => {
+    const two = refusalInput({ checkProves: { k1: ["c2"], k2: ["c2"] }, checkResults: [{ checkId: "k1", status: "PASS" }, { checkId: "k2", status: "PASS" }], proofItems: [PROVES, item("proves_change", "assertion_failed_on_old", "k2")], changedTests: [REFUSAL_TEST, SCREEN_TEST], checksWithNoTests: ["k2"] });
+    expect(testRequirementProofOf({ ...two, checkTestFiles: { k1: [SCREEN_TEST.path] } })[0]).toMatchObject({ reason: "test_not_a_refusal" });
+    expect(testRequirementProofOf({ ...two, checkTestFiles: { k1: [REFUSAL_TEST.path] } })[0]).toMatchObject({ result: "proven" });
   });
 
   // Kills: the refusal test counted as a proof although it passes on the original code (a refusal that is already there proves nothing of the change).

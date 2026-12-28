@@ -172,6 +172,8 @@ export interface NotChangingCounts {
 export interface ProofTable {
   rows: ProofRow[];
   notTested: NotTestedItem[];
+  /** The checks with none of the change's test files to be reviewed on: the asker never asks a review of one (`owedTestChecks`), unless it has kept tests to show. Absent: none. */
+  nothingToReview?: readonly string[];
 }
 
 export interface ProofTableInput {
@@ -257,6 +259,8 @@ export interface ProofTableInput {
   checkTestFiles?: Readonly<Record<string, readonly string[]>> | undefined;
   /** The checks with no changed test file to be reviewed on (`TestRequirementInput.checksWithNoTests`). */
   checksWithNoTests?: readonly string[] | undefined;
+  /** The checks the plan check doubted, for any requirement (`TestRequirementInput.doubtedChecks`). */
+  doubtedChecks?: readonly string[] | undefined;
   /**
    * FALSE PROVEN 1213: the change's files, the host's COMPLETE list (repository and path). A process requirement is shown by the project's whole-suite run only when the change edits no file that sets up how that suite runs (`SUITE_SETUP_FILE`):
    * otherwise the run may be of the change's own script, not the project's suite. Absent (the list is not known or not complete): it is never shown by the run.
@@ -1515,6 +1519,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     changedSources: rules.changedSources,
     ...(input.checkTestFiles === undefined ? {} : { checkTestFiles: input.checkTestFiles }),
     ...(input.checksWithNoTests === undefined ? {} : { checksWithNoTests: input.checksWithNoTests }),
+    doubtedChecks: input.doubtedChecks,
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
     ...(input.noPictures === true ? { noPictures: true } : {}),
@@ -1708,12 +1713,14 @@ function withCheckScope(input: ProofTableInput): ProofTableInput {
     checkTestFiles: Object.fromEntries(ranBy.flatMap(([checkId, own]) => (own === undefined ? [] : [[checkId, own]]))),
     // With no test text at all there is nothing a check's own files could be told from.
     ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
+    doubtedChecks: [...scope.doubted],
   };
 }
 
 export function buildProofTable(input: ProofTableInput): ProofTable {
-  const { rows, notTested } = reviewedTableOf(withCheckScope(input));
-  return { rows, notTested };
+  const scoped = withCheckScope(input);
+  const { rows, notTested } = reviewedTableOf(scoped);
+  return { rows, notTested, ...(scoped.checksWithNoTests === undefined || scoped.checksWithNoTests.length === 0 ? {} : { nothingToReview: scoped.checksWithNoTests }) };
 }
 
 /** The tables without a set of checks, each built once (`settleDoubts` asks for the same set for most rows); none where no doubt is decided. */
