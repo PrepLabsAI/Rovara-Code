@@ -1211,7 +1211,7 @@ async function applyReadingStepOutcome(
     // Nothing is shown to the owner: planning stays RUNNING one revision on, and a row starts the planner again with what was wrong (Cloud's REPLAN row).
     const now = iso(deps);
     const next = WorkflowSnapshotSchema.parse({ ...workflow, revision: workflow.revision + 1, updatedAt: now });
-    const committed = await commitWorkflow(deps, task, next, [dispatchRowItem(deps, task.taskId, next.revision, "REPLAN", now, now, undefined, outcome.prompt)], [change.set("planSelfCheck", toDocument(outcome.selfCheck))]);
+    const committed = await commitWorkflow(deps, task, next, [dispatchRowItem(deps, task.taskId, next.revision, "REPLAN", now, now, undefined, outcome.prompt)], [change.set("planSelfCheck", toDocument(outcome.selfCheck)), ...(outcome.rowsSentBack === undefined ? [] : [change.set("planRowsSentBack", toDocument(outcome.rowsSentBack))])]);
     if (committed) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "REPLAN" });
     return true;
   }

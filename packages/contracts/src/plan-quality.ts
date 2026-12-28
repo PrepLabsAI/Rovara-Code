@@ -109,6 +109,25 @@ export const PLAN_QUALITY_CODES = [
    * can. Revisable (a must-fix, never a note).
    */
   "placement-claim-mismapped",
+  /**
+   * PLAN ROWS 1227 (A1): a requirement the planner tagged `detail` names a file path the person's own request names. It stays a requirement and must be checkable as one (a `placement` row of the file's path, or a behaviour row with a test). A
+   * first plan only. Revisable. This finding never asks for a row to be taken out of the claims.
+   */
+  "asked-place-not-placement",
+  /**
+   * PLAN ROWS 1227 (A1): a requirement tagged `detail` is a safety or access rule (never, a token, a refusal, a limit, an error) or the text of a document (a README line). A row that is not a requirement can never fail the change, so it is sent
+   * back to be tagged `behaviour` (or `file-text`) and to get a check. A first plan only. Revisable. Never moved out of the requirements.
+   */
+  "detail-claim-says-behaviour",
+  /**
+   * PLAN ROWS 1227 (C2): a requirement that says behaviour still works, is kept or stays as before is tagged `behaviour` (new behaviour: fails today). It is a keep: sent back to be tagged `keep` and to get a test that passes today. Revisable; it is
+   * never to be dropped, and `keep-claim-dropped` says so when the revised plan no longer has it.
+   */
+  "keep-claim-tagged-new",
+  /**
+   * PLAN ROWS 1227: a requirement sent back for `keep-claim-tagged-new` is gone from the revised plan. Nothing the person asked for may vanish through a send-back: the owner is told. Not revisable (the one revision is spent).
+   */
+  "keep-claim-dropped",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -172,6 +191,10 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "requirement-kind-mismatch": true,
   "run-inclusion-claim-mismapped": true,
   "placement-claim-mismapped": true,
+  "asked-place-not-placement": true,
+  "detail-claim-says-behaviour": true,
+  "keep-claim-tagged-new": true,
+  "keep-claim-dropped": false,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -426,6 +449,36 @@ function signUpSetupSentences(input: PlanQualityFindingInput): { owner: string; 
   };
 }
 
+/** PLAN ROWS 1227: the sentences of the row checks, kept apart so `sentences` stays under the complexity limit. */
+function rowSentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
+  const ids = idList(input.claimIds);
+  const words = claimWords(input.claimIds);
+  switch (input.code) {
+    case "asked-place-not-placement":
+      return {
+        owner: `${words} names a place that the request itself names, so it stays a requirement that Rovara can check, and it is marked as a detail that nothing checks.`,
+        planner: `asked-place-not-placement: ${ids} is tagged "detail" and names a file the request names. Keep it as a requirement and make it checkable: tag it "placement" with the exact file path and nothing else, or "behaviour" with a test. Do not delete it.`,
+      };
+    case "detail-claim-says-behaviour":
+      return {
+        owner: `${words} is marked as a detail but is a safety or access rule, or the text of a document, so it stays a requirement with a check of its own.`,
+        planner: `detail-claim-says-behaviour: ${ids} is tagged "detail" but is a safety or access rule, or the text of a document. Keep it, tag it "behaviour" (or "file-text" for the text of a file), and give it a check of its own. Do not delete it.`,
+      };
+    case "keep-claim-tagged-new":
+      return {
+        owner: `${words} says behaviour still works as it does today, but it is marked as new behaviour, which a test must show failing today. Behaviour that is kept passes today, so it is marked as kept.`,
+        planner: `keep-claim-tagged-new: ${ids} says behaviour still holds or stays as before, but its \`kind\` is "behaviour". Tag it "keep" and give it a check that runs today's tests and passes today (\`expectOnBase\` "pass"). Do not delete it; keep its ID.`,
+      };
+    case "keep-claim-dropped":
+      return {
+        owner: `${words} was sent back to be marked as behaviour that stays the same, and the revised plan no longer has it. Look at the plan before approving: nothing that was asked for may be missing.`,
+        planner: `keep-claim-dropped: ${ids} was sent back to be tagged "keep" and is gone from the plan. Put it back with its ID, tagged "keep".`,
+      };
+    default:
+      throw new Error(`not a row check: ${input.code}`);
+  }
+}
+
 function sentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
   switch (input.code) {
     case "mock-missing-for-target":
@@ -581,6 +634,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
         owner: `${claimWords(input.claimIds)} says where a file goes, but the plan gives it a check or names no file path. Rovara shows where a file is from the change's own list of files, so the plan goes back to the planner.`,
         planner: `placement-claim-mismapped: ${idList(input.claimIds)} is tagged "placement". A placement claim names the exact file path from the repository root (for example "The tests are in test/clamp.test.js") and is proved only by the change's own list of files: remove it from every proves list, provesTests, page, signed-in, scenario and AI behaviour check, and name the path in its words. If it asks for more than where a file goes, it is not a placement: tag it as the kind its checks prove.`,
       };
+    case "asked-place-not-placement":
+    case "keep-claim-tagged-new":
+    case "detail-claim-says-behaviour":
+    case "keep-claim-dropped":
+      return rowSentences(input);
     case "proves-tests-missing":
       return {
         owner: `${claimWords(input.claimIds)} is proved by a test run, but the plan does not name which test proves it, so the reviewer will match it to a test instead of Rovara matching it by name.`,
