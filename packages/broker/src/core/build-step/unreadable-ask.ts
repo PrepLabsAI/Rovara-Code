@@ -8,6 +8,7 @@
 //   - JSON that is a LIST ON ITS OWN, with nothing written outside it (one fence allowed) and no key written twice: every entry has an id somebody asked, no id twice, and every entry counts. Any other JSON (other keys beside `answers`:
 //     `rejected`, `concerns`, `failed` ..., or `{ answers }` alone) is not asked again: a key's name or its words can carry a "no".
 // An entry that does not read itself is never asked again (its reason can say "no" in any language): the reply stays final.
+import type { ReplyFormatWord } from "./tier-review-calls.js";
 import { cutDecisionOf, type CutAsk, type CutWhy } from "./test-review-cut-start.js";
 
 /** What kind of misread it was: the text is not JSON, it is JSON of another shape than `{ answers: [...] }` alone, or it is the format and an entry in it does not read. */
@@ -23,7 +24,9 @@ export type CharClass = "open_brace" | "close_brace" | "open_bracket" | "close_b
 /** The shape of the text: how it fails to parse, its fence, and the kind of its first and last character (trimmed). Words only. */
 export interface TextShape { parse: ParseClass; fence: FenceClass; first: CharClass; last: CharClass }
 /** The line kept about an unreadable answer: its length, how it ended and the kind of misread, how many requirements are asked again or stopped, why the first one stopped, and the shape of the text. Never the text, never the parser's message. */
-export interface UnreadableNote extends TextShape { length: number; stopReason: "complete"; misread: Misread; askAgain: number; stopped: number; stopWhy: StopWhy }
+export interface UnreadableNote extends TextShape {
+  /** OP 1228: what the call did about its reply format, in one fixed word (`sent`, `plain`, `paused`): set by the review that made the call, absent where `unreadableAskOf` is read alone. */
+  replyFormat?: ReplyFormatWord; length: number; stopReason: "complete"; misread: Misread; askAgain: number; stopped: number; stopWhy: StopWhy }
 export interface UnreadableTarget { id: string; plannedKind?: string | undefined }
 
 /** A "no", or something that could be one, in text: a `pass` that is not true, a masked member, a null (a line the reviewer did not find), any other false. (`"masked": false` is the normal answer and is taken out first.) */

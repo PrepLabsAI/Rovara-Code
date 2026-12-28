@@ -27,8 +27,13 @@ export interface TierReviewImage { mediaType: "image/jpeg"; data: string; width:
  */
 export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; signal: AbortSignal; /** BV9: the pictures of a `vision_review` call, sent before the prompt. */ images?: readonly TierReviewImage[]; /** OP-FIVE: only the test review (`code_review`) sets it: an answer that stops at the review's length limit is thrown as `TierReviewAnswerCut`, not returned. Every other call leaves it unset and is returned its text as before. */ cutIsFailure?: true | "page_check"; /** OP 1228: the shape the reply must have, for a call that may send it (only a Claude model is sent it; any other call ignores it). */ format?: ReplyFormat; /** Set by the call: whether the request it made carried `format`, so a failure after the send can be told from one that did not (`callWithDeadline`). */ trace?: SchemaTrace }) => Promise<string>;
 
-/** Whether the request a call made carried a reply format (written by the transport at the send, read when the call ends in a timeout or a failure after the send). */
-export interface SchemaTrace { schemaSent: boolean }
+/** What a call did about its reply format, in one fixed word: `sent` (the request carried it), `plain` (it asked for none, or the model takes none), `paused` (it asked for one and the model is paused from it, `hosted-tier-review.ts`). */
+export type ReplyFormatWord = "sent" | "plain" | "paused";
+/**
+ * What the transport writes about the request it made, read when the call ends. `schemaSent`: a request of this call carried the reply format and no answer has come since (a request re-sent plain after a refusal of the format counts too:
+ * the call's time was spent on the format), so a timeout or a failure after the send is the format's to answer for (`callFailureOf`). `format`: the word of the last request, for the log.
+ */
+export interface SchemaTrace { schemaSent: boolean; format: ReplyFormatWord }
 
 /**
  * Asked before every reviewer call, so the call is counted against the task's spend (Cloud's S3 wiring meters it like any model call of the task). `false`: the task may not spend more, and the call is not made
@@ -100,11 +105,10 @@ export const TIER_REVIEW_RETRY_MS = 1_000;
  * One reviewer call with its own deadline: the call is given an abort signal that fires at the deadline (a hung call is cancelled, not left running and billing), and a call that FAILED (threw before the deadline)
  * is tried once more after a short wait. A timeout is not retried. A retry can never lose a yes: only a call that gave no answer at all is repeated.
  */
-export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; images?: readonly TierReviewImage[]; cutIsFailure?: true | "page_check"; format?: ReplyFormat }, timeoutMs: number, meter?: (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>): Promise<string> {
-  // OP 1228: a reply format is sent only with the whole review window. The first use of a schema can take about 90 seconds to compile at the provider; a call the pass has already shortened is asked as it was before.
-  const { format: wanted, ...plain } = input;
-  const format = wanted !== undefined && timeoutMs >= REVIEW_TIMEOUT_MS ? wanted : undefined;
-  const trace: SchemaTrace = { schemaSent: false };
+export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; images?: readonly TierReviewImage[]; cutIsFailure?: true | "page_check"; format?: ReplyFormat; /** OP 1228: the caller's own trace, so it can read what the call did about the format (`SchemaTrace`); else the call keeps one of its own. */ trace?: SchemaTrace }, timeoutMs: number, meter?: (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>): Promise<string> {
+  // OP 1228: the reply format is asked for whatever the window is (the pass's calls get 47 s at most, the publication's 120 s): the caller leaves it out where the item must be asked plain (`formatOffFor`).
+  const { format, trace: given, ...plain } = input;
+  const trace: SchemaTrace = given ?? { schemaSent: false, format: "plain" };
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new TierReviewTimeout()); }, timeoutMs); });

@@ -20,7 +20,7 @@
 //                 unreadable: no call, or a failed call, and the tier review is not recorded, so the change cannot merge. Nothing the gateway or the model sent is echoed.
 import { randomUUID } from "node:crypto";
 import { agentModelIdentity, agentModelName, isClaudeAgentModel, isRovaraAiPaused, VISION_MAX_OUTPUT_TOKENS, visionPictureTokens, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
-import { TierReviewAnswerCut, TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewImage, type TierReviewMeter, type SchemaTrace, type TierReviewPurpose } from "../core/build-step/tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewImage, type TierReviewMeter, type ReplyFormatWord, type SchemaTrace, type TierReviewPurpose } from "../core/build-step/tier-review-calls.js";
 import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { RUN_START_ACTION } from "../core/task-flow/money-stop.js";
@@ -111,17 +111,42 @@ const textOf = (blocks: ReadonlyArray<{ type?: unknown; text?: unknown }>): stri
 const GATEWAY_REFUSALS = new Set([400, 401, 403, 404, 409, 413, 422, 429, 503]);
 const RELEASED_HEADER = "x-rovara-call-released";
 const provablyUncharged = (response: Response): boolean => GATEWAY_REFUSALS.has(response.status) || (response.status >= 500 && response.status <= 599 && response.headers.get(RELEASED_HEADER) === "1");
-/** OP 1228: how long a model that refused a reply format (or went unanswered with one) is sent no format. The provider keeps a compiled schema for a day, so a retry within the hour only repeats the same refusal or the same wait. */
-const REPLY_FORMAT_MEMORY_MS = 3_600_000;
+/**
+ * OP 1228: how long a model is sent no reply format after one request that carried it was refused or went unanswered. Ten minutes: a first use of a schema can take about 90 seconds to compile, and the provider keeps the compiled copy,
+ * so one timeout says "not ready yet", not "never": later items are sent the format again soon. One timeout must not cost the format for an hour.
+ */
+const REPLY_FORMAT_PAUSE_MS = 600_000;
+/** After this many refusals of the format in a row (no answer with the format between), the model is sent none for an hour: a refusal that repeats is the model's or the account's, not one reply that could not match the schema (Opus and Sonnet 5.6 answer 400 for that one, and the same request can then succeed). */
+const REPLY_FORMAT_REFUSALS_IN_A_ROW = 3;
+const REPLY_FORMAT_LONG_PAUSE_MS = 3_600_000;
+/** What the process remembers, per model name, of the reply format: until when it is paused, and how many refusals came in a row. Kept in this process only: a restart, or another server, starts without it (the per-item rules in `test-review-run.ts` do not depend on it). */
+function replyFormatMemory(now: () => number) {
+  const state = new Map<string, { until: number; refusals: number }>();
+  return {
+    paused: (alias: string): boolean => (state.get(alias)?.until ?? 0) > now(),
+    /** A request that carried the format was refused: the number of refusals in a row, now counting this one. */
+    refused: (alias: string): number => { const refusals = (state.get(alias)?.refusals ?? 0) + 1; state.set(alias, { refusals, until: now() + (refusals >= REPLY_FORMAT_REFUSALS_IN_A_ROW ? REPLY_FORMAT_LONG_PAUSE_MS : REPLY_FORMAT_PAUSE_MS) }); return refusals; },
+    /** A request that carried the format went unanswered: a pause, and the refusals in a row stay as they were. */
+    unanswered: (alias: string): void => { state.set(alias, { refusals: state.get(alias)?.refusals ?? 0, until: now() + REPLY_FORMAT_PAUSE_MS }); },
+    /** A request that carried the format was answered: the format works for this model. */
+    answered: (alias: string): void => { state.delete(alias); },
+  };
+}
 const PROVIDER_ERROR_HEADER = "x-rovara-provider-error";
 /** The `output_config` a reply format rides in. */
 const outputConfigOf = (format: ReplyFormat): { format: ReplyFormat } => ({ format });
 /** The body field a reply format rides in: nothing when there is none (today's body, byte for byte). */
 const formatField = (format: ReplyFormat | undefined): { output_config?: { format: ReplyFormat } } => (format === undefined ? {} : { output_config: outputConfigOf(format) });
-/** Writes whether the request now in flight carries a reply format (see `SchemaTrace`). */
-const markSent = (trace: SchemaTrace | undefined, sent: boolean): void => { if (trace !== undefined) trace.schemaSent = sent; };
-/** A request refused for its reply format with nothing charged: the gateway's own 400, or its released 5xx that says the provider rejected the request (a 400 of the provider's is answered as a 502, `provider_error`, `x-rovara-provider-error: rejected`). */
-const formatRefused = (response: Response, format: ReplyFormat | undefined): boolean => format !== undefined && provablyUncharged(response) && (response.status === 400 || (response.status >= 500 && response.headers.get(PROVIDER_ERROR_HEADER) === "rejected"));
+/** Writes what the request now in flight does about the reply format (see `SchemaTrace`): `involved` is whether the call's time is the format's to answer for, `word` what this request carries. */
+const markRequest = (trace: SchemaTrace | undefined, involved: boolean, word: ReplyFormatWord): void => { if (trace !== undefined) { trace.schemaSent = involved; trace.format = word; } };
+/** An answer came: nothing is the format's to answer for any more. */
+const markAnswered = (trace: SchemaTrace | undefined): void => { if (trace !== undefined) trace.schemaSent = false; };
+/**
+ * A request refused for its reply format with nothing charged: the gateway's own 400, or its released 502 that says the provider rejected the request (a provider's 400 is answered as a 502 `provider_error` marked `rejected`). Only the 502:
+ * the gateway marks its 503 "Rovara's AI is unavailable" and "model not enabled" (a Bedrock 401 or 403) `rejected` too, and an access fault is not the format's. The gateway gives no word that tells a provider's 400 for the schema from
+ * its 400 for anything else, so a refusal is read as the format's and the pause is short (`REPLY_FORMAT_PAUSE_MS`) until it repeats.
+ */
+const formatRefused = (response: Response, format: ReplyFormat | undefined): boolean => format !== undefined && provablyUncharged(response) && (response.status === 400 || (response.status === 502 && response.headers.get(PROVIDER_ERROR_HEADER) === "rejected"));
 class ReplyFormatRefused extends Error { constructor(readonly status: number) { super("the reply format was refused"); this.name = "ReplyFormatRefused"; } }
 /** What a failed connection says when it never reached the gateway. */
 const PRE_SEND = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
@@ -263,12 +288,13 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
   const stopOfAdmission = (code: string): Stop | "unavailable" => code === "task_cap" ? false : code === "project_task_cap" ? "project_cap" : code === "company_day_cap" ? "day_cap" : code === "spend_unknown" ? "spend_unknown" : "unavailable";
   /**
    * OP 1228: the reply format a call to `alias` really sends: only a Claude model on its own name (every other model and provider gets today's body, byte for byte), and not one a request already refused it, or went unanswered
-   * with it, within `REPLY_FORMAT_MEMORY_MS`. The meter and the call both ask here, so the price and the body agree.
+   * with it, within `REPLY_FORMAT_PAUSE_MS` (an hour after refusals in a row). The meter and the call both ask here, so the price and the body agree.
    */
-  const noFormatUntil = new Map<string, number>();
-  const formatFor = (alias: string, wanted: ReplyFormat | undefined): ReplyFormat | undefined => (wanted !== undefined && isClaudeAgentModel(alias) && (noFormatUntil.get(alias) ?? 0) <= nowMs() ? wanted : undefined);
-  /** The model is sent no format for a while: called when a request that carried one was refused or went unanswered (`format` is what that request carried; none: nothing to remember). */
-  const stopFormat = (alias: string, format: ReplyFormat | undefined): void => { if (format !== undefined) noFormatUntil.set(alias, nowMs() + REPLY_FORMAT_MEMORY_MS); };
+  const formats = replyFormatMemory(nowMs);
+  const formatWordOf = (alias: string, wanted: ReplyFormat | undefined): ReplyFormatWord => (wanted === undefined || !isClaudeAgentModel(alias) ? "plain" : formats.paused(alias) ? "paused" : "sent");
+  const formatFor = (alias: string, wanted: ReplyFormat | undefined): ReplyFormat | undefined => (formatWordOf(alias, wanted) === "sent" ? wanted : undefined);
+  /** A request that carried `format` went unanswered: the model is paused from it (a request that carried none says nothing about it). */
+  const pauseFormat = (alias: string, format: ReplyFormat | undefined): void => { if (format !== undefined) formats.unanswered(alias); };
   const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt, purpose, pictures, format }) => {
     try {
       const task = await openTask(taskId);
@@ -292,17 +318,17 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
    * A picture check's answer, or a test review's or a page check's (`cutIsFailure`, which names the check: its log line is its own), that stopped at its limit is thrown as one, with one log line: the limit and the counts (how much of it was thinking, where the provider says), never the answer. Any
    * other review's is returned as it is.
    */
-  const refuseCutAnswer = (purpose: TierReviewPurpose, cutIsFailure: true | "page_check" | undefined, taskId: string, body: { stop_reason?: unknown; usage?: Record<string, unknown> } | undefined, text: string): void => {
+  const refuseCutAnswer = (purpose: TierReviewPurpose, cutIsFailure: true | "page_check" | undefined, taskId: string, body: { stop_reason?: unknown; usage?: Record<string, unknown> } | undefined, text: string, replyFormat: ReplyFormatWord): void => {
     const vision = purpose === "vision_review";
     if (!(vision || (purpose === "code_review" && cutIsFailure !== undefined)) || body?.stop_reason !== "max_tokens") return;
     const thinking = (body.usage?.["output_tokens_details"] as { thinking_tokens?: unknown } | null | undefined)?.thinking_tokens;
-    note({ event: vision ? "vision_review.answer_cut" : cutIsFailure === "page_check" ? "page_check.answer_cut" : "test_review.answer_cut", taskId, maxTokens: maxOutputOf(purpose), outputTokens: numberOf(body.usage?.["output_tokens"]), ...(typeof thinking === "number" ? { thinkingTokens: thinking } : {}) });
+    note({ event: vision ? "vision_review.answer_cut" : cutIsFailure === "page_check" ? "page_check.answer_cut" : "test_review.answer_cut", taskId, maxTokens: maxOutputOf(purpose), replyFormat, outputTokens: numberOf(body.usage?.["output_tokens"]), ...(typeof thinking === "number" ? { thinkingTokens: thinking } : {}) });
     throw new TierReviewAnswerCut(text);
   };
 
   type CallInput = Parameters<TierReviewCall>[0];
   /** One request to the gateway: with `format` (priced and sent with it) or without (today's body, byte for byte). */
-  const sendOnce = async ({ model, prompt, purpose, signal, images, cutIsFailure, trace }: CallInput, taskId: string, task: NonNullable<Awaited<ReturnType<typeof openTask>>>, alias: string, format: ReplyFormat | undefined): Promise<string> => {
+  const sendOnce = async ({ model, prompt, purpose, signal, images, cutIsFailure, trace }: CallInput, taskId: string, task: NonNullable<Awaited<ReturnType<typeof openTask>>>, alias: string, format: ReplyFormat | undefined, word: ReplyFormatWord, involved: boolean): Promise<string> => {
     const priced = await worstOf(alias, prompt, { purpose, pictures: pricedPicturesOf(images), format });
     if (priced === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
     // The meter's answer is not the last word: this call's own worst case, for the prompt as it is sent, must fit in what the task has left NOW.
@@ -341,7 +367,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     };
     let response: Response;
     // OP 1228: from here until an answer comes, a failure may be the format's (a compile that outlasts the deadline), and the caller is told so (`callFailureOf`).
-    markSent(trace, format !== undefined);
+    markRequest(trace, involved, word);
     try {
       response = await send(new URL(TIER_REVIEW_MESSAGES_PATH, settings.gatewayUrl), {
         method: "POST",
@@ -356,7 +382,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       // Only a failure that proves nothing was sent (the name did not resolve, the connection was refused) may be tried once more. Anything else (aborted, or a socket cut after the request was written) may have reached the model:
       // its worst case is held until the gateway's figure for it is read, and it is never repeated.
       if (provablyNotSent(error, guard.aborted)) throw new Error(TIER_REVIEW_CALL_FAILED, { cause: error });
-      stopFormat(alias, format);
+      pauseFormat(alias, format);
       await bookUsage(undefined, null);
       throw new TierReviewNoRetry();
     }
@@ -367,18 +393,19 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       // OP 1228: a request the gateway or the provider refused for its format, with nothing charged, is asked once more without it (`callOnce`).
       if (formatRefused(response, format)) throw new ReplyFormatRefused(response.status);
       await refuseBeforeSend(response);
-      stopFormat(alias, format);
+      pauseFormat(alias, format);
       await bookUsage(undefined, response.headers.get("x-rovara-cost-usd"));
       throw new TierReviewNoRetry();
     }
-    markSent(trace, false);
+    markAnswered(trace);
+    if (format !== undefined) formats.answered(alias);
     // A 2xx is a call that was paid for: it is booked whether or not its answer can be read, and never repeated.
     let body: { content?: unknown; stop_reason?: unknown; usage?: Record<string, unknown> } | undefined;
     try { body = JSON.parse(await boundedText(response, REPLY_MAX_BYTES)) as typeof body; } catch { body = undefined; }
     await bookUsage(body?.usage, response.headers.get("x-rovara-cost-usd"));
     const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
     if (isRovaraAiPaused(response.status, body) || blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw new TierReviewNoRetry(TIER_REVIEW_CALL_FAILED);
-    refuseCutAnswer(purpose, cutIsFailure, taskId, body, textOf(blocks));
+    refuseCutAnswer(purpose, cutIsFailure, taskId, body, textOf(blocks), word);
     return textOf(blocks);
   };
   /**
@@ -394,12 +421,13 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     if (task === undefined || alias === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
     const format = formatFor(alias, input.format);
     try {
-      return await sendOnce(input, taskId, task, alias, format);
+      return await sendOnce(input, taskId, task, alias, format, formatWordOf(alias, input.format), format !== undefined);
     } catch (error) {
       if (format === undefined || !(error instanceof ReplyFormatRefused)) throw error;
-      stopFormat(alias, format);
-      note({ event: "tier_review.reply_format_refused", taskId, purpose: input.purpose, gatewayStatus: error.status });
-      return sendOnce(input, taskId, task, alias, undefined);
+      const inARow = formats.refused(alias);
+      note({ event: "tier_review.reply_format_refused", taskId, purpose: input.purpose, gatewayStatus: error.status, inARow });
+      // The re-send is plain, but the time it has was spent on the format: a timeout of it is the format's to answer for too (`SchemaTrace.schemaSent`), never the final "sent, not answered".
+      return sendOnce(input, taskId, task, alias, undefined, "plain", true);
     }
   };
   /** A review call that failed for a reason other than the task's limit leaves one line (the error's name and the gateway's status when it refused): the reviews' failure words are the same for every outage. */
@@ -410,7 +438,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       // A cut answer has its own line (`refuseCutAnswer`): the call itself did not fail.
       if (!(error instanceof TierReviewCapError) && !(error instanceof TierReviewAnswerCut)) {
         const status = (error as { cause?: { gatewayStatus?: unknown } } | undefined)?.cause?.gatewayStatus;
-        note({ event: "tier_review.call_failed", taskId: tierReviewTask.getStore()?.taskId, purpose: input.purpose, error: error instanceof Error ? error.name : "unknown", ...(typeof status === "number" ? { gatewayStatus: status } : {}) });
+        note({ event: "tier_review.call_failed", taskId: tierReviewTask.getStore()?.taskId, purpose: input.purpose, error: error instanceof Error ? error.name : "unknown", ...(typeof status === "number" ? { gatewayStatus: status } : {}), replyFormat: input.trace?.format ?? "plain" });
       }
       throw error;
     }

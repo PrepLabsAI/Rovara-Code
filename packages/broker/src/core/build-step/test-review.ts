@@ -19,7 +19,7 @@ import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
 import { shapeOf, unreadableAskOf, type UnreadableNote } from "./unreadable-ask.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
-import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type SchemaTrace, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
 /** The failure of a review call that was sent and not answered (a timeout, or a failure after the request went out): it may have been paid for, so the review is not asked again for the same code. */
 export const SENT_UNANSWERED = "sent_unanswered";
@@ -37,6 +37,11 @@ export const ANSWER_CUT_AGAIN = "answer_cut_again";
  * leaves a claim to go stale. NOT final: the review is asked again by the next pass, as any failure that is not a sent-and-unanswered call is, at most `TEST_REVIEW_ATTEMPTS_MAX` times and under the per-head call count.
  */
 export const CUT_SHORT = "cut_short";
+/**
+ * OP 1228: the failure of a review call that carried a reply format and got no answer (the first use of a schema can take about 90 seconds to compile, longer than any call the pass gives). NOT final: asked again, as `CUT_SHORT` is, but
+ * the next ask of the same requirement goes out plain (`formatOffFor`), so a requirement can never use its attempts up on the format alone. A stored failure is a word (`failure` is not an enum), so nothing in a stored schema changes.
+ */
+export const FORMAT_UNANSWERED = "format_unanswered";
 
 /** The failure of a review whose requirement needs the app's startup run, over a test that shows neither a start nor a build Rovara knows (`startup-coverage.ts`): the answer was paid for and the code is the same, so it is final: "couldn't check", never a pass. */
 export const STARTUP_UNCLEAR = "startup_unclear";
@@ -101,6 +106,8 @@ export interface TestReviewInput {
   afterCut?: ReadonlySet<string> | undefined;
   /** OP-FIVE: the meter of the calls asked after a cut answer (spare calls only: `test-review-run.ts` `CUT_REASK_HEAD_CALLS_MAX`). Absent: `meter`. */
   meterAfterCut?: ((prompt: string) => Promise<TierMeterAnswer>) | undefined;
+  /** OP 1228: ask this review plain (no reply format): an item whose earlier ask carried the format and got no answer, whose last allowed attempt this is, or whose claim was taken over from an asker that never ended (`formatOffFor`). */
+  formatOff?: true | undefined;
   timeoutMs?: number | undefined;
   /** `timeoutMs` is the pass's remaining time less a commit margin (`test-review-run.ts`), not the reviewer's own: a call it cuts is `CUT_SHORT` (asked again), never `SENT_UNANSWERED` (final). */
   cutByPassEnd?: true | undefined;
@@ -586,7 +593,7 @@ export function reviewCallPromptBytes(input: Omit<TestReviewInput, "call" | "met
  * final "sent, not answered": a row that read before the format must not end in "couldn't check" because of it.
  */
 export const callFailureOf = (error: unknown, cutByPass: boolean): string =>
-  error instanceof TierReviewAnswerCut ? ANSWER_CUT : cutByPass || unansweredWithFormat(error) ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error);
+  error instanceof TierReviewAnswerCut ? ANSWER_CUT : unansweredWithFormat(error) ? FORMAT_UNANSWERED : cutByPass ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error);
 
 /** A call that was sent with a reply format and got no answer (a deadline, or a failure after the send): see `callFailureOf`. */
 export const unansweredWithFormat = (error: unknown): boolean => (error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry) && error.schemaSent;
@@ -594,8 +601,9 @@ export const unansweredWithFormat = (error: unknown): boolean => (error instance
 /** One call of a review: the requirements it shows, answered by id. */
 async function reviewChunk(input: TestReviewInput, requirements: readonly ReviewedRequirement[]): Promise<TestReviewAnswers> {
   let text: string;
+  const trace: SchemaTrace = { schemaSent: false, format: "plain" };
   try {
-    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true, format: TEST_REVIEW_FORMAT }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
+    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true, ...(input.formatOff === true ? {} : { format: TEST_REVIEW_FORMAT }), trace }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again; but one the pass cut short for its own end (`cutByPassEnd`) is asked again by the next pass. Anything that failed before a request went out is an outage, asked again.
     if (error instanceof TierReviewAnswerCut) return cutOutcomesOf(error.text, requirements, input);
@@ -605,7 +613,7 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
   // `delenv` in an existing test would read as the setup of a new test that never unsets anything), and never a line of a file the test only reads.
   // B1: a member line of a requirement to keep may come from the kept test files the reviewer was shown, and only in a review that was shown kept tests.
   const read = outcomesOfReply(jsonIn(text), requirements, input.testDiff, input.codeHasStartup === true, input.providedServices, (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles);
-  return withUnreadableReasked(read, text, requirements, entryCountsOf(requirements, input), input.onUnreadable);
+  return withUnreadableReasked(read, text, requirements, entryCountsOf(requirements, input), input.onUnreadable === undefined ? undefined : (note) => { input.onUnreadable!({ ...note, replyFormat: trace.format }); });
 }
 
 /**

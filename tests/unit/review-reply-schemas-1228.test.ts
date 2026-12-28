@@ -3,7 +3,7 @@ import Ajv from "ajv";
 import { describe, expect, it, vi } from "vitest";
 import { REQUIREMENT_KINDS } from "@agentx/contracts";
 import { KIND_REVIEW_FORMAT, TEST_REVIEW_FORMAT, type ReplyFormat } from "../../packages/broker/src/core/build-step/review-reply-schemas.js";
-import { CUT_SHORT, SENT_UNANSWERED, callFailureOf, outcomesOfReply, reviewRovaraTest, testReviewPrompt, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
+import { CUT_SHORT, FORMAT_UNANSWERED, SENT_UNANSWERED, callFailureOf, outcomesOfReply, reviewRovaraTest, testReviewPrompt, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
 import { kindOutcomesOfReply, kindReviewPrompt, reviewKinds } from "../../packages/broker/src/core/build-step/kind-review.js";
 import { meterOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
@@ -144,7 +144,7 @@ describe("the reviews send the format, and read what comes back as before", () =
   const callOf = (reply: string): TierReviewCall => async (input) => { seen.push({ format: input.format, trace: input.trace, prompt: input.prompt }); return reply; };
   const model = { model: undefined, sameModelAsChecked: false };
 
-  it("the test review asks with its schema (the same constant object on every call), the meter is told the format, and a window shortened by the pass sends none", async () => {
+  it("the test review asks with its schema (the same constant object on every call), the meter is told the format, and a window shortened by the pass sends it too, and formatOff asks plain", async () => {
     seen.length = 0;
     const meterSeen: unknown[] = [];
     const base = { model, meter: async (_prompt: string, format?: unknown) => { meterSeen.push(format); return true as const; }, requirements: REQ, testDiff: DIFF, results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } } } as const;
@@ -153,8 +153,12 @@ describe("the reviews send the format, and read what comes back as before", () =
     expect(meterSeen).toEqual([TEST_REVIEW_FORMAT]);
     seen.length = 0; meterSeen.length = 0;
     await reviewRovaraTest({ ...base, timeoutMs: REVIEW_TIMEOUT_MS - 1, call: callOf(JSON.stringify({ answers: [entry()] })) });
-    expect(seen[0]!.format, "a shortened window: today's call").toBeUndefined();
-    expect(seen[0]!.trace).toBeUndefined();
+    expect(seen[0]!.format, "a window the pass shortened: the format is sent all the same").toBe(TEST_REVIEW_FORMAT);
+    expect(meterSeen).toEqual([TEST_REVIEW_FORMAT]);
+    seen.length = 0; meterSeen.length = 0;
+    await reviewRovaraTest({ ...base, formatOff: true, call: callOf(JSON.stringify({ answers: [entry()] })) });
+    expect(seen[0]!.format, "an item asked plain").toBeUndefined();
+    expect(seen[0]!.trace, "no format asked for: no trace, today's input").toBeUndefined();
     expect(meterSeen, "and the meter is asked as before").toEqual([undefined]);
   });
 
@@ -167,16 +171,33 @@ describe("the reviews send the format, and read what comes back as before", () =
     expect(prompt.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gu, "B")).toBe(testReviewPrompt({ ...base, call: async () => "" } as unknown as TestReviewInput, "B").replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gu, "B"));
   });
 
-  it("the kind review asks with its own schema", async () => {
+  it("the kind review asks with its own schema, and plain when told to", async () => {
     seen.length = 0;
-    await reviewKinds({ call: callOf("{\"answers\":[]}"), model, meter: async () => true, requirements: [{ id: "1", text: "the README says so", plannedKind: "file-text" }], addedText: "+hello" });
+    const requirements = [{ id: "1", text: "the README says so", plannedKind: "file-text" as const }];
+    await reviewKinds({ call: callOf("{\"answers\":[]}"), model, meter: async () => true, requirements, addedText: "+hello" });
     expect(seen[0]!.format).toBe(KIND_REVIEW_FORMAT);
+    await reviewKinds({ call: callOf("{\"answers\":[]}"), model, meter: async () => true, requirements, addedText: "+hello", formatOff: true });
+    expect(seen[1]!.format).toBeUndefined();
   });
 
-  it("a timeout or a failure after the send of a call that carried the format is asked again (`cut_short`), never the final `sent_unanswered`; without the format it is final as before", () => {
+  it("an unreadable reply's note says, in one fixed word, what the call did about the format (the test review and the kind review)", async () => {
+    const asked = (word: string): TierReviewCall => async (input) => { if (input.trace !== undefined) input.trace.format = word as "sent"; return "this is not json at all"; };
+    const notes: Array<{ replyFormat?: string }> = [];
+    const base = { model, meter: async () => true as const, requirements: REQ, testDiff: DIFF, results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } }, onUnreadable: (note: { replyFormat?: string }) => { notes.push(note); } } as const;
+    await reviewRovaraTest({ ...base, call: asked("sent") });
+    await reviewRovaraTest({ ...base, formatOff: true, call: asked("sent") });
+    const requirements = [{ id: "1", text: "the README says so", plannedKind: "file-text" as const }];
+    await reviewKinds({ call: asked("sent"), model, meter: async () => true, requirements, addedText: "+x", onUnreadable: (note) => { notes.push(note); } });
+    await reviewKinds({ call: asked("sent"), model, meter: async () => true, requirements, addedText: "+x", formatOff: true, onUnreadable: (note) => { notes.push(note); } });
+    expect(notes.map((note) => note.replyFormat)).toEqual(["sent", "plain", "sent", "plain"]);
+  });
+
+  it("a timeout or a failure after the send of a call that carried the format is asked again (`format_unanswered`, not final), never the final `sent_unanswered`; without the format it is final as before", () => {
     const tagged = <T extends TierReviewTimeout | TierReviewNoRetry>(error: T, schemaSent: boolean): T => { error.schemaSent = schemaSent; return error; };
-    expect(callFailureOf(tagged(new TierReviewTimeout(), true), false)).toBe(CUT_SHORT);
-    expect(callFailureOf(tagged(new TierReviewNoRetry(), true), false)).toBe(CUT_SHORT);
+    expect(callFailureOf(tagged(new TierReviewTimeout(), true), false)).toBe(FORMAT_UNANSWERED);
+    expect(callFailureOf(tagged(new TierReviewNoRetry(), true), false)).toBe(FORMAT_UNANSWERED);
+    expect(callFailureOf(tagged(new TierReviewTimeout(), true), true), "the pass's end shortened a call that carried the format: the format's word, so the next ask is plain").toBe(FORMAT_UNANSWERED);
+    expect(callFailureOf(tagged(new TierReviewTimeout(), false), true), "the pass's end shortened a plain call: as before").toBe(CUT_SHORT);
     expect(callFailureOf(tagged(new TierReviewTimeout(), false), false)).toBe(SENT_UNANSWERED);
     expect(callFailureOf(tagged(new TierReviewNoRetry(), false), false)).toBe(SENT_UNANSWERED);
     expect(callFailureOf(new TierReviewAnswerCut("{"), false), "a cut answer keeps its own word").toBe("answer_cut");
@@ -185,28 +206,29 @@ describe("the reviews send the format, and read what comes back as before", () =
   it("through the reviews: a call with the format that times out is not final; the same call without the format is", async () => {
     const hang = (schemaSent: boolean): TierReviewCall => async (input) => { if (input.trace !== undefined) input.trace.schemaSent = schemaSent; throw Object.assign(new TierReviewNoRetry(), {}); };
     const base = { model, meter: async () => true as const, requirements: REQ, testDiff: DIFF, results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } } } as const;
-    expect((await reviewRovaraTest({ ...base, call: hang(true) }))["1"]).toEqual({ ran: false, failure: CUT_SHORT });
+    expect((await reviewRovaraTest({ ...base, call: hang(true) }))["1"]).toEqual({ ran: false, failure: FORMAT_UNANSWERED });
     expect((await reviewRovaraTest({ ...base, call: hang(false) }))["1"]).toEqual({ ran: false, failure: SENT_UNANSWERED });
     const kinds = (schemaSent: boolean) => reviewKinds({ call: hang(schemaSent), model, meter: async () => true, requirements: [{ id: "1", text: "the README says so", plannedKind: "file-text" }], addedText: "+x" });
-    expect((await kinds(true))["1"]).toEqual({ ran: false, failure: CUT_SHORT });
+    expect((await kinds(true))["1"]).toEqual({ ran: false, failure: FORMAT_UNANSWERED });
     expect((await kinds(false))["1"]).toEqual({ ran: false, failure: SENT_UNANSWERED });
   });
 });
 
 describe("callWithDeadline and the format", () => {
-  it("sends the format and a trace only with the whole review window, and tells the meter the same", async () => {
+  it("sends the format and a trace whatever the window, and tells the meter the same; a call with no format is today's call", async () => {
     const calls: Array<Record<string, unknown>> = []; const meters: unknown[][] = [];
     const call: TierReviewCall = async (input) => { calls.push({ ...input }); return "ok"; };
     const meter = async (...args: unknown[]) => { meters.push(args); return true as const; };
     await callWithDeadline(call, { model: undefined, prompt: "p", purpose: "code_review", format: TEST_REVIEW_FORMAT }, REVIEW_TIMEOUT_MS, meter);
     expect(calls[0]!["format"]).toBe(TEST_REVIEW_FORMAT);
-    expect(calls[0]!["trace"]).toEqual({ schemaSent: false });
+    expect(calls[0]!["trace"]).toEqual({ schemaSent: false, format: "plain" });
     expect(meters[0]).toEqual(["p", TEST_REVIEW_FORMAT]);
     await callWithDeadline(call, { model: undefined, prompt: "p", purpose: "code_review", format: TEST_REVIEW_FORMAT }, REVIEW_TIMEOUT_MS - 1, meter);
-    expect(Object.keys(calls[1]!).sort(), "today's input exactly").toEqual(["model", "prompt", "purpose", "signal"]);
-    expect(meters[1], "today's one-argument meter call").toEqual(["p"]);
+    expect(calls[1]!["format"], "a window the pass shortened").toBe(TEST_REVIEW_FORMAT);
+    expect(meters[1]).toEqual(["p", TEST_REVIEW_FORMAT]);
     await callWithDeadline(call, { model: undefined, prompt: "p", purpose: "code_review" }, REVIEW_TIMEOUT_MS, meter);
-    expect(Object.keys(calls[2]!).sort()).toEqual(["model", "prompt", "purpose", "signal"]);
+    expect(Object.keys(calls[2]!).sort(), "no format asked for: today's input exactly").toEqual(["model", "prompt", "purpose", "signal"]);
+    expect(meters[2], "today's one-argument meter call").toEqual(["p"]);
   });
 
   it("a deadline that passes while the request carried the format is a timeout that says so; one that did not carry it says not", async () => {

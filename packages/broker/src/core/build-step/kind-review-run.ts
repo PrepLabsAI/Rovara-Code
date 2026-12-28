@@ -18,7 +18,7 @@ import { kindReviewPromptBytes, kindReviewRequirementsOf, reviewKinds, type Kind
 import type { TestReviewAnswers } from "./test-review.js";
 import { fileHeadOf, severalRepositoriesIn } from "./test-review-context.js";
 import {
-  TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, outcomeAfterCut, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
+  TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReviewNoting, formatOffForAny, outcomeAfterCut, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
   type TestReviewRunInput, type TestReviewRunOutcome,
 } from "./test-review-run.js";
 
@@ -115,10 +115,11 @@ async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestRe
     if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
     await noteOwed(paying, location.workspaceKey, digest, testSources, owed.map((requirement) => kindReviewKeyFor(requirement.id)));
     const claim = testReviewClaimKey(location.workspaceKey, digest, KIND_REVIEW_CHECK_ID);
-    const token = await claimReview(paying, claim, task.taskId);
-    if (token === undefined) return "waiting";
+    const claimed = await claimReviewNoting(paying, claim, task.taskId);
+    if (claimed === undefined) return "waiting";
+    const { token, tookOver } = claimed;
     try {
-      return await askUnderClaim(paying, task, { input, digest, workspace: location.workspaceKey, texts, owed, testSources, givingUp });
+      return await askUnderClaim(paying, task, { input, digest, workspace: location.workspaceKey, texts, owed, testSources, givingUp, tookOver });
     } finally {
       await releaseClaim(paying, claim, token);
     }
@@ -129,12 +130,12 @@ async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestRe
 }
 
 /** Under the claim: the row read again, the still-owed requirements asked (or the reason no call could be made kept for each), and the answers kept by their own keys. */
-async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input: TestReviewRunInput; digest: string; workspace: Parameters<typeof keepReview>[1]; texts: ReturnType<typeof claimTextsOf>; owed: readonly KindReviewedRequirement[]; testSources: ReturnType<typeof testSourcesOf>; givingUp: boolean }): Promise<TestReviewRunOutcome> {
+async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input: TestReviewRunInput; digest: string; workspace: Parameters<typeof keepReview>[1]; texts: ReturnType<typeof claimTextsOf>; owed: readonly KindReviewedRequirement[]; testSources: ReturnType<typeof testSourcesOf>; givingUp: boolean; tookOver: boolean }): Promise<TestReviewRunOutcome> {
   const { input, digest, workspace } = at;
   const fresh = await readKeptRow(paying, workspace, digest, proofRulesOf(input.proof?.testProof), at.texts);
   const asking = at.owed.filter((requirement) => fresh === undefined || !isSettledIn(fresh, kindReviewKeyFor(requirement.id)));
   if (asking.length === 0) return "already";
-  const answers = at.givingUp ? givenUp(asking) : await kindAnswersOf(paying, task, { asking, addedText: addedNonTestTextOf(input.files), digest });
+  const answers = at.givingUp ? givenUp(asking) : await kindAnswersOf(paying, task, { asking, addedText: addedNonTestTextOf(input.files), digest, formatOff: formatOffForAny(fresh, asking.map((requirement) => kindReviewKeyFor(requirement.id)), at.tookOver) });
   await keepReview(paying, workspace, digest, {
     answers: asking.map((requirement) => {
       const key = kindReviewKeyFor(requirement.id);
@@ -149,12 +150,12 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input
 const givenUp = (asking: readonly KindReviewedRequirement[]): TestReviewAnswers => Object.fromEntries(asking.map((requirement) => [requirement.id, { ran: false as const, failure: TEST_REVIEW_GAVE_UP }]));
 
 /** The kind review's answers: the call, or for every requirement the reason it could not be made (no reviewer, no meter, no model, an error). Never a pass without a call. */
-async function kindAnswersOf(paying: TaskFlowDeps, task: TaskRecord, at: { asking: readonly KindReviewedRequirement[]; addedText: string; digest: string }): Promise<TestReviewAnswers> {
+async function kindAnswersOf(paying: TaskFlowDeps, task: TaskRecord, at: { asking: readonly KindReviewedRequirement[]; addedText: string; digest: string; formatOff: boolean }): Promise<TestReviewAnswers> {
   const all = (failure: string): TestReviewAnswers => Object.fromEntries(at.asking.map((requirement) => [requirement.id, { ran: false as const, failure }]));
   const checking = await checkingModelOf(paying, task.workspaceId).catch(() => undefined);
   const call = paying.tierReviewCall;
   if (call === undefined) return all("no_reviewer");
   if (paying.tierReviewMeter === undefined) return all("no_meter");
   if (checking === undefined) return all("no_model");
-  return reviewKinds({ call, model: checking, requirements: at.asking, addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length), onUnreadable: (note) => { log(paying, { event: "kind_review.unreadable", taskId: task.taskId, ...note }); } }).catch(() => all("review_error"));
+  return reviewKinds({ call, model: checking, requirements: at.asking, ...(at.formatOff ? { formatOff: true as const } : {}), addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length), onUnreadable: (note) => { log(paying, { event: "kind_review.unreadable", taskId: task.taskId, ...note }); } }).catch(() => all("review_error"));
 }

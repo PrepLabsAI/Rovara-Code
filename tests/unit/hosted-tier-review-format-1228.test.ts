@@ -143,7 +143,7 @@ describe("OP 1228: the reply format on a Claude call", () => {
     expect(w.posts[0]!.body).toBe(JSON.stringify(TODAY));
   });
 
-  it("a 400 that refuses the format, with nothing charged, is sent ONCE more as today's exact body; nothing is booked for the refused one; the model is not sent the format again within the hour", async () => {
+  it("a 400 that refuses the format, with nothing charged, is sent ONCE more as today's exact body; nothing is booked for the refused one; the model is not sent the format again within ten minutes", async () => {
     let clock = Date.parse("2026-12-28T10:00:00Z");
     let sent = 0;
     const w = world({ now: () => new Date(clock), reply: () => (++sent === 1 ? new Response("{}", { status: 400 }) : OK()) });
@@ -156,14 +156,14 @@ describe("OP 1228: the reply format on a Claude call", () => {
     expect(w.booked, "only the answered request is booked").toHaveLength(1);
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
     await w.run(PROMPT, { format: KIND_REVIEW_FORMAT });
-    expect(w.posts.slice(2).map((post) => post.body), "the same model is not asked with a format again in this hour").toEqual([JSON.stringify(TODAY), JSON.stringify(TODAY)]);
-    clock += 3_599_999;
+    expect(w.posts.slice(2).map((post) => post.body), "the same model is not asked with a format again in these ten minutes").toEqual([JSON.stringify(TODAY), JSON.stringify(TODAY)]);
+    clock += 599_999;
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
-    expect(w.posts[4]!.body, "a millisecond before the hour is out: still none").toBe(JSON.stringify(TODAY));
+    expect(w.posts[4]!.body, "a millisecond before the ten minutes are out: still none").toBe(JSON.stringify(TODAY));
     clock += 1;
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
-    expect(bodyOf(w.posts[5]!), "when the hour is out it is tried again").toEqual(withFormat(TEST_REVIEW_FORMAT));
-    expect(w.logs.filter((line) => line["event"] === "tier_review.reply_format_refused"), "one line, with the status and no text").toEqual([expect.objectContaining({ taskId: "t1", purpose: "code_review", gatewayStatus: 400 })]);
+    expect(bodyOf(w.posts[5]!), "when the ten minutes are out it is tried again").toEqual(withFormat(TEST_REVIEW_FORMAT));
+    expect(w.logs.filter((line) => line["event"] === "tier_review.reply_format_refused"), "one line, with the status, how many in a row, and no text").toEqual([expect.objectContaining({ taskId: "t1", purpose: "code_review", gatewayStatus: 400, inARow: 1 })]);
   });
 
   it("the gateway's released 502 that says the provider rejected the request (Bedrock's 400) falls back the same way", async () => {
@@ -209,7 +209,7 @@ describe("OP 1228: the reply format on a Claude call", () => {
   it("a gateway failure after the send that is not the gateway's own refusal (a 504 from a load balancer) with a format in the request is told as the format's, held as today, and the model is sent none afterwards", async () => {
     let first = true;
     const w = world({ reply: () => (first ? (first = false, new Response("{}", { status: 504 })) : OK()) });
-    const trace: SchemaTrace = { schemaSent: false };
+    const trace: SchemaTrace = { schemaSent: false, format: "plain" };
     await expect(w.run(PROMPT, { format: TEST_REVIEW_FORMAT, trace })).rejects.toBeInstanceOf(TierReviewNoRetry);
     expect(trace.schemaSent).toBe(true);
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
@@ -227,7 +227,7 @@ describe("OP 1228: the reply format on a Claude call", () => {
 
   it("the same 504 without a format is not the format's: trace stays false and no model is silenced", async () => {
     const w = world({ alias: "amazon.nova-pro-v1:0", reply: () => new Response("{}", { status: 504 }) });
-    const trace: SchemaTrace = { schemaSent: true };
+    const trace: SchemaTrace = { schemaSent: true, format: "plain" };
     await expect(w.run(PROMPT, { format: TEST_REVIEW_FORMAT, trace })).rejects.toBeInstanceOf(TierReviewNoRetry);
     expect(trace.schemaSent).toBe(false);
   });
@@ -235,7 +235,7 @@ describe("OP 1228: the reply format on a Claude call", () => {
   it("a call that goes unanswered with a format is told so (trace), books its worst case as today, and the model is sent no format afterwards", async () => {
     let first = true;
     const w = world({ timeoutMs: 30, reply: () => (first ? (first = false, new Promise<Response>(() => undefined)) : OK()) });
-    const trace: SchemaTrace = { schemaSent: false };
+    const trace: SchemaTrace = { schemaSent: false, format: "plain" };
     await expect(w.run(PROMPT, { format: TEST_REVIEW_FORMAT, trace })).rejects.toBeInstanceOf(TierReviewNoRetry);
     expect(trace.schemaSent).toBe(true);
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
@@ -244,12 +244,121 @@ describe("OP 1228: the reply format on a Claude call", () => {
 
   it("an answer that came is not the format's failure: trace is false after a 2xx, and after a request sent without a format", async () => {
     const w = world({ reply: () => OK() });
-    const trace: SchemaTrace = { schemaSent: false };
+    const trace: SchemaTrace = { schemaSent: false, format: "plain" };
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT, trace });
     expect(trace.schemaSent).toBe(false);
     const other = world({ alias: "gpt-5.1" });
-    const again: SchemaTrace = { schemaSent: true };
+    const again: SchemaTrace = { schemaSent: true, format: "plain" };
     await other.run(PROMPT, { format: TEST_REVIEW_FORMAT, trace: again });
     expect(again.schemaSent).toBe(false);
+  });
+  it("one timeout of a call with the format pauses it for ten minutes, not an hour: the next call after the ten minutes is sent the format again", async () => {
+    let clock = Date.parse("2026-12-28T10:00:00Z");
+    let n = 0;
+    const w = world({ timeoutMs: 30, now: () => new Date(clock), reply: () => (++n === 1 ? new Promise<Response>(() => undefined) : OK()) });
+    await expect(w.run(PROMPT, { format: TEST_REVIEW_FORMAT })).rejects.toBeInstanceOf(TierReviewNoRetry);
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
+    expect(w.posts[1]!.body, "paused").toBe(JSON.stringify(TODAY));
+    clock += 599_999;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
+    expect(w.posts[2]!.body, "a millisecond before the ten minutes").toBe(JSON.stringify(TODAY));
+    clock += 1;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
+    expect(bodyOf(w.posts[3]!), "after the ten minutes").toEqual(withFormat(TEST_REVIEW_FORMAT));
+  });
+
+  it("refusals in a row: the third (with no answer carrying the format between) pauses the model for an hour; an answer that carried the format starts the count again", async () => {
+    let clock = Date.parse("2026-12-28T10:00:00Z");
+    let refuse = true;
+    const w = world({ now: () => new Date(clock), reply: () => (refuse ? new Response("{}", { status: 400 }) : OK()) });
+    const formatSent = () => w.posts.filter((post) => "output_config" in bodyOf(post)).length;
+    // Two refusals, then an answer with the format: the count is back at none.
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    clock += 600_000;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    clock += 600_000;
+    refuse = false;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
+    expect(bodyOf(w.posts.at(-1)!), "an answer with the format").toEqual(withFormat(TEST_REVIEW_FORMAT));
+    refuse = true;
+    // Two more refusals are 1 and 2 in a row, not 3: each pauses ten minutes only.
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    clock += 600_000;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    clock += 600_000;
+    const before = formatSent();
+    // The third in a row: an hour.
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    expect(formatSent()).toBe(before + 1);
+    expect(w.logs.filter((line) => line["event"] === "tier_review.reply_format_refused").map((line) => line["inARow"])).toEqual([1, 2, 1, 2, 3]);
+    clock += 3_599_999;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    expect(formatSent(), "a millisecond before the hour: none").toBe(before + 1);
+    clock += 1;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    expect(formatSent(), "after the hour: tried again").toBe(before + 2);
+  });
+
+  it("a timeout between refusals does not start the count again: refusal, refusal, a timeout, refusal is the third in a row", async () => {
+    let clock = Date.parse("2026-12-28T10:00:00Z");
+    let n = 0;
+    const w = world({ timeoutMs: 30, now: () => new Date(clock), reply: () => (++n === 3 || n === 4 ? new Promise<Response>(() => undefined) : new Response("{}", { status: 400 })) });
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined); // refused (n = 1), plain re-send refused too (n = 2)
+    clock += 600_000;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined); // n = 3: unanswered with the format
+    clock += 600_000;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined); // n = 4: unanswered with the format again
+    clock += 600_000;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined); // n = 5: refused, the second in a row (the first was before the timeouts)
+    clock += 600_000;
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined); // n = 7: refused, the third in a row
+    expect(w.logs.filter((line) => line["event"] === "tier_review.reply_format_refused").map((line) => line["inARow"])).toEqual([1, 2, 3]);
+  });
+
+  it("an access fault is not a refusal of the format: the gateway's 503 (Bedrock 401 or 403: not enabled, unavailable) and 403 are the call's own failure, with no second request, no line, and the format stays on", async () => {
+    const faults: Array<() => Response> = [
+      () => new Response("{}", { status: 503, headers: { "x-rovara-call-released": "1", "x-rovara-provider-error": "rejected" } }),
+      () => new Response("{}", { status: 403, headers: { "x-rovara-call-released": "1", "x-rovara-provider-error": "rejected" } }),
+    ];
+    for (const fault of faults) {
+      const w = world({ reply: fault });
+      await expect(w.run(PROMPT, { format: TEST_REVIEW_FORMAT })).rejects.toThrow();
+      expect(w.posts).toHaveLength(1);
+      expect(w.logs.some((line) => line["event"] === "tier_review.reply_format_refused")).toBe(false);
+      await expect(w.run(PROMPT, { format: TEST_REVIEW_FORMAT })).rejects.toThrow();
+      expect(w.posts.map((post) => "output_config" in bodyOf(post)), "asked with the format again").toEqual([true, true]);
+    }
+  });
+
+  it("a refusal whose plain re-send then times out is still the format's (trace stays set): never the final `sent_unanswered`", async () => {
+    let n = 0;
+    const w = world({ timeoutMs: 30, reply: () => (++n === 1 ? new Response("{}", { status: 400 }) : new Promise<Response>(() => undefined)) });
+    const trace: SchemaTrace = { schemaSent: false, format: "plain" };
+    await expect(w.run(PROMPT, { format: TEST_REVIEW_FORMAT, trace })).rejects.toBeInstanceOf(TierReviewNoRetry);
+    expect(w.posts).toHaveLength(2);
+    expect(w.posts[1]!.body).toBe(JSON.stringify(TODAY));
+    expect(trace.schemaSent, "the call's time went to the format").toBe(true);
+  });
+
+  it("the call's log lines carry one fixed word for the format: `sent`, `paused` (a pause is on) or `plain` (none asked for)", async () => {
+    let clock = Date.parse("2026-12-28T10:00:00Z");
+    const w = world({ now: () => new Date(clock), reply: () => new Response("{}", { status: 504 }) });
+    const word = async (format: typeof TEST_REVIEW_FORMAT | undefined): Promise<unknown> => {
+      const trace: SchemaTrace = { schemaSent: false, format: "plain" };
+      await w.run(PROMPT, { ...(format === undefined ? {} : { format }), trace }).catch(() => undefined);
+      return w.logs.filter((line) => line["event"] === "tier_review.call_failed").at(-1)!["replyFormat"];
+    };
+    expect(await word(TEST_REVIEW_FORMAT), "a request that carried it").toBe("sent");
+    expect(await word(TEST_REVIEW_FORMAT), "the model is paused now").toBe("paused");
+    expect(await word(undefined), "none asked for").toBe("plain");
+    clock += 600_000;
+    expect(await word(TEST_REVIEW_FORMAT)).toBe("sent");
+    expect(JSON.stringify(w.logs.filter((line) => line["event"] === "tier_review.call_failed")), "no reply text").not.toMatch(/findings|answers/u);
+  });
+
+  it("the cut answer's line carries the word too", async () => {
+    const w = world({ reply: () => Response.json({ content: [{ type: "text", text: "{\"answers\":[" }], stop_reason: "max_tokens", usage: { input_tokens: 10, output_tokens: 4096 } }) });
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT, cutIsFailure: true }).catch(() => undefined);
+    expect(w.logs.find((line) => line["event"] === "test_review.answer_cut")).toEqual(expect.objectContaining({ replyFormat: "sent" }));
   });
 });

@@ -35,7 +35,7 @@ import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-rev
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import type { ReplyFormat } from "./review-reply-schemas.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
-import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
+import { ANSWER_CUT, ANSWER_CUT_AGAIN, FORMAT_UNANSWERED, NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
 import { EMPTY_REVIEW_CONTEXT, REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, fileHeadOf, reviewContextOf, severalRepositoriesIn, type HeadFileReader, type ReviewContext, type ReviewContextFile } from "./test-review-context.js";
 import { proofWithVisionAt } from "./vision-review.js";
@@ -771,16 +771,35 @@ export const TEST_REVIEW_HOLD_MS = TEST_REVIEW_GIVE_UP_MS + TEST_REVIEW_CLAIM_ST
 /** Where the claim on one test's review for this code is kept: only the asker holding it asks (and pays). */
 export const testReviewClaimKey = (workspace: DocumentKey, candidateDigest: string, checkId: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEW_CLAIM#${candidateDigest}#${checkId}` });
 
+/**
+ * OP 1228: whether the next ask of an item goes out plain (no reply format), from what is kept and the claim alone, so a restart or a second server reads the same: the item's earlier ask carried the format and got no answer
+ * (`FORMAT_UNANSWERED`); or it has been asked `TEST_REVIEW_ATTEMPTS_MAX - 1` times (its last allowed ask is always plain, so an item can never use its attempts up on the format alone); or its claim was taken over from an asker that never
+ * ended (a function frozen or cut in the middle of its call: nothing was kept, and the format may be why). `attempts`: as kept (`undefined`: none counted: a row kept without the count was asked once, which is under the line).
+ */
+export const formatOffFor = (earlier: TestReviewOutcome | undefined, attempts: number | undefined, tookOver: boolean): boolean =>
+  tookOver || (attempts ?? 0) >= TEST_REVIEW_ATTEMPTS_MAX - 1 || (earlier?.ran === false && earlier.failure === FORMAT_UNANSWERED);
+
+/** The review input that asks plain (`TestReviewInput.formatOff`), or nothing. */
+const plainWhen = (formatOff: boolean): { formatOff?: true } => (formatOff ? { formatOff: true } : {});
+
+/** `formatOffFor` for a review of several kept keys: plain when ANY of them calls for it (one call asks them together). */
+export const formatOffForAny = (fresh: KeptRow | undefined, keys: readonly string[], tookOver: boolean): boolean => keys.some((key) => formatOffFor(fresh?.rules.reviews[key], fresh?.attempts[key], tookOver));
+
 /** Takes the claim on one test's review (a condition write: none kept, or one gone stale); the token to give it back, or undefined when another asker holds it. */
 export async function claimReview(deps: TaskFlowDeps, key: DocumentKey, taskId: string): Promise<string | undefined> {
+  return (await claimReviewNoting(deps, key, taskId))?.token;
+}
+
+/** `claimReview`, and whether the claim replaced one an asker left behind (`tookOver`: a claim that is given back is gone, so one still there was left by an asker that never ended; the store answers with the replaced document, nothing new is kept). */
+export async function claimReviewNoting(deps: TaskFlowDeps, key: DocumentKey, taskId: string): Promise<{ token: string; tookOver: boolean } | undefined> {
   const at = (deps.now?.() ?? new Date()).getTime();
   const token = randomUUID();
   const item: StoredDocument = { ...key, entityType: "TEST_REVIEW_CLAIM", taskId, token, claimedAt: at };
   // A claim is short-lived: the store may sweep it a day later (one left by an asker that stopped is stale long before).
   const ttl = deps.store.ttlAttribute;
   if (ttl !== undefined) item[ttl] = Math.floor(at / 1000) + 86_400;
-  const written = await deps.store.put({ item, condition: when.or(when.absent(), when.lt("claimedAt", at - TEST_REVIEW_CLAIM_STALE_MS)) });
-  return written.applied ? token : undefined;
+  const written = await deps.store.put({ item, condition: when.or(when.absent(), when.lt("claimedAt", at - TEST_REVIEW_CLAIM_STALE_MS)), return: "old" });
+  return written.applied ? { token, tookOver: written.item !== undefined } : undefined;
 }
 
 /** Gives a claim back (only the one this asker holds), so a review that failed unpaid may be asked by the next verification. */
@@ -886,8 +905,9 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
   const { checkId } = owedReview;
   // A check's review keeps its claim under the check id (as before); a requirement's own review under its own key.
   const claim = testReviewClaimKey(workspace, digest, owedReview.linked === undefined && owedReview.own !== true ? checkId : key);
-  const token = await claimReview(deps, claim, task.taskId);
-  if (token === undefined) return "lost";
+  const claimed = await claimReviewNoting(deps, claim, task.taskId);
+  if (claimed === undefined) return "lost";
+  const { token, tookOver } = claimed;
   try {
     const whole = await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), claimTextsOf(proof.plan));
     const fresh = rowThatCounts(whole, proof, input.workflow);
@@ -899,7 +919,8 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     const cut = cutBeforeOf(fresh, checkId, requirements);
     const asking = cut.size > 0 && input.giveUp !== true && input.othersOwed ? requirements.filter((requirement) => !cut.has(requirement.id)) : requirements;
     if (asking.length === 0) return "settled";
-    const answers = await answersOf(deps, task, input, owedReview, asking, endsAt, cutBeforeOf(fresh, checkId, asking));
+    const plain = formatOffForAny(fresh, asking.map((requirement) => testReviewKeyForRequirement(checkId, requirement.id)), tookOver);
+    const answers = await answersOf(deps, task, input, owedReview, asking, endsAt, cutBeforeOf(fresh, checkId, asking), plain);
     if (answers === undefined) return "late";
     // Kept by the ids this review was given and nothing else: an answer for any other id never reaches the row.
     const kept = asking.map((requirement) => {
@@ -934,7 +955,7 @@ const cutBeforeOf = (fresh: KeptRow | undefined, checkId: string, requirements: 
  * One review's answers: asked of the reviewer, or, when anything stops the review, the reason for every requirement asked (`askOneReview`). The call is given the pass's remaining time less `TEST_REVIEW_COMMIT_MARGIN_MS` (L4):
  * a call that cannot finish by then is cancelled and kept as `cut_short` (asked again, counted in the requirement's attempts), and one that has under `TEST_REVIEW_CALL_MIN_MS` is not made at all (undefined: nothing is kept).
  */
-async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, owedReview: OwedReview, requirements: readonly ReviewedRequirement[], endsAt: number | undefined, afterCut: ReadonlySet<string>): Promise<TestReviewAnswers | undefined> {
+async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, owedReview: OwedReview, requirements: readonly ReviewedRequirement[], endsAt: number | undefined, afterCut: ReadonlySet<string>, formatOff: boolean): Promise<TestReviewAnswers | undefined> {
   const { proof, workflow, digest, checking, call } = input;
   const { checkId } = owedReview;
   // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such for every requirement asked: each says why in words, and the task never waits on it. A test review is never made unmetered.
@@ -947,7 +968,7 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - nowMs - TEST_REVIEW_COMMIT_MARGIN_MS);
   if (stopped === undefined && callMs !== undefined && callMs < TEST_REVIEW_CALL_MIN_MS) return undefined;
   if (stopped !== undefined || call === undefined || checking === undefined) return Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]));
-  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), testDiff, otherTestDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), ...(input.repositories === undefined ? {} : { severalRepositories: true as const }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, onUnreadable: (note) => { log(deps, { event: "test_review.unreadable", taskId: task.taskId, ...note }); }, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
+  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), ...plainWhen(formatOff), testDiff, otherTestDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), ...(input.repositories === undefined ? {} : { severalRepositories: true as const }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, onUnreadable: (note) => { log(deps, { event: "test_review.unreadable", taskId: task.taskId, ...note }); }, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
   // Batch TR: a call the time left cannot cover (its estimate from the prompt it would send) is not started: nothing is metered, held or paid, and the next pass asks it (the first claim at its start).
   if (!callFitsPass(review, endsAt, nowMs)) return undefined;
   const promptChars = testDiff.length + otherTestDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0);
