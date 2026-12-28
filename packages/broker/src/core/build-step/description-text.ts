@@ -3,10 +3,10 @@
 // then brings the host to whatever the record says at that moment (`pushDescription`). A late write of an older text is found and put right, because the text stays owed until the host is seen to hold it a while after the last write.
 //
 // A person's edit is never overwritten: only a text Rovara itself wrote (the record's, or one of the last few it put there, kept as digests) is replaced. The host is read again right before every write.
-import { createHash } from "node:crypto";
 import { change, when, type ChangeRequestRef, type CodeHost, type DocumentStore, type HostScope, type OrgId, type UpdateOp } from "@agentx/contracts";
 import { evalCiLineIn, withEvalCiLine, withNoCiRanLine } from "../proof/pull-request-body.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
+import { bodyDigestOf, textSourceOf, type ProofReading } from "./description-source.js";
 import { pullRequestRecordKey, pullRequestRecordOf, type PullRequestRecord } from "./records.js";
 
 export interface DescriptionSink {
@@ -31,7 +31,7 @@ const WRITTEN_MAX = 12;
 const SENT_MAX = 8;
 const ROUNDS_MAX = 5;
 
-const digestOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);
+const digestOf = bodyDigestOf;
 
 export const descriptionRecordOf = (sink: Pick<DescriptionSink, "store" | "companyId" | "workspaceId" | "repositoryId" | "number">): Promise<PullRequestRecord | undefined> =>
   pullRequestRecordOf({ store: sink.store, companyId: sink.companyId }, sink.workspaceId, sink.repositoryId, sink.number);
@@ -50,6 +50,15 @@ function knownTexts(record: PullRequestRecord, next: string): UpdateOp[] {
   const latest = [...new Set([...(held === undefined ? [] : [held]), ...sent, digestOf(record.body), digestOf(next)])];
   const written = [...(record.textsWritten ?? []).filter((one) => !latest.includes(one)), ...latest].slice(-WRITTEN_MAX);
   return [change.set("textsWritten", written), ...(held === undefined ? [] : [change.set("textHeld", held)])];
+}
+
+/**
+ * Keeps what the text the record holds was written FROM (`textFrom`, `description-source.ts`), once the text is the one the proof reads now: a text that was just changed, and one that was already right (nothing is sent to the host for it).
+ * The source is of the text itself (`of`), so any writer that changes the text after (the "No CI ran" line, the customer's eval line, a person's record edit, an older release) leaves it of another text, which reads as having none. A text another writer changed meanwhile is left alone (its own writer's next pass records it). Never throws.
+ */
+export async function keepTextSource(sink: DescriptionSink, record: PullRequestRecord | undefined, reading: ProofReading): Promise<void> {
+  if (record === undefined) return;
+  await sink.store.update({ key: await descriptionKeyOf(sink), ops: [change.set("textFrom", textSourceOf(reading, record.body))], condition: when.eq("body", record.body) }).catch(() => undefined);
 }
 
 /**

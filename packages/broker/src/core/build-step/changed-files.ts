@@ -34,7 +34,7 @@ import { strengthenTestsAfterReview } from "./test-strengthening.js";
 import { approvedCodingPlan } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsKey, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
-import { bodyWithKeptLines, changeDescription, pushDescription, type DescriptionSink } from "./description-text.js";
+import { bodyWithKeptLines, changeDescription, keepTextSource, pushDescription, type DescriptionSink } from "./description-text.js"; import { followDecision, followMarkAfter, followMarksOf, pendingOf, proofReadingOf, type FollowMark, type ProofReading } from "./description-source.js"; import { pullRequestRecordOf } from "./records.js";
 import { commandText } from "../proof/documented-command-text.js";
 import { setupReachedOf, type DocumentedCommandSetup } from "../proof/documented-commands.js";
 import { environmentOfPins } from "../environment/derive.js";
@@ -240,7 +240,7 @@ async function alreadyVerified(deps: TaskFlowDeps, task: TaskRecord, input: { wo
   // P6 (C9): a requirement the settled review said the test does not check starts the builder's one strengthening round (never more than once a task; `test-strengthening.ts`).
   await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest });
   // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
-  await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
+  await retryDescriptions(deps, task, { workflow, candidate, kept: await followProofInTexts(deps, task, { workflow, candidate, kept, location, pass }), location, beforeRequest });
   return "already";
 }
 
@@ -531,6 +531,8 @@ async function writeDescription(deps: TaskFlowDeps, task: TaskRecord, entry: Des
   // MR3b and MR4: the order lines are about the whole task; each description adds the words about its own repository's CI.
   const mergeOrderLines = await deps.mergeOrderLines?.(task, entry.repositoryId).catch(() => []) ?? [];
   const written = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
+  // OP-FIX-DESCRIPTION 1227: what this text is written from, kept with it (`description-source.ts`), so a later pass can tell that the proof reads differently now.
+  const reading = proofReadingOf(workflow, inputs.proof, read);
   const sink: DescriptionSink = {
     host: entry.host, store: deps.store, companyId: deps.companyId, workspaceId: task.workspaceId, repositoryId: entry.repositoryId, number: entry.number, scope: { orgId: deps.companyId }, beforeRequest,
     ref: { repository: { url: entry.url }, id: String(entry.number), url: entry.url_ }, now: () => (deps.now?.() ?? new Date()).getTime(),
@@ -540,9 +542,11 @@ async function writeDescription(deps: TaskFlowDeps, task: TaskRecord, entry: Des
     const body = bodyWithKeptLines(written, now);
     return body === now.body ? undefined : { body };
   });
-  // The text the host is known to hold is this text: nothing to ask it (a text that stays owed while a review is, is asked again each pass).
+  // The text the record holds is now the one the proof reads: its source is kept (nothing is sent to the host for it).
+  if (reading !== undefined) await keepTextSource(sink, record, reading);
+  // The text the host is known to hold is this text: nothing to ask it (a text that stays owed while a review is, is asked again each pass). A pull request that ended meanwhile is never written.
   if (record?.textOwedAt === undefined) return;
-  await pushDescription(sink);
+  await pushDescription(sink, { openOnly: true });
 }
 
 /** Brings each listed pull request's description up to date (only one nobody edited since Rovara wrote it). Returns the numbers whose update FAILED (not those left alone because a person edited them), and whether a failure was the pass's own allowance. */
@@ -571,7 +575,7 @@ async function updateDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: {
 /** The descriptions a verified task still owes (the numbers its row keeps): asked again with the pass's allowance, at most `DESCRIPTION_TRIES_MAX` times for a host that fails. Never throws but for a code host's rate limit. */
 async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<void> {
   const { workflow, candidate, kept, location, beforeRequest } = input;
-  const pending = Array.isArray(kept["descriptionPending"]) ? (kept["descriptionPending"] as unknown[]).filter((value): value is number => typeof value === "number") : [];
+  const pending = pendingOf(kept);
   const tries = typeof kept["descriptionTries"] === "number" ? kept["descriptionTries"] : 0;
   if (pending.length === 0 || tries >= DESCRIPTION_TRIES_MAX || deps.codeHosts === undefined) return;
   try {
@@ -588,6 +592,56 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "build_step.description_retry_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
+}
+
+/**
+ * OP-FIX-DESCRIPTION 1227: the ONE place the texts follow the proof, whatever moved it. Each open pull request's text was written FROM a reading of the proof (`textFrom`, `description-source.ts`); when the proof reads differently now (a
+ * new release's rules, a record that could be read again, an end, a kept review: any cause), the text is marked owed on the verified row (`descriptionPending`, a fresh round of tries for this new difference), and the bounded retry
+ * (`retryDescriptions`, `DESCRIPTION_TRIES_MAX`) writes it in the same pass. Never from a proof whose reads failed (`descriptionsHeld`'s own test, here too: no reading, no mark); a merged or closed pull request is not listed; a text a person
+ * edited is theirs (`updateDescriptions`). A pass where the reading is the one the text was written from asks the host nothing, and writes nothing but a missing source. A pull request with no recorded source is marked once. Returns the row as it
+ * now stands. Never throws (a mark that is not kept is made again by the next pass).
+ */
+async function followProofInTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; pass?: VerifyPassOptions }): Promise<Record<string, unknown>> {
+  const { workflow, candidate, kept, location } = input;
+  const open = (workflow.pullRequests ?? []).filter((entry) => !pullRequestEnded(entry));
+  if (open.length === 0 || deps.codeHosts === undefined) return kept;
+  try {
+    const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(kept, workflow));
+    // A proof whose reads failed says nothing of what is owed: no text is written from it, so none is marked from it either.
+    if (inputs.proof?.readsFailed === true || inputs.linesFailed) return kept;
+    const reading = proofReadingOf(workflow, inputs.proof, keptReadOf(kept));
+    if (reading === undefined) return kept;
+    const { owed, marks } = await differingTexts(deps, task, { open, reading, marks: followMarksOf(kept) });
+    if (owed.length === 0) return kept;
+    const pending = [...new Set([...pendingOf(kept), ...owed])];
+    const marked = await (input.pass?.paidStore ?? deps.store).update({
+      key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("descriptionPending", pending), change.set("descriptionTries", 0), change.set("descriptionFollow", JSON.parse(JSON.stringify(marks)) as never)], condition: when.present(),
+    });
+    log(deps, { event: "build_step.description_follow_marked", taskId: task.taskId, numbers: owed, kept: marked.applied });
+    return marked.applied ? { ...kept, descriptionPending: pending, descriptionTries: 0, descriptionFollow: marks } : kept;
+  } catch (error) {
+    // Only reads of the store and the proof are made here, and a code host that is rate limited is met by the retry right after, which asks it itself.
+    log(deps, { event: "build_step.description_follow_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return kept;
+  }
+}
+
+/** The numbers of the open pull requests whose recorded text was written from another reading than `reading`, and the marks as they are once those are marked. A pull request with no record is none (nothing to write). */
+async function differingTexts(deps: TaskFlowDeps, task: TaskRecord, input: { open: NonNullable<WorkflowSnapshot["pullRequests"]>; reading: ProofReading; marks: Record<string, FollowMark> }): Promise<{ owed: number[]; marks: Record<string, FollowMark> }> {
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  const marks = { ...input.marks };
+  const owed: number[] = [];
+  for (const entry of input.open) {
+    const record = await pullRequestRecordOf(deps, task.workspaceId, entry.repositoryId, entry.number);
+    const decision = record === undefined ? undefined : followDecision(record, input.reading, marks[String(entry.number)], nowMs);
+    if (decision?.mark !== true) {
+      if (decision?.why === "slowed") log(deps, { event: "build_step.description_follow_slowed", taskId: task.taskId, number: entry.number });
+      continue;
+    }
+    owed.push(entry.number);
+    marks[String(entry.number)] = followMarkAfter(marks[String(entry.number)], input.reading, decision, nowMs);
+  }
+  return { owed, marks };
 }
 
 /**
@@ -624,7 +678,7 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
     const row = await deps.store.get(key);
     if (row === undefined) return "not_applicable";
     const kept = endMarkIsCurrent(row) ? row : await markEndTexts(deps, task, { workflow, candidate, row, key, numbers: open.map((entry) => entry.number) });
-    if (kept !== undefined) await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
+    if (kept !== undefined) await retryDescriptions(deps, task, { workflow, candidate, kept: await followProofInTexts(deps, task, { workflow, candidate, kept, location }), location, beforeRequest });
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "build_step.mixed_text_rewrite_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
