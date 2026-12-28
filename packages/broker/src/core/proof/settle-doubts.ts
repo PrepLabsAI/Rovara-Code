@@ -8,7 +8,7 @@
 // decided the same way, and the row then takes that table's reading (`RowReading.instead`), so the weak check neither proves nor cancels. What such a check says of the CHANGE or of the requirement, not of itself, still holds the row
 // (`speaksAgainst`, and a reviewer's other reading of the requirement's kind, which `withoutChecks` keeps).
 import {
-  PROOF_NOTES_MAX, proofNote, testReviewKey, testReviewKeyForRequirement, testReviewPasses, type PlanClaim, type RequirementProofReason, type RequirementProofVerdict, type TestProof, type TestProofReason, type TestReviewOutcome,
+  PROOF_NOTES_MAX, keepShownByControl, proofNote, testRequirementControlRunsOf, testReviewKey, testReviewKeyForRequirement, testReviewPasses, type PlanClaim, type RequirementProofReason, type RequirementProofVerdict, type TestProof, type TestProofReason, type TestReviewOutcome,
 } from "@agentx/contracts";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { ProofEvidence, ProofResult, ProofRow, ProofTableInput } from "./proof-table.js";
@@ -211,10 +211,11 @@ const REVIEW_REASONS: ReadonlySet<string | undefined> = new Set<RequirementProof
 
 /**
  * Whether the rule still waits for a review: some check's was never asked (the row then stays "being reviewed" and is asked for, `owedTestChecks`), or this doubted check's was not, behind another check's answer. It ends as it always did: an
- * answer, or the failure the review pass keeps when it gives up (`endHeldTestReviews`), and the rule here then decides.
+ * answer, or the failure the review pass keeps when it gives up (`endHeldTestReviews`), and the rule here then decides. A check with nothing to review is never asked, so it is not waited for: only its kept tests are, for a requirement to keep.
  */
-function awaitsReview(input: ProofTableInput, row: SettledRow, checkId: string): boolean {
+function awaitsReview(input: ProofTableInput, row: SettledRow, checkId: string, unchanged: boolean): boolean {
   if (row.reason === "review_not_asked") return true;
+  if (input.checksWithNoTests?.includes(checkId) === true && !(unchanged && keepShownByControl(testRequirementControlRunsOf(input.testProof?.controlRuns, (id) => checkIdOfProofItem(id, input.recordedCheckIds)), checkId, input.plan.provesTests?.[row.claimId])?.shown === true)) return false;
   return REVIEW_REASONS.has(row.reason) && input.testRules?.reviews[testReviewKeyForRequirement(checkId, row.claimId)] === undefined
     && row.planned.some((id) => row.proves[checkId]?.includes(id) === true) && itemsOfCheck(input, checkId).some((item) => item.verdict !== "not_applicable");
 }
@@ -282,6 +283,6 @@ function onlyWeak(input: ProofTableInput, passes: readonly RowPass[], row: Settl
   const doubted = passes.filter((pass) => pass.doubted);
   const others = passes.filter((pass) => !pass.doubted).map((pass) => pass.checkId);
   const unchanged = UNCHANGED_REASONS.has(same.ruleVerdict?.reason);
-  if (doubted.some((pass) => pass.repliesOpen === true || awaitsReview(input, row, pass.checkId) || speaksAgainst(input, pass.checkId, row.claimId, unchanged, others))) return false;
+  if (doubted.some((pass) => pass.repliesOpen === true || awaitsReview(input, row, pass.checkId, unchanged) || speaksAgainst(input, pass.checkId, row.claimId, unchanged, others))) return false;
   return table.rows.every((part) => part.claimId === row.claimId || !row.covered.has(part.claimId) || part.result !== "proven" || row.resultOf(part.claimId) === "proven");
 }

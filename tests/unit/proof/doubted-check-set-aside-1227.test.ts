@@ -886,6 +886,57 @@ describe("a check's review is shown that check's own tests (W5)", () => {
     const trusted = worldOf({ ...o, doubt: null });
     expect(owedTestReviewIdsOf({ ...trusted.proof, plan }, trusted.workflow, files, row)).toContain("1");
   });
+  // F2 (2026-12-28): a check with nothing to review does not cancel another undoubted check's own reviewed test, and is not asked.
+  describe("a check with nothing to review beside one with a test of its own", () => {
+    const NEW_FILE = { ...OTHER_FILE, patch: `@@ -0,0 +1 @@\n+test("summary", () => { ${GOLD}; });` };
+    const checks = (o: Case, commands: Record<string, { cwd?: string; run: string }>): Case => { const { proof } = worldOf(o); const checksOf = proof.plan!.checks!; return { ...o, extra: { plan: { ...proof.plan!, provesTests: undefined, checks: { ...checksOf, proposed: checksOf.proposed.map((check) => { const set = commands[check.id]; const [executable, ...args] = (set?.run ?? "").split(" "); return set === undefined ? check : { ...check, command: { ...check.command, cwd: set.cwd ?? "repo/app", executable: executable!, args } }; }) } } } }; };
+    const KEEP: PlanClaim[] = [{ id: "1", kind: "keep", text: "Pricing an order gives the same amounts as before." }];
+    const both = { items: [wholeCheck("readiness:0", true), wholeCheck("readiness:1", true), wholeCheck("readiness:2", true)] };
+    const pair: Case = { claims: KEEP, testProves: ["1"], testMeasured: "passed_on_old", doubtedMeasured: "passed_on_old", predicts: { doubted: "pass", test: "pass" } };
+    const base: Case = { ...pair, third: { proves: ["1"] }, proofParts: both };
+    const alone = { items: both.items.slice(0, 2) };
+    const cases: Record<string, [Case, string]> = {
+      "an unreadable doubted check, the check that names the new test, and the suite": [checks(base, { "proposed-1": { run: "npm run e2e" }, "proposed-2": { run: "node --test test/orders.test.js" }, "proposed-3": { run: "npm test" } }), "proposed-3"],
+      "the same with the doubt on another requirement": [checks({ ...base, claims: [...KEEP, { id: "2", kind: "keep", text: "The report page keeps its columns." }], doubtedProves: ["2"] }, { "proposed-1": { run: "npm run e2e" }, "proposed-2": { run: "node --test test/orders.test.js" }, "proposed-3": { run: "npm test" } }), "proposed-3"],
+      "no doubt, and the suite of another folder": [checks({ ...pair, doubt: null, proofParts: alone }, { "proposed-1": { run: "npm test", cwd: "repo/app/api" }, "proposed-2": { run: "node --test test/orders.test.js" } }), "proposed-1"],
+    };
+    it.each(Object.entries(cases))("%s: Proven, and never asked", async (_, [o, left]) => {
+      const asked = await askedOf(o, [NEW_FILE]);
+      expect(asked.counts("1")).toBe(true);
+      expect(everyReader(asked.read).rows[0]).toBe(true);
+      expect(Object.keys(asked.testRules.reviews)).toContain(testReviewKeyForRequirement("proposed-2", "1"));
+      expect(asked.testRules.reviews[testReviewKeyForRequirement(left, "1")]).toBeUndefined();
+      const calls = asked.prompts.length;
+      await asked.run();
+      expect(asked.prompts).toHaveLength(calls);
+      // It must have passed as a run, and the other check's test must pass its review.
+      expect(counts({ ...asked.read, results: { [left]: "FAILED" } }, "1")).toBe(false);
+      expect((await askedOf(o, [OTHER_FILE])).counts("1")).toBe(false);
+      // An answer kept for it counts, whatever it says.
+      for (const outcome of [review(false, undefined, "keep"), { ran: false as const, failure: "malformed" }]) expect((await askedOf(o, [NEW_FILE], { [testReviewKeyForRequirement(left, "1")]: asKeptNow({ k: outcome })["k"]! })).counts("1")).toBe(false);
+    });
+    it("two doubted checks this code cannot read, each with nothing to review, are not waited for, so the separate proof stands", async () => {
+      const o = checks({ ...base, third: { proves: ["1"], doubted: true } }, { "proposed-1": { run: "npm run e2e" }, "proposed-2": { run: "node --test test/orders.test.js" }, "proposed-3": { run: "npm run spec" } });
+      const asked = await askedOf(o, [NEW_FILE]);
+      expect(asked.counts("1")).toBe(true);
+      expect(Object.keys(asked.testRules.reviews)).toEqual([testReviewKeyForRequirement("proposed-2", "1")]);
+      expect((await askedOf(o, [OTHER_FILE])).counts("1")).toBe(false);
+      // One with kept tests of its own to show the reviewer is still waited for, until it has its answer.
+      const kept: Case = { ...o, proofParts: { ...both, controlRuns: [{ ...KEPT_RUN, checkId: "readiness:0" }] } };
+      const waits = await askedOf(kept, [NEW_FILE]);
+      expect(waits.counts("1")).toBe(false);
+      const answered = { ...waits.testRules, reviews: { ...waits.testRules.reviews, ...asKeptNow({ [testReviewKeyForRequirement("proposed-1", "1")]: review(true, undefined, "keep") }) } };
+      expect(counts({ ...waits.read, extra: { ...waits.read.extra, testRules: answered } }, "1")).toBe(true);
+    });
+    it("a pytest run told to leave the new test out", async () => {
+      const file = { ...NEW_FILE, path: "tests/test_new.py" };
+      const o = checks({ ...pair, doubt: null, proofParts: alone }, { "proposed-1": { run: "pytest --ignore=tests/test_new.py" }, "proposed-2": { run: "pytest tests/test_new.py" } });
+      const asked = await askedOf(o, [file]);
+      expect(asked.counts("1")).toBe(true);
+      expect(asked.prompts).toHaveLength(1);
+      expect(Object.keys(asked.testRules.reviews)).toEqual([testReviewKeyForRequirement("proposed-2", "1")]);
+    });
+  });
   it("a check to be judged on kept tests is still waited for, and the end of the reviews gives it its last word", async () => {
     const o: Case = { ...W5, proofParts: { ...W5.proofParts, controlRuns: [KEPT_RUN] } };
     const reviews = Object.fromEntries(["proposed-1", "proposed-2"].flatMap((checkId) => ["1", "1.1"].map((id) => [testReviewKeyForRequirement(checkId, id), review(true, undefined, "keep")])));

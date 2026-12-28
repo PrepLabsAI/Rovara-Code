@@ -339,6 +339,8 @@ export interface TestRequirementInput {
   checkTestFiles?: Readonly<Record<string, readonly string[]>> | undefined;
   /** The checks with none of the change's test files to be reviewed on (they ran none of them, or it cannot be said which): a review of one that was not kept has nothing to read, so it is not waited for. */
   checksWithNoTests?: readonly string[] | undefined;
+  /** The checks the plan check doubted: none of them has tests that let another check's missing review go (`checksToReview`), and none is let go itself. */
+  doubtedChecks?: readonly string[] | undefined;
 }
 
 /** One control run under the plan's check id: the parts of `TestProofControlRun` the keep reading uses. */
@@ -748,9 +750,19 @@ export const testReviewKey = (checkId: string): string => `check:${checkId}`;
 
 /** The review of a check for a requirement: the one kept, or, where the check ran none of the change's tests (`checksWithNoTests`) and no control run shows the requirement on it, that there is nothing to review (never asked, never kept). */
 function reviewOfCheck(claim: TestRequirementInput["claims"][number], checkId: string, input: TestRequirementInput): TestReviewOutcome | undefined {
-  const kept = input.reviews[testReviewKeyForRequirement(checkId, claim.claimId)];
-  if (kept !== undefined || input.checksWithNoTests?.includes(checkId) !== true) return kept;
-  return keepsOf(claim) && keepShownByControl(input.controlRuns, checkId, input.testLinks?.[claim.claimId])?.shown === true ? undefined : { ran: false, failure: "empty" };
+  return input.reviews[testReviewKeyForRequirement(checkId, claim.claimId)] ?? (nothingToReview(claim, checkId, input) ? { ran: false, failure: "empty" } : undefined);
+}
+const nothingToReview = (claim: TestRequirementInput["claims"][number], checkId: string, input: TestRequirementInput): boolean =>
+  input.checksWithNoTests?.includes(checkId) === true && !(keepsOf(claim) && keepShownByControl(input.controlRuns, checkId, input.testLinks?.[claim.claimId])?.shown === true);
+
+/**
+ * The checks whose review decides the requirement: every one, less an undoubted check with nothing to review and no answer kept, where another undoubted check has tests of its own to review (the project's suite beside the check that names
+ * the new test). It says nothing of those tests, so it does not cancel them; it must still have passed (`measuredVerdict` reads every check). An answer that was kept, whatever it says, and a review still owed always count.
+ */
+function checksToReview(claim: TestRequirementInput["claims"][number], checkIds: readonly string[], input: TestRequirementInput): readonly string[] {
+  const undoubted = checkIds.filter((checkId) => input.doubtedChecks?.includes(checkId) !== true);
+  if (undoubted.every((checkId) => nothingToReview(claim, checkId, input))) return checkIds;
+  return checkIds.filter((checkId) => !undoubted.includes(checkId) || !nothingToReview(claim, checkId, input) || input.reviews[testReviewKeyForRequirement(checkId, claim.claimId)] !== undefined);
 }
 
 /**
@@ -805,11 +817,12 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
     const checkIds = backedChecksOf(claim, input);
     if (checkIds.length === 0) continue;
     const keeps = keepsOf(claim);
-    const early = measuredVerdict(claim.claimId, checkIds, input, keeps) ?? kindVerdict(claim, input, checkIds);
+    const reviewed = checksToReview(claim, checkIds, input);
+    const early = measuredVerdict(claim.claimId, checkIds, input, keeps) ?? kindVerdict(claim, input, reviewed);
     const { items, scopedChecks } = itemsOfClaim(claim.claimId, checkIds, input);
     // A requirement to keep reads "behaviour unchanged" when a linked test passed on the original code; one a linked test failed on there reads as any other.
     const unchanged = keeps && (items.some((item) => item.verdict === "does_not_prove") || checkIds.some((checkId) => keepShownByControl(input.controlRuns, checkId, input.testLinks?.[claim.claimId])?.shown === true));
-    const decided = early === undefined ? reviewVerdict(claim, checkIds, input, provenReasonOf(claim, unchanged)) : { verdict: early };
+    const decided = early === undefined ? reviewVerdict(claim, reviewed, input, provenReasonOf(claim, unchanged)) : { verdict: early };
     // Read from the whole check (no link, or no per-test report) rather than from the requirement's own tests: the review matched the requirement to the test, and it says so.
     const byReviewer = decided.verdict.result === "proven" && checkIds.some((checkId) => !scopedChecks.includes(checkId));
     verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }), ...(byReviewer ? { matchedByReviewer: true as const } : {}) });

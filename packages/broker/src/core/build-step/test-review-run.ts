@@ -659,6 +659,9 @@ function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: 
   // P3: the planner's kind tag (the reviewer answers its own reading) and a scoped plan-check doubt about this check for this requirement (the reviewer must answer it).
   const tags = new Map(flatClaims(proof.plan?.claims ?? []).map((claim) => [claim.id, claim.kind]));
   const doubts = untrustedDoubtsOf(workflow.checkPolicy);
+  // A check with nothing to show the reviewer is never asked, and nothing is kept for it: the rule reads it without an answer (`checksToReview`).
+  const nothing = new Set(parts?.table.nothingToReview);
+  const hasTestsToShow = (checkId: string, claimId: string, keeps: boolean): boolean => !nothing.has(checkId) || (keeps && keptTestsOf(proof, workflow, claimId, checkId) !== undefined);
   for (const row of parts?.table.rows ?? []) {
     // A row whose doubted checks are weak reads their weakness, never that its other checks wait for a review: it is owed one where the table without them waits for it (`settleDoubts`), and those checks are not asked for it.
     const without = row.reviewOwedWithout ?? [];
@@ -669,7 +672,7 @@ function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: 
     // Kept tests and suite-only keep checks only for a requirement the RULE reads as one to keep (`ruleReadsAsKeep`, the rule's own guard, with the planner's keep tag as the table gives it): otherwise the rule reads the check
     // from the change's tests and must never take a review of the old ones.
     const ruleKeeps = ruleKeepsOf(reading.keeps, text, tags.get(row.claimId));
-    for (const checkId of testChecksOf(proof, workflow, row.claimId, ruleKeeps).filter((id) => !without.includes(id))) {
+    for (const checkId of testChecksOf(proof, workflow, row.claimId, ruleKeeps).filter((id) => !without.includes(id) && hasTestsToShow(id, row.claimId, ruleKeeps))) {
       if (kept !== undefined && isSettledIn(kept, testReviewKeyForRequirement(checkId, row.claimId))) continue;
       addOwedFor(owed, { proof, workflow, checkId, requirement: withDoubtOf(proof, doubts, checkId, requirement), keeps: ruleKeeps });
     }

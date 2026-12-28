@@ -5,13 +5,13 @@ import { answersThatCount, checkScopeOf, testFilesOfCheck, type ChangedTest, typ
 import type { TestReviewOutcome } from "../../../packages/contracts/src/test-review-verdict.js";
 
 const DIGEST = "a".repeat(64);
-interface Check { run: string; cwd?: string; tests?: readonly string[]; whole?: "proves_change" | "does_not_prove" | "not_applicable"; doubted?: boolean; kind?: "test" }
+interface Check { run: string; /** A shell line, in place of `run`. */ line?: string; cwd?: string; tests?: readonly string[]; whole?: "proves_change" | "does_not_prove" | "not_applicable" | "could_not_run_on_old"; doubted?: boolean; kind?: "test" }
 /** The scope of a plan whose checks are these, named c0, c1, ... */
 function scopeOf(checks: readonly Check[]): CheckScope {
   const ids = checks.map((_, index) => `c${String(index)}`);
-  const reasonOf = { proves_change: "failed_on_old", does_not_prove: "passed_on_old", not_applicable: "not_a_test_check" } as const;
+  const reasonOf = { proves_change: "failed_on_old", does_not_prove: "passed_on_old", not_applicable: "not_a_test_check", could_not_run_on_old: "load_failure_on_old" } as const;
   return checkScopeOf({
-    plan: { claims: [], checks: { proposed: checks.map((check, index) => ({ id: ids[index], label: check.run, ...(check.kind === undefined ? {} : { kind: check.kind }), command: { cwd: check.cwd ?? "repo/app", executable: check.run.split(" ")[0], args: check.run.split(" ").slice(1), timeoutSeconds: 60 } })), proves: {} } } as unknown as PlanDocument,
+    plan: { claims: [], checks: { proposed: checks.map((check, index) => ({ id: ids[index], label: check.run, ...(check.kind === undefined ? {} : { kind: check.kind }), command: { cwd: check.cwd ?? "repo/app", executable: check.line === undefined ? check.run.split(" ")[0] : "sh", args: check.line === undefined ? check.run.split(" ").slice(1) : ["-c", check.line], timeoutSeconds: 60 } })), proves: {} } } as unknown as PlanDocument,
     candidateDigest: DIGEST, recordedCheckIds: ids, doubtedCheckIds: ids.filter((_, index) => checks[index]!.doubted === true),
     testProof: {
       schemaVersion: 1, candidateDigest: DIGEST, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 1,
@@ -75,10 +75,57 @@ describe("then its command", () => {
     for (const unread of ["npm run test:unit", "npx vitest run -t adds"]) expect(ran([check, { run: unread, doubted: true }], files), unread).toBeUndefined();
   });
   it("a check that names only files the change did not touch, and did not pass on the old code: none of the change's files stands in for them", () => {
-    for (const whole of ["proves_change", "does_not_prove"] as const) expect(ran([{ run: "node --test test/unchanged.test.js", whole }], files), whole).toHaveLength(whole === "proves_change" ? 0 : 3);
+    for (const whole of ["proves_change", "could_not_run_on_old", "does_not_prove"] as const) expect(ran([{ run: "node --test test/unchanged.test.js", whole }], files), whole).toHaveLength(whole === "does_not_prove" ? 3 : 0);
+  });
+  // Kills: another runner's part, or another project's configuration, read as a run of the whole suite: a suite beside it was then credited with the file only that doubted check ran.
+  it.each(["npx vitest run --config vitest.e2e.config.ts", "npx jest --config=e2e.json", "npx jest -c e2e.json", "pytest -c e2e.ini", "cargo test --lib", "cargo test --bins", "cargo test --bin app", "cargo test --doc", "cargo test --examples", "cargo test --benches", "cargo test --manifest-path=e2e/Cargo.toml", "npm --prefix=e2e test", "node --import ./setup.js --test", "npx mocha -r ./setup.js", "node --import=./setup.js --test"])("a doubted `%s` runs files this code does not know, so nothing says which are the suite's own", (run) => {
+    expect(ran([{ run: "npm test" }, { run, kind: "test", doubted: true }], files)).toBeUndefined();
+    // Undoubted, it is read as before: every file but a doubted check's.
+    expect(ran([{ run, kind: "test" }], files)).toHaveLength(3);
+    expect(ran([{ run, kind: "test" }, { run: "npm test", doubted: true }], files)).toEqual([]);
+  });
+  it("a recursive run is still a run of the whole suite", () => { expect(ran([{ run: "npm test" }, { run: "pnpm -r test", kind: "test", doubted: true }], files)).toHaveLength(3); });
+  it("pytest told to ignore a file, and more: what the rest of its words select is not known", () => {
+    const py = at("tests/test_a.py", "tests/test_b.py");
+    const beside: Check = { run: "pytest tests/test_b.py", doubted: true };
+    // Alone, the ignored file is left out by its own words; with a filter or a name beside it, it is not known, so only what a doubted check runs is.
+    expect(ran([{ run: "pytest --ignore=tests/test_a.py", kind: "test" }, beside], py)).toEqual([py[1]!.path]);
+    for (const run of ["pytest --lf --ignore=tests/test_a.py", "pytest nowhere --ignore=tests/test_a.py"]) expect(ran([{ run, kind: "test" }, beside], py), run).toEqual([py[0]!.path]);
+    expect(ran([{ line: "pytest --ignore=tests/test_a.py; pytest", run: "", kind: "test" }, beside], py)).toEqual([py[0]!.path]);
+  });
+  // Kills: a file a command only reads, or loads before the tests, credited to it as one it ran, while only the doubted check beside it ran it.
+  it.each(["npx eslint test/a.test.js && node --test test/old.test.js", "test -f test/a.test.js && npm test", "[ -f test/a.test.js ] && npm test", "if test -f test/a.test.js; then npm test; fi", "git diff --quiet HEAD -- test/a.test.js || node --test test/old.test.js", "CI=1 npx prettier --check test/a.test.js; npm test", "npm run lint -- test/a.test.js && npm test", "cat test/a.test.js | node scripts/run.js", "node --import ./test/a.test.js --test test/old.test.js", "node_modules/.bin/tsc --noEmit test/a.test.js && npm test"])("`%s` did not run the file it reads", (line) => {
+    const doubted: Check = { run: "node --test test/a.test.js", doubted: true };
+    expect(ran([{ run: "", line, kind: "test" }, doubted], files)).toEqual(["test/unit/b.test.js", "src/c.test.js"]);
+    // Doubted itself, what it ran is not known: the suite beside it is credited with nothing.
+    if (!line.startsWith("node ")) expect(ran([{ run: "npm test" }, { run: "", line, kind: "test", doubted: true }], files)).toBeUndefined();
+  });
+  it("the same for one command with no shell, and a command that only looks like one still names the file it runs", () => {
+    const doubted: Check = { run: "node --test test/a.test.js", doubted: true };
+    for (const run of ["git diff -- test/a.test.js", "npx eslint test/a.test.js", "/usr/bin/cat test/a.test.js"]) expect(ran([{ run, kind: "test" }, doubted], files), run).toEqual(["test/unit/b.test.js", "src/c.test.js"]);
+    for (const line of ["yarn test -u test/a.test.js", "npm run lint; node --test test/a.test.js", "echo start && npx jest test/a.test.js"]) expect(ran([{ run: "", line }, doubted], files), line).toEqual(["test/a.test.js"]);
+    // A doubted check measured to run no test keeps what it only reads from a check that is not known.
+    for (const run of ["npx eslint test/a.test.js", "cat test/a.test.js"]) expect(ran([{ run: "npm run test:unit" }, { run, doubted: true, whole: "not_applicable" }], files), run).toEqual(["test/unit/b.test.js", "src/c.test.js"]);
+  });
+  // Kills: the suite of one language credited with the test files only a doubted run of another language's suite can have run.
+  it.each([
+    ["npm test", "pytest -q", "tests/test_a.py"], ["npm test", "go test ./...", "calc/a_test.go"], ["npx vitest run", "cargo test", "tests/a.rs"], ["pytest -q", "npm test", "test/b.test.js"], ["go test ./...", "./gradlew test", "src/test/java/ATest.java"],
+    ["npm test", "bundle exec rspec", "spec/a_spec.rb"], ["npm test", "vendor/bin/phpunit", "tests/ATest.php"], ["npm test", "dotnet test", "tests/ATest.cs"],
+  ])("`%s` did not run what a doubted `%s` of another language did", (run, other, theirs) => {
+    const own = run === "pytest -q" ? "tests/test_a.py" : run.startsWith("go") ? "calc/a_test.go" : "test/b.test.js";
+    const two = at(theirs, own);
+    const suite: Check = { run, kind: "test" };
+    expect(ran([suite, { run: other, kind: "test", doubted: true }], two)).toEqual([own]);
+    // Not doubted, or a suite whose words do not say its language: as before.
+    expect(ran([suite, { run: other, kind: "test" }], two)).toHaveLength(2);
+    expect(ran([{ run: "make test", kind: "test" }, { run: other, kind: "test", doubted: true }], two)).toHaveLength(2);
+    // Named by another undoubted check, it is no longer the doubted one's alone.
+    expect(ran([suite, { run: other, kind: "test", doubted: true }, { run: "x", tests: [`${theirs}::adds`] }], two)).toHaveLength(2);
   });
   it("a command that runs the program, not its tests, is not read as a whole suite", () => {
     expect(ran([{ run: "go run .", whole: "proves_change" }, { run: "npm test", doubted: true }], files)).toEqual([]);
+    const a: Check = { run: "node --test test/a.test.js" };
+    expect(ran([{ run: "go run .", whole: "proves_change" }, { ...a, doubted: true }, a], files)).toEqual(["test/unit/b.test.js", "src/c.test.js"]);
   });
   it("a file a doubted check names is left out for a check that is not known, also where that doubted check was measured to run no test", () => {
     const named: Check = { run: "node --test test/a.test.js", doubted: true, whole: "not_applicable" };
@@ -94,6 +141,8 @@ describe("then its command", () => {
     for (const run of ["./gradlew test --tests demo.CalcTest", "./gradlew test --tests=demo.CalcTest.adds", "mvn test -Dtest=demo.CalcTest#adds"]) expect(ran([{ run }], java), run).toEqual(["src/test/java/demo/CalcTest.java"]);
     expect(ran([{ run: "./gradlew --console=plain test --tests demo.CalcTest.adds*" }], java)).toEqual(["src/test/java/demo/CalcTest.java"]);
     expect(ran([{ run: "./gradlew test --tests demo.Other" }], java)).toHaveLength(2);
+    // A list of classes, one of them no changed one.
+    expect(ran([{ run: "mvn test -Dtest=demo.Other,demo.TaxTest" }], java)).toEqual(["src/test/java/demo/TaxTest.java"]);
   });
   // The commands of each language's runner that name files by module, by pattern or by function.
   const PY = ["app/test_a.py", "app/test_b.py", "other/test_c.py"];
@@ -126,7 +175,7 @@ describe("then its command", () => {
     if (own.length < paths.length) expect(ran([{ run, kind: "test" }, { run: "npm test", doubted: true }], changed)).toEqual(own);
   });
   it.each([
-    ["python3 -m unittest app.test_gone", PY], ["python3 -m unittest discover -s app -p gone*.py", PY], ["python3 -m unittest discover -s gone", PY], ["python3 -m unittest discover -s app -k adds", PY], ["cargo test --test gone", RS], ["cargo test --lib adds", RS],
+    ["python3 -m unittest app.test_gone", PY], ["python3 -m unittest discover -s app -p gone*.py", PY], ["python3 -m unittest discover -s gone", PY], ["python3 -m unittest discover -s app -k adds", PY], ["python3 -m unittest app.test_a -k adds", PY], ["cargo test --test gone", RS], ["cargo test --lib adds", RS],
     ["go test ./... -run TestGone", GO], ["go test ./gone/", GO], ["go test ./... -run ^Test.*Add$", GO], ["go test ./... -skip TestAdd", GO], ["go test ./... -run ^TestAdd|TestJoin$", GO], ["go test example.com/calc", GO], ["npm test -- test/gone.test.js", PY],
   ] as const)("%s: a name in no changed file is not known, never none", (run, paths) => {
     expect(ran([{ run, kind: "test" }], at(...paths))).toEqual([...paths]);
