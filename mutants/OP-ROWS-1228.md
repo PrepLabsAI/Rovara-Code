@@ -15,3 +15,17 @@ Run against `tests/unit/outside-plan-card-list-1228.test.ts`.
 | R7 | `plannedPathsOf` | the plan's cited evidence counts as planned | killed |
 | R8 | `outsidePlanCodeFiles` | the previous path of a rename is not matched against patterns | equivalent (only the new path is ever named), so the code that did it was removed |
 | R9 | `outsidePlanCodeFiles` | the change is never several repositories | killed |
+
+## Item 2: a keep row from a Gradle or Maven report
+
+Run against `tests/unit/proof/keep-build-folder-report-1228.test.ts` and `tests/unit/proof/old-code-sides-p1.test.ts`.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| K1 | `old-code-control.ts` `ownReport` | no exemption (equal digests always refused) | killed |
+| K2 | `ownReport` | exempt when either side is a build folder | killed |
+| K3 | `ownReport` | exempt on the control side only | killed |
+| K4 | `ownReport` | exempt on the head side only | killed |
+| K5 | `ownReport` | exempt for any source | killed |
+| K6 | `ownReport` | exempt for any two reports of one source (flagged reports too) | killed |
+| K7 | `ownReport` | the digest test dropped | killed |
