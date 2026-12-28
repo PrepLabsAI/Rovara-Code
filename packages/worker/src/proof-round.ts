@@ -21,7 +21,8 @@ import type { TaskSandbox } from "./task-sandbox.js";
 import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { addOfflineFailures, failedLabelsOf, failureWords, prefetchReasonsOf, testToolsFailureNote, testToolsNote, toolKey, toolsDifference } from "./dependency-test-tools.js";
-import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+import { combinedNames, installedNamesOf, type InstalledNames } from "./installed-names.js";
+import { discardDependencies, discardFlaggedDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
 import { runWithReport, type ReportFolders } from "./verification/runner-reports.js";
@@ -106,7 +107,12 @@ interface Side {
   /** The folder Rovara made for this side's reports, and its own scratch (removed with the side). Absent for a side that runs no checks (a sealed round's). */
   reports: ReportFolders | undefined;
   reportsScratch: string | undefined;
+  /** The package names this side has installed after every install step (`installed-names.ts`). */
+  installed: InstalledNames;
 }
+
+/** Thrown inside a side's making when its tools must be fetched again: the side is made once more from a clean checkout. */
+class RefetchSide extends Error {}
 
 /** A lockfile pointed at staged private libraries for the install, and its committed text to put back. */
 interface PointedLockfile { path: string; original: Buffer }
@@ -303,6 +309,17 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       return failed;
   }
 
+  /**
+   * The install of every plan, then the comparison of its failed tools with the other side's. One network blip on this side must not cost an hour of "not checked": when this side lacks a tool the other side has, its flagged entries are
+   * removed and the side is made again from a clean checkout (`buildSide`), once.
+   */
+  async function installedTools(label: Side["label"], plans: readonly DependencyPlan[], runners: CheckRunners, root: string, signal: AbortSignal, prefetchFailed: ReadonlyMap<string, string>): Promise<Map<string, string>> {
+    const failed = await installPlans(plans, runners, root, signal, prefetchFailed);
+    if (await refetchWanted(label, plans, failed)) throw new RefetchSide();
+    recordToolsOf(label, plans, failed);
+    return failed;
+  }
+
   /** The two sides of a comparison must have had the same test tools: a tool both declare that could be installed on one side and not on the other is a difference no test can be read through, so the side that shows it is not made. */
   const toolRecords: Array<{ label: Side["label"]; declared: ReadonlySet<string>; failed: ReadonlySet<string> }> = [];
   function recordToolsOf(label: Side["label"], plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>): void {
@@ -315,6 +332,25 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     toolRecords.push({ label, declared, failed: new Set(failed.keys()) });
   }
 
+  /**
+   * Whether this side's tools should be fetched again: the other side's record differs from this side's in tools that failed HERE (and not there), and an entry of this side's plans was flagged (the prefetch could not install a tool, which
+   * is what a blip looks like). The flagged entries are removed on the way, so the second prefetch is a real one (once per entry in the round). A side that has every tool the other lacks, or a difference with nothing flagged, is not fetched again.
+   */
+  async function refetchWanted(label: Side["label"], plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>): Promise<boolean> {
+    const declared = new Set(plans.flatMap((plan) => plan.tools?.units.map((unit) => toolKey(plan.repoPath, unit.label)) ?? []));
+    const mine = { declared, failed: new Set(failed.keys()) };
+    const missesMore = toolRecords.some((other) => other.label !== label && toolsDifference(mine, other) !== undefined && [...mine.failed].some((key) => !other.failed.has(key)));
+    if (!missesMore) return false;
+    let discarded = false;
+    // Once per entry in this round: a tool that stays missing is not fetched again by every side the round makes.
+    for (const plan of plans.filter((one) => !refetched.has(one.key))) {
+      refetched.add(plan.key);
+      discarded = (await discardFlaggedDependencies(options.dependencyRoot, plan)) || discarded;
+    }
+    return discarded;
+  }
+  const refetched = new Set<string>();
+
   /** After the steps ran: what was installed, and what could not be and why (once each), in the round's notes. */
   function noteTools(plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>, root: string): void {
     for (const plan of plans) {
@@ -323,6 +359,22 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     }
     const failure = testToolsFailureNote(failureWords(failed), root);
     if (failure !== undefined && !notes.includes(failure)) notes.push(failure);
+  }
+
+  /**
+   * Deep check 1227: what the side really has installed, after the install (and the test tools): each Python plan's own list command runs in the side's container (the final state, not what the prefetch fetched). A list that fails, times out
+   * or cannot be read makes the whole answer "unreadable" (never an empty list), and the side is still made. A plan that installs no Python packages adds nothing, so a project in another language has the empty list on both sides.
+   */
+  async function installedOn(plans: readonly DependencyPlan[], runners: CheckRunners, signal: AbortSignal): Promise<InstalledNames> {
+    const lists: InstalledNames[] = [];
+    for (const plan of plans) {
+      if (plan.freeze === undefined) continue;
+      try {
+        const result = await runners.runProjectCommand(plan.freeze, signal);
+        lists.push(result.exitCode === 0 && !result.timedOut ? installedNamesOf(result.stdout) : { state: "unreadable" });
+      } catch { lists.push({ state: "unreadable" }); }
+    }
+    return combinedNames(lists);
   }
 
   /** The report folder of one side: a new folder of the round's mountable scratch (the same kind of place as the side's checkout), made before the container so it can mount it. A side that cannot have one runs without reports. */
@@ -352,7 +404,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   }
 
   /** Makes one side: clean checkout, trusted dependencies, a fresh container, the install line. Any failure removes what was made and is thrown as one sentence. */
-  async function buildSide(label: Side["label"], kind: CommandRunSide, commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
+  async function makeSide(label: Side["label"], kind: CommandRunSide, commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
     let scratch: string | undefined;
     let reportsScratch: string | undefined;
     let sandbox: TaskSandbox | undefined;
@@ -376,15 +428,15 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       reportsScratch = made.reports?.scratch;
       await sandbox.start();
       const runners = createCheckRunners({ rootPath: root, sandbox, trustedProjectPython: true });
-      const toolsFailed = await installPlans(plans, runners, root, signal, prefetchFailed);
-      recordToolsOf(label, plans, toolsFailed);
+      const toolsFailed = await installedTools(label, plans, runners, root, signal, prefetchFailed);
       noteTools(plans, toolsFailed, root);
+      const installed = await installedOn(plans, runners, signal);
       // The install is done: each lockfile is written back exactly as committed.
       for (const entry of pointed) await writeFile(entry.path, entry.original);
       pointed.length = 0;
       // A round that only needs the folder (the sealed round of a task with test services mounts it in its own check sandbox) does not keep this container: it was the one that installed.
       if (buildMode === "root") { await sandbox.dispose().catch(() => undefined); }
-      const side: Side = { label, kind, scratch, root, sandbox, runners, reports: made.reports?.folders, reportsScratch };
+      const side: Side = { label, kind, scratch, root, sandbox, runners, reports: made.reports?.folders, reportsScratch, installed };
       sides.push(side);
       return side;
     } catch (error) {
@@ -392,7 +444,17 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       await sandbox?.dispose().catch(() => undefined);
       if (reportsScratch !== undefined) await forceRemove(reportsScratch).catch(() => undefined);
       if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
+      if (error instanceof RefetchSide) throw error;
       throw fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** A side made, and made once more from a clean checkout when its tools need to be fetched again (`refetchWanted`: the second attempt's entries are fresh, and a second difference is the answer). */
+  async function buildSide(label: Side["label"], kind: CommandRunSide, commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
+    try { return await makeSide(label, kind, commits, overlay, mode); }
+    catch (error) {
+      if (!(error instanceof RefetchSide)) throw error;
+      return makeSide(label, kind, commits, overlay, mode);
     }
   }
 
@@ -448,6 +510,8 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     /** The check the next command belongs to (the pack names a report by it). */
     beginCheck(checkId) { currentCheck = checkId; },
     lastReport: () => lastReport,
+    /** Deep check 1227: what the side the next command runs on has installed (the candidate's, or the original code's inside `originalCode(...).run`). */
+    async installedNames() { return (await sideFor()).installed; },
     async runProjectCommand(command, signal, session) {
       lastReport = undefined;
       refuseWhenSealed();

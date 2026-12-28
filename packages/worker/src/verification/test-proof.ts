@@ -24,7 +24,8 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TEST_PROOF_RAW_COMMAND_MAX, TEST_PROOF_RAW_RUNS_MAX, TEST_PROOF_RAW_TESTS_MAX, TestProofWriteSchema, TEST_PROOF_CONTROL_RUNS_MAX, type TestProofControlRun, checkOutputTail, type TestProofOriginalRun, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
-import { declaredToolsFingerprint, toxIncludes } from "../dependency-test-tools.js";
+import { toxIncludes } from "../dependency-test-tools.js";
+import type { InstalledNames } from "../installed-names.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
 import { missingRunnerOf } from "./runner-missing.js";
 import { isTestPath } from "./test-paths.js";
@@ -108,8 +109,6 @@ interface ChangedTests {
   support: string[];
   /** P3: the change's build and dependency files (`isBuildFile`), for the build-file guard. */
   build: string[];
-  /** Deep check 1227: the test tools the repository DECLARES (tox.ini deps, test requirements files, test extras and groups) differ in content between the original code and the change. */
-  toolsChanged: boolean;
   /** P3: how many changed paths are none of these (the change's code): without one, B holds head's very files and no failure there is the change's. */
   source: number;
   /** N5: those paths (the change's non-test code files, deleted ones too): an exception the original code raises in one of them is read as failing there (`exceptionFromChangedCode`). */
@@ -165,7 +164,7 @@ async function toxIncludedFiles(repository: Pick<TestProofRepository, "directory
 
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
-  const result: ChangedTests = { toolsChanged: false, paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], harness: [], added: 0, changed: 0, deleted: 0 };
+  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], harness: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
   const toxIncluded = await toxIncludedFiles(repository);
   for (let index = 0; index + 1 < fields.length; index += 2) {
@@ -182,18 +181,7 @@ export async function changedTestFiles(repository: Pick<TestProofRepository, "di
       if (status === "A") { result.added += 1; result.addedPaths.push(path); } else result.changed += 1;
     }
   }
-  // Deep check 1227: with a build file changed, whether what the repository DECLARES for its tests changed too (a tool the change adds is on the head side and not on the original code's side).
-  if (result.build.length > 0) result.toolsChanged = await declaredToolsChanged(repository);
   return result;
-}
-
-/** Whether the declared test tools (`declaredToolsFingerprint`) differ in content between the original code and the candidate. A revision that cannot be read counts as different (never as the same). */
-async function declaredToolsChanged(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<boolean> {
-  const at = (revision: string) => declaredToolsFingerprint((path) => git(repository.directory, ["show", `${revision}:${path}`], {}, false).catch(() => undefined));
-  try {
-    const [before, after] = await Promise.all([at(repository.startCommit), at(repository.candidateTreeSha)]);
-    return before === "unreadable" || after === "unreadable" || before !== after;
-  } catch { return true; }
 }
 
 /**
@@ -304,6 +292,8 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const views: ViewContext = { options, commands, reports, changed: { paths: changedPresent, sources }, headReports: headReportsOf(options.headReports) };
   const buildChanged = perRepository.some(({ changed }) => changed.build.length > 0);
   const sourceChanged = perRepository.some(({ changed }) => changed.source > 0);
+  // Deep check 1227: what the candidate has installed, read once (the active side is the candidate's here), beside B's list.
+  const installed = installedFactsOf(await installedOf(options.runners), ran.installed, { buildChanged, sourceChanged });
   const changedSources = perRepository.flatMap(({ changed }) => changed.sources);
   const testFilesOnlyAdded = perRepository.every(({ changed }) => changed.changed === 0 && changed.deleted === 0);
   const pending: PendingCheck[] = [];
@@ -314,7 +304,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await withNewCodeMissing(await viewOf(views, index, ran, entry), newCodeFor);
     const text = classifyEntry(entry, options.signal.aborted, added, queried[position], changedSources);
-    pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, toolsChanged: perRepository.some(({ changed }) => changed.toolsChanged), ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
+    pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, ...installed, ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it. B1: C's command leaves out the words that select a test file the change added.
   const runnerOf = (index: number) => runnerIdOf(commands[index]!, options.rootPath);
@@ -388,7 +378,7 @@ interface Weakened { compared: TestProofWeakening[]; notCompared: Array<{ checkI
 // ---- P3: the runs on the original code, and what each says (the rule itself is fails-without-change.ts)
 
 /** One run of some checks on the original code: their entries, the reports their own commands wrote (read while it was shown), and the runners' structured reports (the clean round's), by plan index. */
-interface OriginalRun { entries: CheckEntry[]; oldReports: Map<number, ReadResult>; structured: Map<number, CommandRunReport | undefined> }
+interface OriginalRun { entries: CheckEntry[]; oldReports: Map<number, ReadResult>; structured: Map<number, CommandRunReport | undefined>; /** Deep check 1227: the package names the side this run was made on has installed (`installed-names.ts`); absent when the runners keep no list. */ installed?: InstalledNames }
 /** `commandOf`: the command to run for a plan index instead of the check's own (B1: the control's, `old-code-control.ts`); undefined keeps the check's. */
 type OnOriginal = (indexes: readonly number[], overlayOf: (changed: ChangedTests) => string[], withHeadBuild?: boolean, commandOf?: (index: number) => ProjectCommand | undefined) => Promise<OriginalRun>;
 /** B's overlay: the change's test files and its test support. */
@@ -420,7 +410,8 @@ async function runOnOriginal(input: { options: RunTestProofOptions; commands: re
         const report = reports.get(index);
         if (report !== undefined) oldReports.set(index, await oldReportOf(report, { command: commands[index]!, entry: round.entries[position], root: options.runners.reportRoot?.() ?? options.rootPath, moved }));
       }
-      return { entries: round.entries, oldReports, structured: new Map(indexes.map((index, position) => [index, capture.reports.get(position)])) };
+      const installed = await installedOf(options.runners);
+      return { entries: round.entries, oldReports, structured: new Map(indexes.map((index, position) => [index, capture.reports.get(position)])), ...(installed === undefined ? {} : { installed }) };
     });
   } catch (error) {
     if (isWorkspaceUnsafe(error)) unconfirmedStop = isUnconfirmedStop(error);
@@ -429,6 +420,15 @@ async function runOnOriginal(input: { options: RunTestProofOptions; commands: re
     if (!unconfirmedStop && !moved) for (const report of reports.values()) if (report.spec.source === "file") await restoreFile(report);
   }
 }
+
+/** The package names the side the runners' next command runs on has installed (inside `originalCode.run`, the original code's); a list that cannot be had is "unreadable", never absent. Undefined: these runners keep no list. */
+async function installedOf(runners: CheckRunners): Promise<InstalledNames | undefined> {
+  if (runners.installedNames === undefined) return undefined;
+  try { return await runners.installedNames(); } catch { return { state: "unreadable" }; }
+}
+
+/** The facts' part for the package lists: both sides' lists when the runners keep them, else nothing (the check reads as it always did). */
+const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged } });
 
 /** The runners, with each planned id named as its check, keeping the runners' own report of each planned command by its position in the sub-plan (the first command of a check is its result; a rerun is not). */
 function capturingReports(runners: CheckRunners, ids: readonly string[]): { runners: CheckRunners; reports: Map<number, CommandRunReport | undefined> } {
@@ -746,6 +746,7 @@ async function addHeadBuild(pending: readonly PendingCheck[], onOriginal: OnOrig
     const entry = run.entries[position];
     if (entry === undefined) continue;
     one.facts.headBuild = (await headBuildSideOf(context, one.index, run, entry, added)).side;
+    if (one.facts.installed !== undefined) one.facts.installed = { ...one.facts.installed, headBuild: run.installed ?? { state: "unreadable" } };
   }
 }
 
@@ -776,7 +777,8 @@ async function replaceWithHeadBuild(pending: readonly PendingCheck[], onOriginal
     const entry = run.entries[position];
     if (entry === undefined) continue;
     const { side, newTests } = await headBuildSideOf(context, one.index, run, entry, added);
-    const facts = headBuildAsBase(one.facts, side, newTests);
+    const withNames = one.facts.installed === undefined ? one.facts : { ...one.facts, installed: { ...one.facts.installed, headBuild: run.installed ?? { state: "unreadable" as const } } };
+    const facts = headBuildAsBase(withNames, side, newTests);
     if (decideCheck(facts).verdict === "not_checked") continue;
     one.facts = facts;
     replaced.push(one.base.checkId);

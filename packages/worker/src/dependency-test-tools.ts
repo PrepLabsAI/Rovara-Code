@@ -59,12 +59,27 @@ const TEST_FILE_CANDIDATES: readonly string[] = [
   "requirements/test.txt", "requirements/tests.txt", "requirements/testing.txt", "test-requirements.txt", "tests-requirements.txt", "test_requirements.txt", "tests_requirements.txt",
   "requirements-testing.txt", "requirements_testing.txt", "requirements.testing.txt", "test/requirements.txt", "tests/requirements.txt",
 ];
+/** One `--hash=alg:hex` entry (a pinned requirement's continuation). */
+const HASH_ENTRY = /(?:^|\s)--hash=[A-Za-z0-9_]+:[0-9A-Fa-f]+/gu;
+/** An index option the prefetch only reads from: the address is https, has no `$` (no variable) and no credentials (`@`). */
+const INDEX_OPTION = /^(?:--index-url|--extra-index-url|-i)(?:=|\s+)https:\/\/[^\s$@\\`'"]+$/u;
+/** A requirement's environment marker: names, operators, quotes and parentheses only (no path, address, variable or `@`). */
+const MARKER = /^[A-Za-z0-9 ._'"()<>=!~,*-]+$/u;
+
+/** Whether one line of a requirements file is one the prefetch only READS FROM THE INDEX: a plain requirement (name, extras, version, marker), a line of nothing but `--hash=` entries, a comment, or an https index option. */
+function sharedRequirementLine(raw: string): boolean {
+  const line = raw.replace(/(?:^|\s)#.*$/u, "").replace(/\\\s*$/u, "").replace(HASH_ENTRY, "").trim();
+  if (line === "" || INDEX_OPTION.test(line)) return true;
+  const [requirement, ...marker] = line.split(";");
+  if (marker.length > 1 || (marker.length === 1 && !MARKER.test(marker[0]!))) return false;
+  return plainRequirement(requirement!.trim()) !== undefined;
+}
+
 /**
- * A requirements line that is not a plain index requirement: any option (a line that starts with `-`: `-e`, `-r`, `-c`, `-f`, `--index-url`, `--extra-index-url`, `--find-links`, `--trusted-host`, ...; only a `--hash` continuation line of a
- * pinned requirement is not one), a local folder or file, any address (`://` anywhere), a VCS reference, or a direct reference (`name @ url`, any `@`). Its content is not in the key, so the entry is this commit's own (`entryScope`): an
- * `--index-url file:///...` line used to stay shared across commits, and so did `evil @ file:///...` and `evil@git+https://...`.
+ * Whether a requirements text stays SHARED between commits (`entryScope`): every line is a plain requirement, a line of only `--hash=` entries, a comment or an https index option with no variable and no credentials. Anything else (an editable,
+ * an include, a constraint, a path, a VCS or direct reference, a `--hash` followed by another option, any other option) can make the prefetch run code or read files of the checkout: the entry is then this commit's own.
  */
-export const PIP_LOCAL_LINE = /^\s*(?:-(?!-hash[=\s])|\.|\/|~|file:|[a-z0-9+.-]+\+[a-z]+:)|:\/\/|@/iu;
+export const sharedRequirementsText = (text: string): boolean => text.split("\n").every(sharedRequirementLine);
 
 /** A regular file of the checkout (never a link), at most `FILE_MAX_BYTES`, or undefined. */
 async function readRegular(folder: string, path: string): Promise<Buffer | undefined> {
@@ -137,8 +152,6 @@ function unitsOf(stack: TestToolsStack, declared: Declared): ToolUnit[] {
 /** Whether every line of a requirements text is a plain requirement (so it can stand as the constraints of a download). */
 const plainRequirementsText = (text: string): boolean => text.split("\n").every((line) => { const bare = line.replace(/\s#.*$/u, "").replace(/^\s*#.*$/u, "").trim(); return bare === "" || plainRequirement(bare) !== undefined; });
 
-/** Whether a requirements text has a line that is not a plain index requirement (an option, an include, a path, a URL or any `@` address): the entry made from it is the commit's own. */
-const hasLocalLine = (text: string): boolean => text.split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/\s#.*$/u, "").replace(/^\s*#.*$/u, "")));
 
 /** The requirements the install line carries (the words `requirementArgs` keeps, unquoted), the uv sync flags for the test extras and groups (never the `dev` group: uv installs that by itself, so the two sides would differ), and the groups named. */
 function toolArguments(stack: TestToolsStack, tests: Awaited<ReturnType<typeof declaredTestDeps>>): { specs: string[]; flags: string; groups: string[] } {
@@ -147,36 +160,6 @@ function toolArguments(stack: TestToolsStack, tests: Awaited<ReturnType<typeof d
   const groups = tests.groups.filter((name) => name !== "dev");
   const flags = stack === "pip" ? "" : [...tests.extras.map((name) => `--extra ${name}`), ...groups.map((name) => `--group ${name}`)].join(" ");
   return { specs, flags, groups };
-}
-
-/** The text of a TOML table (`[name]` up to the next table header), or "" when there is none. */
-function tableText(toml: string | undefined, name: string): string {
-  if (toml === undefined) return "";
-  const start = new RegExp(`^\\[${name.replace(/[.[\]]/gu, "\\$&")}\\][ \\t]*$`, "mu").exec(toml);
-  if (start === null) return "";
-  const rest = toml.slice(start.index + start[0].length);
-  const next = /^\[/mu.exec(rest);
-  return next === null ? rest : rest.slice(0, next.index);
-}
-
-/**
- * What a revision of the repository DECLARES for its tests, as one string, so two revisions can be compared by content: tox.ini's deps and the content of every test requirements file the reader accepts (and every file tox.ini includes
- * with `-r`), and the pyproject tables that hold the test extras and the dependency groups (`dev` too: uv installs it by itself). `readAt` reads a path of the revision (undefined when it is not there). Never throws.
- */
-export async function declaredToolsFingerprint(readAt: (path: string) => Promise<string | undefined>): Promise<string> {
-  try {
-    const pyproject = await readAt("pyproject.toml");
-    const tox = await readAt("tox.ini");
-    const held = new Map<string, string>();
-    for (const path of new Set([...TEST_FILE_CANDIDATES, "requirements-dev.txt", ...(tox === undefined ? [] : toxIncludes(tox))])) {
-      const text = SAFE_PATH.test(path) && !path.includes("..") ? await readAt(path) : undefined;
-      if (text !== undefined) held.set(path, text);
-    }
-    const found = await declaredTestDeps({ paths: [...held.keys()], pyproject, tox, read: (path) => Promise.resolve(held.get(path)) });
-    return JSON.stringify([found.specs, found.groupSpecs, found.extras, found.groups, [...held].sort(([a], [b]) => (a < b ? -1 : 1)), tableText(pyproject, "project.optional-dependencies"), tableText(pyproject, "dependency-groups")]);
-  } catch {
-    return "unreadable";
-  }
 }
 
 /** The regular files of the checkout the reader may be handed (the test file names, requirements-dev.txt for pip, and the files tox.ini includes), by path. */
@@ -206,7 +189,7 @@ export async function testToolsOf(folder: string, stack: TestToolsStack): Promis
     const { prefetch, install } = stepsOf(stack, declared, requirements !== undefined && plainRequirementsText(requirements) ? "requirements.txt" : undefined);
     const declaring = [...(tox !== undefined && (tests.specs.length > 0 || tests.files.length > 0) ? ["tox.ini"] : []), ...(flags !== "" || tests.groupSpecs.length > 0 ? ["pyproject.toml"] : []), ...files];
     const keyFiles: Array<{ path: string; bytes: Buffer }> = [...files.map((path) => ({ path, bytes: held.get(path)! })), ...(toxBytes !== undefined && declaring.includes("tox.ini") ? [{ path: "tox.ini", bytes: toxBytes }] : [])];
-    const localLines = files.some((path) => hasLocalLine(held.get(path)!.toString("utf8")));
+    const localLines = files.some((path) => !sharedRequirementsText(held.get(path)!.toString("utf8")));
     return { where: declaring, prefetch, install, units: unitsOf(stack, declared), keyFiles, localLines };
   } catch {
     return undefined;

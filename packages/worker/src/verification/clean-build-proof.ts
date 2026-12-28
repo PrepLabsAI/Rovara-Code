@@ -229,8 +229,9 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
 
 /** What a "passes on the original code" reading means when the original code ran WITH the change's build files and passed: the change's build files (a dependency, a test tool, a setting) made the test pass, not its code. */
 export const BUILD_FILES_ALONE_NOTE = "A test passes on the original code once the change's build files (dependencies, test tools, settings) are in place: the build files alone make it pass, so it does not show the change's code failing without it.";
-function withBuildFilesNote(proof: Pick<TestProof, "items" | "originalRuns">, notes: readonly string[]): string[] {
-  const buildFilesPass = (proof.originalRuns ?? []).some((run) => run.side === "base_with_head_build" && run.after === "passed");
-  const passedBefore = proof.items.some((item) => item.verdict === "does_not_prove" && item.reason === "passed_on_old");
-  return buildFilesPass && passedBefore && !notes.includes(BUILD_FILES_ALONE_NOTE) ? [...notes, BUILD_FILES_ALONE_NOTE] : [...notes];
+export function withBuildFilesNote(proof: Pick<TestProof, "items" | "originalRuns">, notes: readonly string[]): string[] {
+  // The same check: one whose reading is "passed on the old code" AND whose own run with the change's build files passed (another check's run says nothing about it).
+  const passedWithBuildFiles = new Set((proof.originalRuns ?? []).filter((run) => run.side === "base_with_head_build" && run.after === "passed").map((run) => run.checkId));
+  const sameCheck = proof.items.some((item) => item.verdict === "does_not_prove" && item.reason === "passed_on_old" && passedWithBuildFiles.has(item.checkId));
+  return sameCheck && !notes.includes(BUILD_FILES_ALONE_NOTE) ? [...notes, BUILD_FILES_ALONE_NOTE] : [...notes];
 }

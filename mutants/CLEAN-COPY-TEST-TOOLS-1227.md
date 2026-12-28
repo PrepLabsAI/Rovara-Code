@@ -61,3 +61,30 @@ Each applied alone, the named tests run (`--maxWorkers=2`), the source restored 
 | M30 | clean-build-proof.ts `withBuildFilesNote` | the "build files alone" note is never said | killed (flow P) |
 | M31 | `declaredToolsFingerprint` | the dev group table's own text is not compared | SURVIVED first (the plain group specs were enough in the test), killed after a marker entry was added |
 | M32 | `declaredToolsFingerprint` | the test extras table's own text is not compared | killed |
+
+## Fourth pass (the second recheck's NO-GO): the installed-names design
+
+The declared-tools fingerprint (`declaredToolsFingerprint`, `toolsChanged`, `toolsUnequal`, `declaredToolsChanged`) and the block-rule `PIP_LOCAL_LINE` are gone, so mutants M22, M23, M26, M27, M31 and M32 no longer have code to apply to (their cases are now the unit and flow tests of the installed lists and of the allow-list). The survivor "a revision that cannot be read counts as the same" has no code left; its replacement is "a list that cannot be read counts as the same" (N2, N16, N17, N19). Each mutant below applied alone, the named test files run (`--maxWorkers=2`), the source restored by the script.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| N1 | fails-without-change.ts `toolsLack` | never lacks | killed |
+| N2 | `toolsLack` | an unreadable list credits | killed |
+| N3 | `guardedCheck` | the guard run's credit reads B's list | killed (the runtime-dependency case) |
+| N4 | `guardedTest` | the same, per test | killed |
+| N5 | `headBuildAsBase` | BH in B's place keeps B's list | killed |
+| N6 | installed-names.ts `installedNamesOf` | the project's own editable install is counted | killed |
+| N7 | `normalisedName` | names are not lower-cased | killed |
+| N8 | `combinedNames` | one unreadable list is ignored | killed |
+| N9 | dependency-test-tools.ts `sharedRequirementLine` | `--hash=` entries are not taken out of a line | killed |
+| N10 | `INDEX_OPTION` | credentials (`@`) allowed in an index address | killed |
+| N11 | `sharedRequirementLine` | the environment marker is not checked | killed |
+| N12 | proof-round.ts `refetchWanted` | not limited to once per entry in the round | killed (flow V2) |
+| N13 | `buildSide` | never fetched again | killed (flow V) |
+| N14 | clean-build-proof.ts `withBuildFilesNote` | not tied to the check that passed | killed (new unit file) |
+| N15 | `withBuildFilesNote` | said with no guard run (any passing run counts) | killed (new unit file; first-pass survivor) |
+| N16 | test-proof.ts `installedOf` | a list that cannot be had reads as absent | killed |
+| N17 | `installedFactsOf` | the change "could not have altered the packages" always | killed |
+| N18 | dependency-store.ts `discardFlaggedDependencies` | a flagged entry is kept | killed |
+| N19 | proof-round.ts `installedOn` | a list command that failed is read from its output | killed (flow W) |
+| N20 | test-proof.ts `addHeadBuild` | the guard run's list is not stored | killed |

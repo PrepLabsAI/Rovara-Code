@@ -239,7 +239,7 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change");
   });
 
-  const NOT_CREDITED = (outcome: Outcome): void => { expect(outcome.kind).toBe("proof"); expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change"); };
+  const NOT_CREDITED = (outcome: Outcome): void => { expect(`${outcome.kind} ${outcome.reason ?? ""}`).toMatch(/^proof/u); expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change"); };
 
   run("N a change with NO code file that adds a tool in tox.ini and a test that needs it: the original code's side lacks the tool, so its failure is no proof", async () => {
     NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { "tox.ini": TOX("    pytest-mock\n"), "tests/test_new.py": MOCKER }, PYTEST_M));
@@ -267,6 +267,82 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     // A comparison that never ran the build files alone does not say it.
     const plain = await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M);
     expect(plain.notes).not.toContain(BUILD_FILES_ALONE_NOTE);
+  });
+
+  // ---- NO-GO 3: the two sides are asked what they HAVE installed, so no file shape has to be parsed (T1 to T5), and honest work keeps its credit (U).
+  const NEW_TEST = (name = "test_new.py") => ({ [`tests/${name}`]: LAZY });
+  run("T1 requirements-test.txt includes requirements/extra.txt, which gains a tool; no code file: the original code's side lacks the tool, no credit", async () => {
+    NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n-r requirements/extra.txt\n", "requirements/extra.txt": "idna\n" }), { "requirements/extra.txt": "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
+  });
+
+  run("T2 the same through ci-deps.txt, a name no reader lists", async () => {
+    NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "idna\n" }), { "ci-deps.txt": "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
+  });
+
+  run("T2c the same WITH a code change (ci-deps.txt is no build file, so no guard run is made): the lists alone refuse the credit", async () => {
+    NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "idna\n" }), { ...FIX, "ci-deps.txt": "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
+  });
+
+  run("T3 a test extra under a table header with a trailing comment", async () => {
+    const extra = (tools: string): string => PY(`\n[project.optional-dependencies] # tools\ntest = [${tools}]\n`);
+    NOT_CREDITED(await go(start({ "pyproject.toml": extra('"pytest"') }), { "pyproject.toml": extra('"pytest", "freezegun"'), ...NEW_TEST() }, PYTEST_M));
+  });
+
+  // T4 (requirements-test.txt is `-e .[test]` and the extra is declared in setup.cfg) needs setuptools to build the project, which a folder of fake wheels cannot give: it runs in the real-index probe (the lists decide it exactly as T1 to T3).
+
+  run("T5 a dependency group under a commented header", async () => {
+    const group = (tools: string): string => PY(`[dependency-groups] # t\ndev = [${tools}]\n`);
+    NOT_CREDITED(await go(start({ "pyproject.toml": group('"pytest"') }), { "pyproject.toml": group('"pytest", "freezegun"'), ...NEW_TEST() }, PYTEST_M));
+  });
+
+  run("U honest work: the change adds a RUNTIME dependency together with the code that uses it, and the test fails on the old code: the guard run (old code plus the change's build files) has the same packages, so the credit stands", async () => {
+    const runtime = PY().replace('["idna>=3"]', '["idna>=3", "freezegun"]');
+    const used = "import freezegun\n\ndef f():\n    return 2 if freezegun.__name__ else 0\n\ndef g():\n    return 5\n";
+    const outcome = await go(start({ "tox.ini": TOX() }), { "pyproject.toml": runtime, "src/mylib/__init__.py": used, "tests/test_new.py": REAL }, PYTEST_M);
+    expect(only(outcome)).toEqual(PROVES);
+    // The guard run was made (the build file changed beside code) and read the same packages as the candidate.
+    expect(outcome.runs.map((entry) => entry[0])).toContain("base_with_head_build");
+  });
+
+  run("W the original code's side cannot list what it installed (its list command fails): with code changed that is never a silent pass, no credit; the same change with the list readable is proof", async () => {
+    const around: Around = async (command, root, actual) => {
+      const ran = await actual(command);
+      return command.args.join(" ").includes("--format json") && oldSource(root) ? { ...ran, exitCode: 1 } : ran;
+    };
+    NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around));
+    expect(only(await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M))).toEqual(PROVES);
+  });
+
+  run("V one network blip on the original code's side (its prefetch and its offline step both miss a tool, once): the tool is fetched again at once, and the comparison goes on", async () => {
+    const fired = { prefetch: 0, offline: 0 };
+    const around: Around = async (command, root, actual) => {
+      const text = command.args.join(" ");
+      const ran = await actual(command);
+      if (!text.includes("pytest-mock") || !oldSource(root)) return ran;
+      const offline = text.includes("--offline");
+      if (offline ? fired.offline >= 1 : fired.prefetch >= 1) return ran;
+      fired[offline ? "offline" : "prefetch"] += 1;
+      return { ...ran, stderr: `${ran.stderr}rovara-test-tools-failed: pytest-mock: error: Failed to fetch: connection reset\n` };
+    };
+    const outcome = await go(start({ "tox.ini": TOX("    pytest-mock\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around);
+    expect(fired).toEqual({ prefetch: 1, offline: 1 });
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  run("V2 the miss is not a blip (every prefetch and every offline step of the original code's side misses the tool): fetched again once, never more, and the side is not made", async () => {
+    const fired = { prefetch: 0, offline: 0 };
+    const around: Around = async (command, root, actual) => {
+      const text = command.args.join(" ");
+      const ran = await actual(command);
+      if (!text.includes("pytest-mock") || !oldSource(root)) return ran;
+      fired[text.includes("--offline") ? "offline" : "prefetch"] += 1;
+      return { ...ran, stderr: `${ran.stderr}rovara-test-tools-failed: pytest-mock: error: Failed to fetch: connection reset\n` };
+    };
+    const outcome = await go(start({ "tox.ini": TOX("    pytest-mock\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around);
+    expect(only(outcome)).toEqual({ kind: "proof", verdict: "not_checked", reason: "infrastructure" });
+    // The original code's tool prefetch ran twice (the first and the one refetch), never a third time, however many sides the comparison tried to make.
+    expect(fired.prefetch).toBe(2);
+    expect(fired.offline).toBeGreaterThanOrEqual(2);
   });
 
   run("R uv run pytest with a tox tool", async () => {

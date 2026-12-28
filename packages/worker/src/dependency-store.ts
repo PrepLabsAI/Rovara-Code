@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, isShareablePackageEcosystem, type ProjectCommand } from "@agentx/contracts";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
-import { PIP_LOCAL_LINE, testToolsOf, type TestTools, type TestToolsInfo } from "./dependency-test-tools.js";
+import { sharedRequirementsText, testToolsOf, type TestTools, type TestToolsInfo } from "./dependency-test-tools.js";
 import { inspectRepository } from "./private-install-plan.js";
 import { npmrcVariableNames, privateLibrariesOf, type PrivateLibrary } from "./private-libraries.js";
 
@@ -262,6 +262,8 @@ export interface DependencyPlan {
    * line, composer, go, cargo, maven) and no `auth.json` among its key files (Composer's credentials file: whatever it let the prefetch fetch stays on this machine).
    */
   shareable: boolean;
+  /** Deep check 1227: the command that lists what the plan's install left installed (the folder it ran in, then the packages as JSON: `installed-names.ts`), run after the install steps. Absent: the plan installs no Python packages. */
+  freeze?: ProjectCommand;
   /** Deep check 1227: the test tools the plan's steps put in (names only, for the round's note and for the comparison of its two sides). Absent: the project declares none. */
   tools?: TestToolsInfo;
 }
@@ -322,6 +324,12 @@ async function readKeyFile(path: string): Promise<Buffer | undefined> {
   return readFile(path).catch(() => undefined);
 }
 
+/** The list of what a Python plan's environment holds (run in the plan's folder, after the install). The folder first, so the project's own editable install can be told from any other. */
+const UV_LIST = "pwd -P; uv pip list --offline --format json";
+const PIP_LIST = "pwd -P; .venv/bin/pip list --disable-pip-version-check --format json";
+const FREEZE_SCRIPTS: Partial<Record<Ecosystem, string>> = { uv: UV_LIST, pyproject: UV_LIST, poetry: UV_LIST, pip: PIP_LIST };
+const FREEZE_SECONDS = 2 * 60;
+
 const commandOf = (repoPath: string, step: { executable: string; args: readonly string[] }, seconds: number, env?: Record<string, string>): ProjectCommand => ({
   cwd: repoPath, executable: step.executable, args: [...step.args], timeoutSeconds: seconds, ...(env === undefined ? {} : { env }),
 });
@@ -342,7 +350,7 @@ function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockByte
   // pnpm too: `pnpm fetch` loads the project's pnpmfile hooks (`.pnpmfile.cjs`, or the file `.npmrc`/pnpm-workspace.yaml names), which can require any of the checkout's files, and the entry now carries the pnpm that the offline line RUNS
   // (`corepack`). A candidate's hooks must never fill the entry the original code's side, or another task, runs.
   if (ecosystem === "pnpm") return commit ?? randomUUID();
-  const local = ecosystem === "pip" && ((lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")))) || testToolsLocal);
+  const local = ecosystem === "pip" && ((lockBytes !== undefined && !sharedRequirementsText(lockBytes.toString("utf8"))) || testToolsLocal);
   return local ? commit ?? randomUUID() : undefined;
 }
 
@@ -469,6 +477,7 @@ function planOf({ input, recipe, lock, manifests, pins, privates, tools }: PlanI
     prefetch: recipe.prefetch(pinned, tools).map((step) => commandOf(input.repoPath, step, input.prefetchSeconds ?? PREFETCH_SECONDS, libraryEnv)),
     install: recipe.install(pinned, tools).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
     data: recipe.data, words: recipe.words,
+    ...(FREEZE_SCRIPTS[recipe.ecosystem] === undefined ? {} : { freeze: commandOf(input.repoPath, { executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, FREEZE_SCRIPTS[recipe.ecosystem]!] }, FREEZE_SECONDS) }),
     ...(lock === undefined ? {} : { lockfile: lock.name }),
     ...(ownLibraries.length === 0 ? {} : { privateLibraries: ownLibraries }),
     ...(tools === undefined ? {} : { tools: { where: tools.where, units: tools.units } }),
@@ -508,6 +517,14 @@ export async function planDependencies(input: { checkoutRoot: string; repoPath: 
     if (lock === undefined) notes.push(`the ${recipe.words} for ${where} came from its manifest, not a lockfile, so nothing pins their versions`);
   }
   return { plans, notes };
+}
+
+/** Deep check 1227: removes a plan's entry when it is a flagged one (its prefetch could not install a declared test tool), so the next prefetch fetches it again; a whole entry stays. Returns whether one was removed. Never throws. */
+export async function discardFlaggedDependencies(root: string, plan: Pick<DependencyPlan, "key">): Promise<boolean> {
+  const found = await storedEntry(root, plan);
+  if (found === undefined || (found.marker.toolFailures?.length ?? 0) === 0) return false;
+  await forceRemove(found.folder).catch(() => undefined);
+  return true;
 }
 
 /** Removes a plan's entry from the store (an ephemeral one, once the round has its copy). Never throws. */

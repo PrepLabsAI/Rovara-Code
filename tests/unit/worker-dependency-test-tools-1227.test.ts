@@ -9,8 +9,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { containerPrefetch } from "../../packages/worker/src/dependency-prefetch.js";
 import type { DependencyPlan } from "../../packages/worker/src/dependency-store.js";
 import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
-import { DEPENDENCY_MARKER, ensureDependencies, placeDependencies, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
-import { PIP_LOCAL_LINE, addOfflineFailures, declaredToolsFingerprint, failedLabelsOf, failureWords, prefetchReasonsOf, toolKey, toolsDifference, TEST_TOOLS_FAILED_MARK, TEST_TOOLS_FAILURE_PREFIX, testToolFailuresOf, testToolsFailureNote, testToolsNote, testToolsOf } from "../../packages/worker/src/dependency-test-tools.js";
+import { DEPENDENCY_MARKER, discardFlaggedDependencies, ensureDependencies, placeDependencies, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
+import { combinedNames, installedNamesOf, normalisedName } from "../../packages/worker/src/installed-names.js";
+import { addOfflineFailures, sharedRequirementsText, failedLabelsOf, failureWords, prefetchReasonsOf, toolKey, toolsDifference, TEST_TOOLS_FAILED_MARK, TEST_TOOLS_FAILURE_PREFIX, testToolFailuresOf, testToolsFailureNote, testToolsNote, testToolsOf } from "../../packages/worker/src/dependency-test-tools.js";
 
 const exec = promisify(execFile);
 let base: string;
@@ -170,7 +171,7 @@ describe("pip with requirements.txt", () => {
   });
 
   it("the project's own requirements.txt is scoped the same way: a direct reference in it is this commit's alone (it was shared before)", async () => {
-    for (const line of ["evil @ file:///tmp/x", "evil@git+https://example.test/x.git", "evil @ https://example.test/x.whl", "--index-url file:///tmp/index", "-i https://mirror.example.test/simple", "--extra-index-url http://mirror.example.test/simple"]) {
+    for (const line of ["evil @ file:///tmp/x", "evil@git+https://example.test/x.git", "evil @ https://example.test/x.whl", "--index-url file:///tmp/index", "--extra-index-url http://mirror.example.test/simple", "--hash=sha256:aa -e ./vendor/evil", "--hash=sha256:aa -r base.txt", "vendor/evil", "${PWD}/vendor/evil", "-i https://user:pw@mirror.example.test/simple"]) {
       await put("requirements.txt", `flask==3.0.0\n${line}\n`);
       const first = (await plan("1".repeat(40))).plans[0]!;
       expect(first.shareable, line).toBe(false);
@@ -178,11 +179,29 @@ describe("pip with requirements.txt", () => {
     }
     await put("requirements.txt", "flask==3.0.0 ; python_version >= '3.9' \\\n    --hash=sha256:abcdef\nidna>=3 # fixed, see foo@bar and https://example.test\n");
     expect((await plan("1".repeat(40))).plans[0]!.key).toBe((await plan("2".repeat(40))).plans[0]!.key);
+    // An ordinary https index option has the shared store back.
+    await put("requirements.txt", "--index-url https://mirror.example.test/simple\nflask==3.0.0\n");
+    expect((await plan("1".repeat(40))).plans[0]!.key).toBe((await plan("2".repeat(40))).plans[0]!.key);
+    expect((await plan("1".repeat(40))).plans[0]!.shareable).toBe(true);
   });
 
-  it("PIP_LOCAL_LINE: the forms that are not a plain index requirement", () => {
-    for (const line of ["-e .", "--editable x", "-r a.txt", "-c c.txt", "-f dir", "./a", "/a", "~/a", "file:///a", "https://x/y.whl", "git+https://x/y.git", "name @ file:///a", "name@git+https://x", "n @ https://x", "--index-url file:///x", "-i https://x/simple", "--extra-index-url http://x", "--trusted-host x", "--no-binary :all:", "  -Z", "flask==3.0 ; python_version > '3' https://x"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(true);
-    for (const line of ["flask==3.0.0", "idna>=3,<4", "pytest[testing]>=7", "numpy ; python_version >= '3.9'", "    --hash=sha256:abcdef", "--hash sha256:abcdef"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(false);
+  it("sharedRequirementsText: only plain requirements, hash-only lines, comments and https index options stay shared", () => {
+    const own = [
+      "-e .", "--editable x", "-r a.txt", "-c c.txt", "-f dir", "./a", "/a", "~/a", "file:///a", "https://x/y.whl", "git+https://x/y.git", "name @ file:///a", "name@git+https://x", "n @ https://x", "--index-url file:///x",
+      "--index-url http://x/simple", "--extra-index-url https://u:p@x/simple", "--index-url https://x/${DIR}", "--trusted-host x", "--no-binary :all:", "  -Z", "flask==3.0 ; python_version > '3' https://x",
+      // An option after a hash entry, a bare path, a variable path (the review's cases).
+      "--hash=sha256:aa -e ./vendor/evil", "--hash=sha256:aa --hash=sha256:bb -r base.txt", "flask==1 --hash=sha256:aa -e ./vendor/evil", "vendor/evil", "${PWD}/vendor/evil", "vendor/evil.whl", "name==1 ; os_name == '$X'", "name==1 ; python_version > '3' @ x",
+    ];
+    for (const line of own) expect(sharedRequirementsText(line), line).toBe(false);
+    const shared = [
+      "flask==3.0.0", "idna>=3,<4", "pytest[testing]>=7", "numpy ; python_version >= '3.9'", "    --hash=sha256:abcdef", "--hash sha256:abcdef".replace("--hash sha256:abcdef", "# a comment"), "", "   ",
+      "flask==3.0.0 --hash=sha256:abcdef --hash=sha256:012345 \\", "    --hash=sha256:abcdef --hash=sha256:012345", "flask==3.0.0 \\", "idna>=3 # fixed, see foo@bar and https://example.test",
+      "--index-url https://pypi.example.test/simple", "--extra-index-url=https://pypi.example.test/simple", "-i https://pypi.example.test/simple", "flask==3.0.0 ; python_version >= '3.9' and (os_name == 'posix')",
+    ];
+    for (const line of shared) expect(sharedRequirementsText(line), line).toBe(true);
+    // One own line makes the whole text the commit's own.
+    expect(sharedRequirementsText("flask==1\nvendor/evil\nidna==2\n")).toBe(false);
+    expect(sharedRequirementsText("flask==1\n--index-url https://x.test/simple\nidna==2 --hash=sha256:aa\n")).toBe(true);
   });
 });
 
@@ -350,6 +369,23 @@ describe("an entry whose prefetch could not install a declared tool is never sto
     expect(hit.runs).toBe(0);
   });
 
+  it("discardFlaggedDependencies removes a flagged entry (so the next prefetch is a real one) and leaves a whole entry and an absent one alone", async () => {
+    await put("pyproject.toml", PYPROJECT);
+    await put("tox.ini", TOX);
+    await mkdir(store(), { recursive: true });
+    const planned = (await plan()).plans[0]!;
+    expect(await discardFlaggedDependencies(store(), planned)).toBe(false);
+    await ensureDependencies(store(), planned, prefetchWith(["a: b"]), options);
+    expect(await storedDependencies(store(), planned, { withToolFailures: true })).toBeDefined();
+    expect(await discardFlaggedDependencies(store(), planned)).toBe(true);
+    expect(await storedDependencies(store(), planned, { withToolFailures: true })).toBeUndefined();
+    const fresh = prefetchWith(undefined);
+    expect(await ensureDependencies(store(), planned, fresh, options)).toEqual({ ok: true, hit: false });
+    expect(fresh.runs).toBe(1);
+    expect(await discardFlaggedDependencies(store(), planned)).toBe(false);
+    expect(await storedDependencies(store(), planned)).toBeDefined();
+  });
+
   it("a flagged entry whose clock is unreadable or in the future is not trusted: it is replaced", async () => {
     await put("pyproject.toml", PYPROJECT);
     await put("tox.ini", TOX);
@@ -436,35 +472,24 @@ describe("the tools of one comparison are named by repository and label; the off
   });
 });
 
-describe("what the repository declares for its tests, as one string to compare by content", () => {
-  const at = (files: Record<string, string>) => (path: string): Promise<string | undefined> => Promise.resolve(files[path]);
-  const base = { "pyproject.toml": PYPROJECT, "tox.ini": TOX, "requirements-test.txt": "pytest\n" };
+describe("installed names: what a side really has, read from its own environment", () => {
+  const out = (folder: string, list: unknown): string => `${folder}\n${JSON.stringify(list)}`;
 
-  it("changes when tox deps, a test requirements file (also one tox includes with -r), a test extra or a group (dev too) change; not when the project's own dependencies or its code do", async () => {
-    const print = (files: Record<string, string>) => declaredToolsFingerprint(at(files));
-    const first = await print(base);
-    expect(await print({ ...base })).toBe(first);
-    expect(await print({ ...base, "tox.ini": TOX.replace("pytest-cov>=4", "pytest-cov>=5") })).not.toBe(first);
-    expect(await print({ ...base, "requirements-test.txt": "pytest\nfreezegun\n" })).not.toBe(first);
-    expect(await print({ ...base, "tox.ini": `${TOX}    -r ci/deps.in\n`, "ci/deps.in": "mock\n" })).not.toBe(first);
-    const withInclude = { ...base, "tox.ini": `${TOX}    -r ci/deps.in\n`, "ci/deps.in": "mock\n" };
-    expect(await print({ ...withInclude, "ci/deps.in": "mock\nfreezegun\n" })).not.toBe(await print(withInclude));
-    expect(await print({ ...base, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest"]\n` })).not.toBe(first);
-    const extra = { ...base, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest"]\n` };
-    expect(await print({ ...extra, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest", "freezegun"]\n` })).not.toBe(await print(extra));
-    const dev = { ...base, "pyproject.toml": `${PYPROJECT}\n[dependency-groups]\ndev = ["pytest"]\n` };
-    expect(await print({ ...dev, "pyproject.toml": `${PYPROJECT}\n[dependency-groups]\ndev = ["pytest", "freezegun"]\n` })).not.toBe(await print(dev));
-    // A group entry that is not a plain requirement (a marker) is not in the reader's specs, but it is a tool: the table's own text is compared too.
-    const marker = ', "freezegun>=1 ; python_version > \'3.8\'"';
-    const grouped = (tail: string) => ({ ...base, "pyproject.toml": `${PYPROJECT}\n[dependency-groups]\ndev = ["pytest"${tail}]\n` });
-    const extraed = (tail: string) => ({ ...base, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest"${tail}]\n` });
-    expect(await print(grouped(marker))).not.toBe(await print(grouped("")));
-    expect(await print(extraed(marker))).not.toBe(await print(extraed("")));
-    // A dependency bump of the project itself, its code and a README are not test tools.
-    expect(await print({ ...base, "pyproject.toml": PYPROJECT.replace('version = "0.1"', 'version = "0.2"\ndependencies = ["idna==3.4"]'), "src/x.py": "x = 1\n", "README.md": "hi" })).toBe(first);
+  it("normalises names, leaves the project's own editable install out (a rename is no difference) and keeps any other editable", () => {
+    const text = out("/ws/repo", [{ name: "My_Project", version: "1", editable_project_location: "/ws/repo" }, { name: "Foo.Bar_baz", version: "1" }, { name: "evil", version: "0", editable_project_location: "/ws/repo/vendor/evil" }, { name: "PyTest", version: "8" }]);
+    expect(installedNamesOf(text)).toEqual({ state: "read", names: ["evil", "foo-bar-baz", "pytest"] });
+    expect(installedNamesOf(out("/ws/repo/", [{ name: "x", editable_project_location: "/ws/repo" }]))).toEqual({ state: "read", names: [] });
+    expect(normalisedName("A__b..C--d")).toBe("a-b-c-d");
   });
 
-  it("never throws: a reader that fails gives a fixed word", async () => {
-    expect(await declaredToolsFingerprint(() => Promise.reject(new Error("boom")))).toBe("unreadable");
+  it("anything it cannot read is unreadable, never an empty list", () => {
+    for (const text of ["", "no newline", "/ws\nnot json", "/ws\n{}", "\n[]", out("/ws", [{ version: "1" }]), out("/ws", [{ name: 3 }]), out("/ws", [null])]) expect(installedNamesOf(text), text).toEqual({ state: "unreadable" });
+    expect(installedNamesOf(out("/ws", []))).toEqual({ state: "read", names: [] });
+  });
+
+  it("several lists are one list of every name, and one that cannot be read makes the whole unreadable", () => {
+    expect(combinedNames([{ state: "read", names: ["b", "a"] }, { state: "read", names: ["c", "a"] }])).toEqual({ state: "read", names: ["a", "b", "c"] });
+    expect(combinedNames([{ state: "read", names: ["a"] }, { state: "unreadable" }])).toEqual({ state: "unreadable" });
+    expect(combinedNames([])).toEqual({ state: "read", names: [] });
   });
 });

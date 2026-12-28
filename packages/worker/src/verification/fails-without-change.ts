@@ -30,6 +30,7 @@
 // test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves. Review 1213: a side that holds exactly head's
 // files (no code file changed: B when no build file changed either, BH when one did) never credits, since its failure can only be a flake or the environment (`sourceChanged`).
 import { NO_TEST_MATCHED, STACK_ROWS, type RunnerId } from "@agentx/stacks";
+import type { InstalledNames } from "../installed-names.js";
 import type { CheckOutcome, TestProofReason, TestProofVerdict, TestResultStatus } from "@agentx/contracts";
 
 export interface Reading { verdict: TestProofVerdict; reason: TestProofReason }
@@ -72,8 +73,11 @@ export interface CheckFacts {
   newTests: readonly string[] | undefined;
   /** The change edited a build or dependency file (`isBuildFile`). */
   buildChanged: boolean;
-  /** Deep check 1227: the test tools the repository DECLARES (tox.ini deps, test requirements files, test extras and groups) differ in content between the original code and the change. Absent: not known, read as not different. */
-  toolsChanged?: boolean;
+  /**
+   * Deep check 1227: the package names each side has installed after its install (`installed-names.ts`): the candidate's, B's and BH's (when it ran). Absent: the runners keep no such list (a fake, the agent's sandbox), and the check reads as
+   * it always did. `mayAlterTools`: the change edited a build file or a code file, so the installed packages could differ because of it (a list that cannot be read then credits nothing).
+   */
+  installed?: { head: InstalledNames; base: InstalledNames; headBuild?: InstalledNames | undefined; mayAlterTools: boolean } | undefined;
   /**
    * The change edited a file that is neither a test, test support nor a build file (its code). Without one, B (or BH, when a build file changed) holds exactly head's files: a failure there that head did not have is a flake or the
    * environment, never the change, so it never reads "fails without the change" (review 1213 P3).
@@ -198,28 +202,39 @@ function creditsBeforeGuard(facts: CheckFacts): boolean {
 }
 
 /**
- * With NO code file changed, BH would be head's own files, so nothing can confirm a credit from B when the test tools the repository declares differ between the sides: the original code's side lacks a tool head has, and the failure there is the
- * missing tool's. Never a credit then. A change that only bumps a dependency (the declared test tools the same) keeps its reading.
+ * Whether the side that gave the credit lacks a package the candidate has: the original code's side (B) or, when a build file and a code file changed, BH (the guard run). A test that fails where a package is missing fails for the
+ * package, not for the code, so such a credit is never given (with or without a code change; the change's files need not be recognised: the two sides are asked what they have). A list that cannot be read credits nothing when the change could have altered
+ * the packages. Versions are not compared, and the project's own package is not in a list.
  */
-const toolsUnequal = (facts: CheckFacts): boolean => facts.buildChanged && !facts.sourceChanged && facts.toolsChanged === true;
+function toolsLack(facts: CheckFacts, side: "base" | "headBuild"): boolean {
+  const lists = facts.installed;
+  if (lists === undefined) return false;
+  const credit = side === "headBuild" ? lists.headBuild : lists.base;
+  if (credit === undefined) return false;
+  if (lists.head.state === "unreadable" || credit.state === "unreadable") return lists.mayAlterTools;
+  const have = new Set(credit.names);
+  return lists.head.names.some((name) => !have.has(name));
+}
 
 /** B's credit for the whole check, confirmed by BH when a build file and a code file changed. Any other reading is B's. */
 function guardedCheck(facts: CheckFacts, value: Reading): Reading {
-  if (value.verdict === "proves_change" && toolsUnequal(facts)) return UNRECOGNIZED_ON_OLD;
-  if (value.verdict !== "proves_change" || !buildGuarded(facts)) return value;
+  if (value.verdict !== "proves_change") return value;
+  if (!buildGuarded(facts)) return toolsLack(facts, "base") ? UNRECOGNIZED_ON_OLD : value;
   const fromHeadBuild = headBuildCheck(facts.headBuild, facts.newTests !== undefined);
-  return fromHeadBuild.verdict === "proves_change" ? value : fromHeadBuild;
+  if (fromHeadBuild.verdict !== "proves_change") return fromHeadBuild;
+  return toolsLack(facts, "headBuild") ? UNRECOGNIZED_ON_OLD : value;
 }
 
 /** B's credit for one test, confirmed by BH's reading of the same test (no BH, or a BH that names nothing about the test, never confirms). */
 function guardedTest(facts: CheckFacts, id: string, value: Reading): Reading {
-  if (value.verdict === "proves_change" && toolsUnequal(facts)) return UNRECOGNIZED_ON_OLD;
-  if (value.verdict !== "proves_change" || !buildGuarded(facts)) return value;
+  if (value.verdict !== "proves_change") return value;
+  if (!buildGuarded(facts)) return toolsLack(facts, "base") ? UNRECOGNIZED_ON_OLD : value;
   const run = facts.headBuild;
   if (run === undefined) return UNRECOGNIZED_ON_OLD;
   const own = run.tests.kind === "none" ? undefined : testClassOf(run, id);
   const fromHeadBuild = own === undefined ? headBuildWithoutReport(run) : own.kind === "settled" ? own.reading : NEEDS_CHANGE_TO_LOAD;
-  return fromHeadBuild.verdict === "proves_change" ? value : fromHeadBuild;
+  if (fromHeadBuild.verdict !== "proves_change") return fromHeadBuild;
+  return toolsLack(facts, "headBuild") ? UNRECOGNIZED_ON_OLD : value;
 }
 
 /** The whole check's reading (also what stands for its tests when there are too many to list). */
@@ -374,6 +389,7 @@ export function headBuildReplacesBase(facts: CheckFacts): boolean {
 export function headBuildAsBase(facts: CheckFacts, run: SideRun, newTests: readonly string[] | undefined): CheckFacts {
   return {
     base: run, newTests, buildChanged: false, sourceChanged: facts.sourceChanged,
+    ...(facts.installed === undefined ? {} : { installed: { head: facts.installed.head, base: facts.installed.headBuild ?? { state: "unreadable" }, mayAlterTools: facts.installed.mayAlterTools } }),
     ...(facts.testFilesOnlyAdded === undefined ? {} : { testFilesOnlyAdded: facts.testFilesOnlyAdded }), ...(facts.headPassed === undefined ? {} : { headPassed: facts.headPassed }),
   };
 }
