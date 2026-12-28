@@ -326,6 +326,9 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     throw new TierReviewAnswerCut(text);
   };
 
+  /** A call whose request carried the format and was answered whole leaves one line, so the logs can show that the format was sent and taken (a call without it writes no line when it answers, as before). */
+  const noteFormatAnswered = (format: ReplyFormat | undefined, taskId: string, purpose: TierReviewPurpose, replyFormat: ReplyFormatWord): void => { if (format !== undefined) note({ event: "tier_review.answered", taskId, purpose, replyFormat }); };
+
   type CallInput = Parameters<TierReviewCall>[0];
   /** One request to the gateway: with `format` (priced and sent with it) or without (today's body, byte for byte). */
   const sendOnce = async ({ model, prompt, purpose, signal, images, cutIsFailure, trace }: CallInput, taskId: string, task: NonNullable<Awaited<ReturnType<typeof openTask>>>, alias: string, format: ReplyFormat | undefined, word: ReplyFormatWord, involved: boolean): Promise<string> => {
@@ -406,8 +409,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
     if (isRovaraAiPaused(response.status, body) || blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw new TierReviewNoRetry(TIER_REVIEW_CALL_FAILED);
     refuseCutAnswer(purpose, cutIsFailure, taskId, body, textOf(blocks), word);
-    // A call whose request carried the format and was answered whole leaves one line, so the logs can show that the format was sent and taken (a call without it writes no line when it answers, as before).
-    if (format !== undefined) note({ event: "tier_review.answered", taskId, purpose, replyFormat: word });
+    noteFormatAnswered(format, taskId, purpose, word);
     return textOf(blocks);
   };
   /**

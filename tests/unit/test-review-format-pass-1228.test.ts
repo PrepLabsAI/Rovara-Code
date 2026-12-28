@@ -252,7 +252,7 @@ describe("OP 1228: the reply format in the review pass and in the publication", 
     const w = world({ host: true });
     await w.verified({ byPass: true, diff: true });
     const key = { ...(await w.workspace()), sk: `TEST_REVIEW_CLAIM#${CODE.digest}#proposed-1` };
-    await w.store.put({ item: { ...key, entityType: "TEST_REVIEW_CLAIM", taskId: "gone", token: "old", claimedAt: w.clock() - TEST_REVIEW_CLAIM_STALE_MS - 1 } as never });
+    await w.store.put({ item: { ...key, entityType: "TEST_REVIEW_CLAIM", taskId: "gone", token: "old", claimedAt: w.clock() - TEST_REVIEW_CLAIM_STALE_MS - 1 } });
     const task = w.task();
     const workflow = (task as { workflow: WorkflowSnapshot }).workflow;
     expect(await runTestReviews(w.deps, task, { workflow, proof, read: files, files: w.patched, endsAt: w.clock() + 11_000 })).toBe("waiting");

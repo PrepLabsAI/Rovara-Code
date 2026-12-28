@@ -111,6 +111,6 @@ describe("the unreadable-reply line says why, in words", () => {
     const text = "{\"answers\":[{\"id\":\"1\",\"kind\":\"file-text\",\"says\":{\"pass\":true,\"reason\":\"the \"Run\" line is there\"}}]}";
     const answers = await reviewKinds({ call: async () => text, model: { model: undefined, sameModelAsChecked: false }, requirements: [{ id: "1", text: "The README has a Troubleshooting section", plannedKind: "file-text" }], addedText: "+x", meter: async () => true, onUnreadable: (note) => { notes.push(note); } });
     expect(answers["1"]).toMatchObject({ ran: false, failure: "malformed" });
-    expect(notes).toEqual([{ length: text.length, stopReason: "complete", misread: "not_json", askAgain: 0, stopped: 1, stopWhy: "entry_unparsed", parse: "text_after_quote", fence: "none", first: "open_brace", last: "close_brace" }]);
+    expect(notes).toEqual([{ length: text.length, stopReason: "complete", misread: "not_json", askAgain: 0, stopped: 1, stopWhy: "entry_unparsed", parse: "text_after_quote", fence: "none", first: "open_brace", last: "close_brace", replyFormat: "plain" }]);
   });
 });
