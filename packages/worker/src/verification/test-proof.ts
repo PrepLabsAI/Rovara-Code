@@ -24,7 +24,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TEST_PROOF_RAW_COMMAND_MAX, TEST_PROOF_RAW_RUNS_MAX, TEST_PROOF_RAW_TESTS_MAX, TestProofWriteSchema, TEST_PROOF_CONTROL_RUNS_MAX, type TestProofControlRun, checkOutputTail, type TestProofOriginalRun, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
-import { toxIncludes } from "../dependency-test-tools.js";
+import { declaredToolsFingerprint, toxIncludes } from "../dependency-test-tools.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
 import { missingRunnerOf } from "./runner-missing.js";
 import { isTestPath } from "./test-paths.js";
@@ -108,6 +108,8 @@ interface ChangedTests {
   support: string[];
   /** P3: the change's build and dependency files (`isBuildFile`), for the build-file guard. */
   build: string[];
+  /** Deep check 1227: the test tools the repository DECLARES (tox.ini deps, test requirements files, test extras and groups) differ in content between the original code and the change. */
+  toolsChanged: boolean;
   /** P3: how many changed paths are none of these (the change's code): without one, B holds head's very files and no failure there is the change's. */
   source: number;
   /** N5: those paths (the change's non-test code files, deleted ones too): an exception the original code raises in one of them is read as failing there (`exceptionFromChangedCode`). */
@@ -163,7 +165,7 @@ async function toxIncludedFiles(repository: Pick<TestProofRepository, "directory
 
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
-  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], harness: [], added: 0, changed: 0, deleted: 0 };
+  const result: ChangedTests = { toolsChanged: false, paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], harness: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
   const toxIncluded = await toxIncludedFiles(repository);
   for (let index = 0; index + 1 < fields.length; index += 2) {
@@ -180,7 +182,18 @@ export async function changedTestFiles(repository: Pick<TestProofRepository, "di
       if (status === "A") { result.added += 1; result.addedPaths.push(path); } else result.changed += 1;
     }
   }
+  // Deep check 1227: with a build file changed, whether what the repository DECLARES for its tests changed too (a tool the change adds is on the head side and not on the original code's side).
+  if (result.build.length > 0) result.toolsChanged = await declaredToolsChanged(repository);
   return result;
+}
+
+/** Whether the declared test tools (`declaredToolsFingerprint`) differ in content between the original code and the candidate. A revision that cannot be read counts as different (never as the same). */
+async function declaredToolsChanged(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<boolean> {
+  const at = (revision: string) => declaredToolsFingerprint((path) => git(repository.directory, ["show", `${revision}:${path}`], {}, false).catch(() => undefined));
+  try {
+    const [before, after] = await Promise.all([at(repository.startCommit), at(repository.candidateTreeSha)]);
+    return before === "unreadable" || after === "unreadable" || before !== after;
+  } catch { return true; }
 }
 
 /**
@@ -301,7 +314,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await withNewCodeMissing(await viewOf(views, index, ran, entry), newCodeFor);
     const text = classifyEntry(entry, options.signal.aborted, added, queried[position], changedSources);
-    pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
+    pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, toolsChanged: perRepository.some(({ changed }) => changed.toolsChanged), ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it. B1: C's command leaves out the words that select a test file the change added.
   const runnerOf = (index: number) => runnerIdOf(commands[index]!, options.rootPath);

@@ -72,6 +72,8 @@ export interface CheckFacts {
   newTests: readonly string[] | undefined;
   /** The change edited a build or dependency file (`isBuildFile`). */
   buildChanged: boolean;
+  /** Deep check 1227: the test tools the repository DECLARES (tox.ini deps, test requirements files, test extras and groups) differ in content between the original code and the change. Absent: not known, read as not different. */
+  toolsChanged?: boolean;
   /**
    * The change edited a file that is neither a test, test support nor a build file (its code). Without one, B (or BH, when a build file changed) holds exactly head's files: a failure there that head did not have is a flake or the
    * environment, never the change, so it never reads "fails without the change" (review 1213 P3).
@@ -195,8 +197,15 @@ function creditsBeforeGuard(facts: CheckFacts): boolean {
   return checkReading(facts).verdict === "proves_change" || (perTestMode(facts) && facts.newTests!.some((id) => testReading(facts, id).verdict === "proves_change"));
 }
 
+/**
+ * With NO code file changed, BH would be head's own files, so nothing can confirm a credit from B when the test tools the repository declares differ between the sides: the original code's side lacks a tool head has, and the failure there is the
+ * missing tool's. Never a credit then. A change that only bumps a dependency (the declared test tools the same) keeps its reading.
+ */
+const toolsUnequal = (facts: CheckFacts): boolean => facts.buildChanged && !facts.sourceChanged && facts.toolsChanged === true;
+
 /** B's credit for the whole check, confirmed by BH when a build file and a code file changed. Any other reading is B's. */
 function guardedCheck(facts: CheckFacts, value: Reading): Reading {
+  if (value.verdict === "proves_change" && toolsUnequal(facts)) return UNRECOGNIZED_ON_OLD;
   if (value.verdict !== "proves_change" || !buildGuarded(facts)) return value;
   const fromHeadBuild = headBuildCheck(facts.headBuild, facts.newTests !== undefined);
   return fromHeadBuild.verdict === "proves_change" ? value : fromHeadBuild;
@@ -204,6 +213,7 @@ function guardedCheck(facts: CheckFacts, value: Reading): Reading {
 
 /** B's credit for one test, confirmed by BH's reading of the same test (no BH, or a BH that names nothing about the test, never confirms). */
 function guardedTest(facts: CheckFacts, id: string, value: Reading): Reading {
+  if (value.verdict === "proves_change" && toolsUnequal(facts)) return UNRECOGNIZED_ON_OLD;
   if (value.verdict !== "proves_change" || !buildGuarded(facts)) return value;
   const run = facts.headBuild;
   if (run === undefined) return UNRECOGNIZED_ON_OLD;

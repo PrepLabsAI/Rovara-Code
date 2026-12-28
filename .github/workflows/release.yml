@@ -126,6 +126,15 @@ jobs:
           mkdir "$RUNNER_TEMP/gitleaks-bin"
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
           echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+      # tests/unit/clean-copy-tools-flow-1227.test.ts drives the real `uv` offline and, on CI, fails without it (never skips). The same step, byte for byte, as ci.yml's test job.
+      - name: Install uv 0.13.5 (checksum pinned)
+        run: |
+          if [ "$(uname -m)" = aarch64 ]; then arch=aarch64; sum=4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403; else arch=x86_64; sum=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f; fi
+          curl -sSfL -o "$RUNNER_TEMP/uv.tar.gz" "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-${arch}-unknown-linux-gnu.tar.gz"
+          echo "${sum}  $RUNNER_TEMP/uv.tar.gz" | sha256sum --check -
+          mkdir "$RUNNER_TEMP/uv-bin"
+          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv-bin" --strip-components=1 "uv-${arch}-unknown-linux-gnu/uv"
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
           name: build-output

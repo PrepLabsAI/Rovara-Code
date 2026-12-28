@@ -10,11 +10,12 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { homeCacheEnvironment } from "../../packages/worker/src/home-cache.js";
 import { createProofRound } from "../../packages/worker/src/proof-round.js";
-import { cleanBuildProof } from "../../packages/worker/src/verification/clean-build-proof.js";
+import { BUILD_FILES_ALONE_NOTE, cleanBuildProof } from "../../packages/worker/src/verification/clean-build-proof.js";
 import { writeFakeWheels } from "../support/fake-python-wheels-1227.js";
 import { passedEntry } from "../support/test-proof-fixture.js";
 
 const exec = promisify(execFile);
+const onCi = process.env["CI"] === "true";
 const which = async (program: string): Promise<string | undefined> => (await exec("which", [program]).catch(() => ({ stdout: "" }))).stdout.trim() || undefined;
 let uvPath: string | undefined;
 let pythonPath: string | undefined;
@@ -63,15 +64,15 @@ function processSandbox(root: string, around: Around | undefined, log: string[])
       child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
       child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
       child.on("error", (error) => done({ exitCode: 127, stdout, stderr: String(error), timedOut: false }));
-      child.on("close", (code) => { log.push(`${command.executable} ${command.args.join(" ").slice(0, 120)} -> ${String(code)}`); done({ exitCode: code, stdout, stderr, timedOut: false }); });
+      child.on("close", (code) => { const full = [command.executable, ...command.args].join(" "); log.push(`${/\buv\b/u.test(full) && !full.includes("--offline") ? "ONLINE " : ""}${full.slice(0, 120)} -> ${String(code)}`); done({ exitCode: code, stdout, stderr, timedOut: false }); });
     });
   }
 }
 
-interface Outcome { kind: string; reason?: string; items: Array<{ verdict: string; reason?: string; test?: string }>; notes: string[]; runnerMissing?: string; runs: Array<[string, string, number | null | undefined]> }
+interface Outcome { /** How many steps of the prefetch (uv, with the network) ran in each round. */ online: number[]; kind: string; reason?: string; items: Array<{ verdict: string; reason?: string; test?: string }>; notes: string[]; runnerMissing?: string; runs: Array<[string, string, number | null | undefined]> }
 
 /** One case: a committed start, a committed change on top, and the check the project runs; the clean comparison the build step makes. */
-async function go(start: Record<string, string>, change: Record<string, string>, cmd: string[], around?: Around): Promise<Outcome> {
+async function go(start: Record<string, string>, change: Record<string, string>, cmd: string[], around?: Around, rounds = 1): Promise<Outcome> {
   const root = await realpath(await mkdtemp(join(base, "case-")));
   const ws = join(root, "ws");
   await mkdir(ws);
@@ -87,13 +88,19 @@ async function go(start: Record<string, string>, change: Record<string, string>,
       rootPath: ws, repositories: [{ repositoryId: "app", directory: ws, path: ".", baseCommit, candidateCommit, candidateTree: tree }], image: `img@sha256:${"a".repeat(64)}`, dependencyRoot: join(root, "deps"),
       scratch: (prefix) => mkdtemp(join(root, prefix)), newSandbox: ((sideRoot: string) => processSandbox(sideRoot, around, log)) as never,
     });
-    const outcome = await cleanBuildProof({
-      makeRound: () => ({ round: make() }), plan: { source: "project", readiness: [{ cwd: ".", executable: cmd[0]!, args: cmd.slice(1), timeoutSeconds: 120 }], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", cmd.join(" "))],
-      repositories: [{ repositoryId: "app", directory: ws, startCommit: baseCommit, candidateTreeSha: tree }], candidate: [{ repositoryId: "app", commitSha: candidateCommit, treeSha: tree }], candidateDigest: "a".repeat(64), rootPath: ws,
-      signal: new AbortController().signal, budgetMs: 300_000,
-    });
+    const online: number[] = [];
+    let outcome: Awaited<ReturnType<typeof cleanBuildProof>> | undefined;
+    for (let round = 0; round < rounds; round += 1) {
+      log.length = 0;
+      outcome = await cleanBuildProof({
+        makeRound: () => ({ round: make() }), plan: { source: "project", readiness: [{ cwd: ".", executable: cmd[0]!, args: cmd.slice(1), timeoutSeconds: 120 }], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", cmd.join(" "))],
+        repositories: [{ repositoryId: "app", directory: ws, startCommit: baseCommit, candidateTreeSha: tree }], candidate: [{ repositoryId: "app", commitSha: candidateCommit, treeSha: tree }], candidateDigest: "a".repeat(64), rootPath: ws,
+        signal: new AbortController().signal, budgetMs: 300_000,
+      });
+      online.push(log.filter((line) => line.startsWith("ONLINE ")).length);
+    }
     const out = outcome as unknown as { kind: string; reason?: string; proof?: { items: Outcome["items"]; originalRuns?: Array<{ side: string; after: string; exitCode?: number | null }> }; notes?: string[]; runnerMissing?: string };
-    return { kind: out.kind, ...(out.reason === undefined ? {} : { reason: out.reason }), items: out.proof?.items ?? [], notes: out.notes ?? [], ...(out.runnerMissing === undefined ? {} : { runnerMissing: out.runnerMissing }), runs: (out.proof?.originalRuns ?? []).map((run) => [run.side, run.after, run.exitCode]) };
+    return { online, kind: out.kind, ...(out.reason === undefined ? {} : { reason: out.reason }), items: out.proof?.items ?? [], notes: out.notes ?? [], ...(out.runnerMissing === undefined ? {} : { runnerMissing: out.runnerMissing }), runs: (out.proof?.originalRuns ?? []).map((run) => [run.side, run.after, run.exitCode]) };
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -113,8 +120,10 @@ const only = (outcome: Outcome): { kind: string; verdict: string | undefined; re
 const PROVES = { kind: "proof", verdict: "proves_change", reason: "failed_on_old" };
 const NOT_PROOF_BH = { kind: "proof", verdict: "does_not_prove", reason: "passed_on_old" };
 
-describe.skipIf(false)("the clean copy's tools, offline (uv and python3 needed)", () => {
-  const run = (name: string, work: () => Promise<void>): void => { it(name, async (context) => { if (uvPath === undefined || pythonPath === undefined) context.skip(); await work(); }, 180_000); };
+describe("the clean copy's tools, offline (uv and python3 needed)", () => {
+  // Where uv and python3 are there the cases run. Where they are not, they are skipped on a developer's machine and FAIL on CI (`CI=true`), so a runner that lost its uv cannot go green by running nothing (as the Chromium tests).
+  if (onCi) it("has uv and python3 installed (CI never skips these tests)", () => { expect(uvPath, "uv is missing or finds no python: the workflow's `Install uv` step").toBeDefined(); expect(pythonPath, "python3 is missing").toBeDefined(); });
+  const run = (name: string, work: () => Promise<void>): void => { it(name, async (context) => { if (uvPath === undefined || pythonPath === undefined) { if (onCi) throw new Error("uv or python3 is missing on CI"); context.skip(); } await work(); }, 180_000); };
 
   run("R4 python -m pytest, pytest only in tox.ini: the tools are installed, the new test fails on the original code, and that is proof", async () => {
     const outcome = await go(start({ "tox.ini": TOX("    pytest-cov\n") }), { ...FIX, "tests/test_new.py": REAL }, [...PYTEST_M, "tests/test_new.py"]);
@@ -230,6 +239,60 @@ describe.skipIf(false)("the clean copy's tools, offline (uv and python3 needed)"
     expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change");
   });
 
+  const NOT_CREDITED = (outcome: Outcome): void => { expect(outcome.kind).toBe("proof"); expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change"); };
+
+  run("N a change with NO code file that adds a tool in tox.ini and a test that needs it: the original code's side lacks the tool, so its failure is no proof", async () => {
+    NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { "tox.ini": TOX("    pytest-mock\n"), "tests/test_new.py": MOCKER }, PYTEST_M));
+  });
+
+  run("N2 the same through a test requirements file", async () => {
+    NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n" }), { "requirements-test.txt": "pytest\nfreezegun\n", "tests/test_new.py": LAZY }, PYTEST_M));
+  });
+
+  run("N3 the same through the dev group (uv installs it by itself)", async () => {
+    NOT_CREDITED(await go(start({ "pyproject.toml": PY('[dependency-groups]\ndev = ["pytest"]\n') }), { "pyproject.toml": PY('[dependency-groups]\ndev = ["pytest", "freezegun"]\n'), "tests/test_new.py": LAZY }, PYTEST_M));
+  });
+
+  run("N4 a change with no code file that only bumps the project's own dependency (the declared tools the same) keeps its credit: the bump is the fix", async () => {
+    const outcome = await go(start({ "pyproject.toml": PY().replace('["idna>=3"]', '["idna==2.10"]'), "tox.ini": TOX(), "tests/test_old.py": "def test_o():\n    assert True\n" }),
+      { "pyproject.toml": PY().replace('["idna>=3"]', '["idna==3.22"]'), "tests/test_new.py": "import idna\n\ndef test_v():\n    assert idna.__version__ == '3.22'\n" }, PYTEST_M);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  run("P the fix is the version bump and code changed too: the build files alone make the test pass, and the round says so (not 'passes without the change')", async () => {
+    const outcome = await go(start({ "pyproject.toml": PY().replace('["idna>=3"]', '["idna==2.10"]'), "tox.ini": TOX(), "tests/test_old.py": "def test_o():\n    assert True\n" }),
+      { ...FIX, "pyproject.toml": PY().replace('["idna>=3"]', '["idna==3.22"]'), "tests/test_new.py": "import idna\n\ndef test_v():\n    assert idna.__version__ == '3.22'\n" }, PYTEST_M);
+    expect(only(outcome)).toEqual(NOT_PROOF_BH);
+    expect(outcome.notes).toContain(BUILD_FILES_ALONE_NOTE);
+    // A comparison that never ran the build files alone does not say it.
+    const plain = await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M);
+    expect(plain.notes).not.toContain(BUILD_FILES_ALONE_NOTE);
+  });
+
+  run("R uv run pytest with a tox tool", async () => {
+    expect(only(await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, ["uv", "run", "pytest", "-q"]))).toEqual(PROVES);
+  });
+
+  run("M2 the OFFLINE step decides: a tool the prefetch reported but the offline step installed is installed (it is named in the note, no failure note), and nothing is lost for the side", async () => {
+    const around: Around = async (command, _root, actual) => {
+      const ran = await actual(command);
+      return command.args.join(" ").includes("--offline") || !command.args.join(" ").includes("pytest-mock") ? ran : { ...ran, stderr: `${ran.stderr}rovara-test-tools-failed: pytest-mock: error: a reason the prefetch gave\n` };
+    };
+    const outcome = await go(start({ "tox.ini": TOX("    pytest-mock\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around);
+    expect(only(outcome)).toEqual(PROVES);
+    expect(outcome.notes.some((note) => note.startsWith("Rovara could not install"))).toBe(false);
+    expect(outcome.notes.some((note) => note.startsWith("Rovara installed the test tools this repository declares (pytest, pytest-mock;"))).toBe(true);
+  });
+
+  run("H2 a tool that cannot be installed makes the entry a local hit for the hour: the second round downloads nothing, and no round downloads more than the two commits' entries", async () => {
+    const outcome = await go(start({ "tox.ini": TOX("    no-such-package-zzqq>=99\n") }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, undefined, 2);
+    expect(only(outcome)).toEqual(PROVES);
+    expect(outcome.online[0]).toBeGreaterThan(0);
+    // The first round fills one entry per commit (the original code's and the candidate's: uv keys an entry by its commit), two steps each; never one per side.
+    expect(outcome.online[0]).toBeLessThanOrEqual(4);
+    expect(outcome.online[1]).toBe(0);
+  });
+
   run("M the prefetch's real reason is the one kept: the offline step's own words ('network disabled') for the same tool never replace it, and the note names the tool once", async () => {
     const said = (label: string, reason: string): string => `rovara-test-tools-failed: ${label}: ${reason}\n`;
     const around: Around = async (command, _root, actual) => {
@@ -247,9 +310,29 @@ describe.skipIf(false)("the clean copy's tools, offline (uv and python3 needed)"
   });
 
   run("L pip (requirements.txt) with tox's pytest and a test extra", async () => {
-    if (!pipOk) return;
+    if (!pipOk) return; // pip itself is not what CI installs; the uv cases are
     const files = { ...start({ "requirements.txt": "idna\n", "pyproject.toml": PY('[project.optional-dependencies]\ntest = ["pytest", "freezegun"]\n').replace('dependencies = ["idna>=3"]\n', ""), "tox.ini": TOX() }), "conftest.py": "import sys, os\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))\n" };
     const outcome = await go(files, { ...FIX, "tests/test_new.py": REAL }, PYTEST_M);
     expect(only(outcome)).toEqual(PROVES);
+  });
+});
+
+describe("CI installs the pinned uv where these tests run", () => {
+  const read = (path: string): string => readFileSync(join(process.cwd(), path), "utf8");
+  const stepOf = (text: string): string => / {6}- name: Install uv 0\.13\.5 \(checksum pinned\)\n {8}run: \|\n((?: {10}.*\n)+)/u.exec(text)?.[1] ?? "";
+
+  it("ci.yml's test job and release.yml's test shards have the same checksum-pinned uv step, before the tests run", () => {
+    const ci = read(".github/workflows/ci.yml");
+    const release = read(".github/workflows/release.yml");
+    expect(stepOf(ci)).not.toBe("");
+    expect(stepOf(release)).toBe(stepOf(ci));
+    const step = stepOf(ci);
+    expect(step).toContain("f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f");
+    expect(step).toContain("4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403");
+    expect(step).toContain("sha256sum --check -");
+    expect(ci.indexOf("Install uv 0.13.5")).toBeLessThan(ci.indexOf("Tests (the whole suite)"));
+    expect(release.indexOf("Install uv 0.13.5")).toBeLessThan(release.indexOf("Run test shard"));
+    // The ordinary account the CodeBuild shards switch to can enter the folder.
+    expect(ci).toContain('"$RUNNER_TEMP/gitleaks-bin" "$RUNNER_TEMP/uv-bin"; do');
   });
 });

@@ -10,7 +10,8 @@ const run = promisify(execFile);
 
 const FAKE_PYTEST = String.raw`
 import importlib.util, inspect, os, sys, time, traceback
-from xml.sax.saxutils import quoteattr
+import xml.sax.saxutils as saxutils
+quoteattr = saxutils.quoteattr
 
 def _collect(paths):
     found = []

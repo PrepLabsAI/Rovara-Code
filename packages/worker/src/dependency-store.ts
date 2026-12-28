@@ -520,18 +520,37 @@ export const dependencyStoreFolder = (root: string, key: string): string => join
 
 interface DependencyMarker { key: string; ecosystem: Ecosystem; pinned: boolean; files: ReadonlyArray<{ path: string; sha256: string }>; image: string; createdAt: string; bytes: number; /** Deep check 1227: a test tool the prefetch could not install (its marked lines). An entry that has any is never a hit again: it belongs to the round that made it. */ toolFailures?: string[] }
 
-/**
- * The entry's folder when `plan` is in the store (a real directory whose marker holds this key), else undefined. An entry whose prefetch could not install a declared test tool (`toolFailures`) is not "in the store" for anyone
- * but the round that made it (`withToolFailures`): it is never a hit, never uploaded to the project's saved copy, and the next prefetch of the key replaces it.
- */
-export async function storedDependencies(root: string, plan: Pick<DependencyPlan, "key">, options: { withToolFailures?: boolean } = {}): Promise<string | undefined> {
+/** How long an entry whose prefetch could not install a declared test tool stays a LOCAL hit (its stored failures are told to every round that asks): a tool that is gone from the index is not downloaded for again on every round. */
+export const FLAGGED_ENTRY_LOCAL_MS = 60 * 60 * 1000;
+
+/** The entry's folder and marker when `plan` is in the store (a real directory whose marker holds this key), whatever its tool failures; undefined otherwise. */
+async function storedEntry(root: string, plan: Pick<DependencyPlan, "key">): Promise<{ folder: string; marker: Partial<DependencyMarker> } | undefined> {
   const folder = dependencyStoreFolder(root, plan.key);
   try {
     if (!(await lstat(folder)).isDirectory()) return undefined;
     const marker = JSON.parse(await readFile(join(folder, DEPENDENCY_MARKER), "utf8")) as Partial<DependencyMarker>;
-    if ((marker.toolFailures?.length ?? 0) > 0 && options.withToolFailures !== true) return undefined;
-    return marker.key === plan.key ? folder : undefined;
+    return marker.key === plan.key ? { folder, marker } : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * The entry's folder when `plan` is in the store, else undefined. An entry whose prefetch could not install a declared test tool (`toolFailures`) is not "in the store" for the readers that share it (the project's saved copy, the cache
+ * fill): never uploaded, and `ensureDependencies` reuses it only locally and only for `FLAGGED_ENTRY_LOCAL_MS` (`withToolFailures`: the round that places it).
+ */
+export async function storedDependencies(root: string, plan: Pick<DependencyPlan, "key">, options: { withToolFailures?: boolean } = {}): Promise<string | undefined> {
+  const found = await storedEntry(root, plan);
+  if (found === undefined) return undefined;
+  return (found.marker.toolFailures?.length ?? 0) > 0 && options.withToolFailures !== true ? undefined : found.folder;
+}
+
+/** The local hit for `plan`: a whole entry, or a flagged one younger than `FLAGGED_ENTRY_LOCAL_MS` (with the failures it was stored with). */
+async function localHit(root: string, plan: Pick<DependencyPlan, "key">, now: Date): Promise<{ folder: string; toolFailures?: string[] } | undefined> {
+  const found = await storedEntry(root, plan);
+  if (found === undefined) return undefined;
+  const failures = found.marker.toolFailures ?? [];
+  if (failures.length === 0) return { folder: found.folder };
+  const made = Date.parse(found.marker.createdAt ?? "");
+  return Number.isFinite(made) && now.getTime() - made >= 0 && now.getTime() - made < FLAGGED_ENTRY_LOCAL_MS ? { folder: found.folder, toolFailures: failures } : undefined;
 }
 
 /**
@@ -673,11 +692,11 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
   const running = INFLIGHT.get(plan.key);
   if (running !== undefined) return running.then((result) => (result.ok ? { ok: true as const, hit: false, ...(result.toolFailures === undefined ? {} : { toolFailures: result.toolFailures }) } : result));
   const job = (async (): Promise<EnsureResult> => {
-    const found = await storedDependencies(root, plan);
+    const found = await localHit(root, plan, options.now?.() ?? new Date());
     if (found !== undefined) {
       const now = new Date();
-      await utimes(join(found, DEPENDENCY_MARKER), now, now).catch(() => undefined);
-      return { ok: true, hit: true };
+      await utimes(join(found.folder, DEPENDENCY_MARKER), now, now).catch(() => undefined);
+      return { ok: true, hit: true, ...(found.toolFailures === undefined ? {} : { toolFailures: found.toolFailures }) };
     }
     const where = plan.repoPath === "." ? "this project" : plan.repoPath;
     // PC2: a fresh machine fills the entry from the project's saved copy (checked and unpacked by the remote tier) instead of downloading it again; any failure there is a plain miss.

@@ -20,7 +20,7 @@ import type { OriginalCode, OriginalCodeRepository } from "./verification/origin
 import type { TaskSandbox } from "./task-sandbox.js";
 import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
-import { TEST_TOOLS_FAILED_MARK, testToolFailuresOf, testToolsFailureNote, testToolsNote } from "./dependency-test-tools.js";
+import { addOfflineFailures, failedLabelsOf, failureWords, prefetchReasonsOf, testToolsFailureNote, testToolsNote, toolKey, toolsDifference } from "./dependency-test-tools.js";
 import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
@@ -267,14 +267,14 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     return { path: lockPath, original };
   }
 
-  /** The dependency data of each plan, from the store (prefetched in a clean container on a miss), placed in the side's own cache folder. Returns the test tools the prefetch could not install (`label` and the real reason). */
+  /** The dependency data of each plan, from the store (prefetched in a clean container on a miss), placed in the side's own cache folder. Returns the reasons the prefetch gave for the test tools it could not install (by repository and label). */
   async function placeDependenciesOf(plans: readonly DependencyPlan[], root: string, signal: AbortSignal): Promise<Map<string, string>> {
       const failed = new Map<string, string>();
       for (const plan of plans) {
         try {
           const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }), ...(options.remote === undefined ? {} : { remote: options.remote }) });
           if (!ensured.ok) throw new Error(ensured.reason);
-          for (const failure of testToolFailuresOf((ensured.toolFailures ?? []).map((line) => `${TEST_TOOLS_FAILED_MARK} ${line}`).join("\n"))) failed.set(failure.label, failure.reason);
+          for (const [key, reason] of prefetchReasonsOf(plan.repoPath, ensured.toolFailures ?? [])) failed.set(key, reason);
           await placeDependencies(options.dependencyRoot, plan, root);
         } finally {
           // The entry of a plan with private libraries holds their data: it was made for this round alone.
@@ -284,21 +284,21 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       return failed;
   }
 
-  /** One of a plan's offline install commands: it stops the side when it fails; a tool it marks as not installed is added to `failed` unless the prefetch already named it. */
-  async function installStep(plan: DependencyPlan, command: DependencyPlan["install"][number], runners: CheckRunners, root: string, signal: AbortSignal, failed: Map<string, string>): Promise<void> {
+  /** One of a plan's offline install commands: it stops the side when it fails; a tool it marks as not installed is added to `failed` (with the prefetch's reason when it gave one). */
+  async function installStep(plan: DependencyPlan, command: DependencyPlan["install"][number], runners: CheckRunners, root: string, signal: AbortSignal, prefetchReasons: ReadonlyMap<string, string>, failed: Map<string, string>): Promise<void> {
     const result = await runners.runProjectCommand(command, signal);
     if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}`);
-    for (const failure of testToolFailuresOf(result.stderr)) if (!failed.has(failure.label)) failed.set(failure.label, failure.reason);
+    addOfflineFailures(plan.repoPath, result.stderr, prefetchReasons, failed);
   }
 
   /**
    * Rovara's own offline install line, run in the side's container from the placed data. The declared test tools are soft steps: a tool that could not be installed says so on a marked line (never stops the round). The real reason is the
-   * prefetch's (`prefetchFailed`: the network was there); the offline step's own words for the same tool ("network disabled") are not kept over it. Returns every tool that failed, with its reason.
+   * prefetch's (`prefetchFailed`: the network was there); the offline step's own words for the same tool ("network disabled") are not kept over it. The OFFLINE step decides that a tool failed. Returns every tool that failed, by repository and label, with its reason.
    */
   async function installPlans(plans: readonly DependencyPlan[], runners: CheckRunners, root: string, signal: AbortSignal, prefetchFailed: ReadonlyMap<string, string>): Promise<Map<string, string>> {
-      const failed = new Map(prefetchFailed);
+      const failed = new Map<string, string>();
       for (const plan of plans) {
-        for (const command of plan.install) await installStep(plan, command, runners, root, signal, failed);
+        for (const command of plan.install) await installStep(plan, command, runners, root, signal, prefetchFailed, failed);
       }
       return failed;
   }
@@ -306,11 +306,10 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   /** The two sides of a comparison must have had the same test tools: a tool both declare that could be installed on one side and not on the other is a difference no test can be read through, so the side that shows it is not made. */
   const toolRecords: Array<{ label: Side["label"]; declared: ReadonlySet<string>; failed: ReadonlySet<string> }> = [];
   function recordToolsOf(label: Side["label"], plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>): void {
-    const declared = new Set(plans.flatMap((plan) => plan.tools?.units.map((unit) => unit.label) ?? []));
+    const declared = new Set(plans.flatMap((plan) => plan.tools?.units.map((unit) => toolKey(plan.repoPath, unit.label)) ?? []));
     for (const other of toolRecords) {
       if (other.label === label) continue;
-      // A failure on one side only is a difference in tools, unless the tool is one the other side does not declare at all (the change added it: the guard run decides that). A failed step no declared tool names is unknown, so it counts.
-      const differs = [...new Set([...failed.keys(), ...other.failed])].find((tool) => failed.has(tool) !== other.failed.has(tool) && declared.has(tool) === other.declared.has(tool));
+      const differs = toolsDifference({ declared, failed: new Set(failed.keys()) }, other);
       if (differs !== undefined) throw new Error(`the test tool ${differs.slice(0, 80)} could not be installed on one side of the comparison and was on the other, so the two sides did not have the same tools`);
     }
     toolRecords.push({ label, declared, failed: new Set(failed.keys()) });
@@ -319,10 +318,10 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   /** After the steps ran: what was installed, and what could not be and why (once each), in the round's notes. */
   function noteTools(plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>, root: string): void {
     for (const plan of plans) {
-      const note = plan.tools === undefined ? undefined : testToolsNote(plan.tools, plan.repoPath, new Set(failed.keys()));
+      const note = plan.tools === undefined ? undefined : testToolsNote(plan.tools, plan.repoPath, failedLabelsOf(failed, plan.repoPath));
       if (note !== undefined && !notes.includes(note)) notes.push(note);
     }
-    const failure = testToolsFailureNote(failed, root);
+    const failure = testToolsFailureNote(failureWords(failed), root);
     if (failure !== undefined && !notes.includes(failure)) notes.push(failure);
   }
 

@@ -41,3 +41,23 @@ Each applied alone, the named tests run (`--maxWorkers=2`), the source restored 
 | M19 | proof-round.ts `installPlans` | the offline step's words replace the prefetch's real reason | SURVIVED first, killed after case M (prefetch reason) was added |
 
 Not mutated: the per-tool fallback loop (its calls are pinned one by one in the fake-uv test, so a removed loop changes the logged calls).
+
+## Third pass (the recheck's NO-GO): mutants on the new lines
+
+Each applied alone, the named tests run (`--maxWorkers=2`), the source restored by the script.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| M20 | proof-round.ts `toolsDifference` | a failed step that no declared tool names is ignored | killed (flow I2 and the unit cases) |
+| M21 | `toolsDifference` | a tool only one side declares is compared too | killed (flow I3, I4) |
+| M22 | fails-without-change.ts `toolsUnequal` | always false (no-code change with differing declared tools still credits) | killed |
+| M23 | test-proof.ts `changedTestFiles` | `toolsChanged` never computed | killed |
+| M24 | dependency-store.ts `localHit` | a flagged entry is a local hit for ever (no one-hour limit) | killed |
+| M25 | `localHit` | a flagged entry is never a local hit | killed |
+| M26 | dependency-test-tools.ts `PIP_LOCAL_LINE` | option lines (`-...`) are not local | killed |
+| M27 | `PIP_LOCAL_LINE` | `://` anywhere is not local | killed |
+| M28 | proof-round.ts `installPlans` | the prefetch's report (not the offline step) decides that a tool failed | killed (flow M2) |
+| M29 | `toolKey` | the repository is left out of the key | killed |
+| M30 | clean-build-proof.ts `withBuildFilesNote` | the "build files alone" note is never said | killed (flow P) |
+| M31 | `declaredToolsFingerprint` | the dev group table's own text is not compared | SURVIVED first (the plain group specs were enough in the test), killed after a marker entry was added |
+| M32 | `declaredToolsFingerprint` | the test extras table's own text is not compared | killed |

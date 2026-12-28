@@ -450,3 +450,45 @@ describe("every requirements file the reader accepts, and every tox -r target, i
     expect((await changedTestFiles({ directory: plain.directory, startCommit: plain.startCommit, candidateTreeSha: plain.candidateTreeSha })).build).toEqual([]);
   });
 });
+
+describe("no code file changed: when the declared test tools differ between the sides, B's credit is never one", () => {
+  const credited = (over: Partial<CheckFacts>): CheckFacts => facts(failed(read({ [T]: "failed" })), { buildChanged: true, sourceChanged: false, control: C_PASSED, ...over });
+
+  it("the change only adds a test tool and a test (cases N, N2, N3): no credit for the test and none for the check", () => {
+    const f = credited({ toolsChanged: true });
+    expect(decideTest(f, T)).toEqual({ verdict: "could_not_run_on_old", reason: "unrecognized_failure_on_old" });
+    expect(decideCheck(credited({ toolsChanged: true, newTests: undefined, base: failed({ kind: "none" }, "assertion_failed_on_old") })).verdict).not.toBe("proves_change");
+    // A "needs the change to load" credit is no better: the test could not load for want of the tool.
+    const absent = facts(failed(read({ "tests/test_old.spec.txt::still": "passed", "tests/test_feature.spec.txt": "error" })), { buildChanged: true, sourceChanged: false, control: C_PASSED, toolsChanged: true });
+    expect(decideTest(absent, T).verdict).not.toBe("proves_change");
+  });
+
+  it("a change that only bumps a dependency (the declared tools the same, or not known) keeps its credit on purpose", () => {
+    expect(decideTest(credited({ toolsChanged: false }), T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
+    expect(decideTest(credited({}), T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
+  });
+
+  it("with no build file changed, the tools are not asked about; with a code file changed the guard run decides, as before", () => {
+    expect(decideTest(credited({ toolsChanged: true, buildChanged: false, sourceChanged: true }), T).verdict).toBe("proves_change");
+    expect(decideTest(credited({ toolsChanged: true, sourceChanged: true }), T).verdict).toBe("could_not_run_on_old");
+    expect(decideTest(credited({ toolsChanged: true, sourceChanged: true, headBuild: failed(read({ [T]: "failed" }), "assertion_failed_on_old") }), T).verdict).toBe("proves_change");
+  });
+
+  it("changedTestFiles reads it from the two revisions: tox.ini, a test requirements file, a test extra or the dev group changing is a difference; a dependency bump is not", async () => {
+    const PY = (body = "") => `[project]\nname = "m"\nversion = "0.1"\n${body}\n`;
+    const check = async (start: Record<string, string>, candidate: Record<string, string>): Promise<boolean> => {
+      const made = await repositoryWithCandidate(start, candidate);
+      cleanup.push(made.directory);
+      return (await changedTestFiles({ directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha })).toolsChanged;
+    };
+    const tox = (more = "") => `[testenv]\ndeps =\n    pytest\n${more}commands = pytest\n`;
+    expect(await check({ "tox.ini": tox(), "tests/test_a.py": "def test_a():\n    pass\n" }, { "tox.ini": tox("    pytest-mock\n"), "tests/test_b.py": "def test_b():\n    pass\n" })).toBe(true);
+    expect(await check({ "requirements-test.txt": "pytest\n" }, { "requirements-test.txt": "pytest\nfreezegun\n" })).toBe(true);
+    expect(await check({ "pyproject.toml": PY('[dependency-groups]\ndev = ["pytest"]\n') }, { "pyproject.toml": PY('[dependency-groups]\ndev = ["pytest", "freezegun"]\n') })).toBe(true);
+    expect(await check({ "pyproject.toml": PY('[project.optional-dependencies]\ntest = ["pytest"]\n') }, { "pyproject.toml": PY('[project.optional-dependencies]\ntest = ["pytest", "freezegun"]\n') })).toBe(true);
+    // A dependency bump: a build file changed, the declared test tools did not.
+    expect(await check({ "pyproject.toml": PY('dependencies = ["idna==2.10"]\n') }, { "pyproject.toml": PY('dependencies = ["idna==3.4"]\n') })).toBe(false);
+    // No build file changed: nothing to read.
+    expect(await check({ "src/a.py": "x = 1\n" }, { "src/a.py": "x = 2\n" })).toBe(false);
+  });
+});

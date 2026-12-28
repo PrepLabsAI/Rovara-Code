@@ -18,7 +18,7 @@ describe("what is a missing runner (the whole output is the runner's own start-u
     expect(missingRunnerOf(run("Command not found: pytest\n"), cmd("poetry", "run", "pytest"))?.runner).toBe("pytest");
     const node = [
       "node:internal/modules/cjs/loader:1228", "  throw err;", "  ^", "", "Error: Cannot find module '/w/node_modules/mocha/bin/mocha'", "    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)",
-      "    at Module._load (node:internal/modules/cjs/loader:1051:27) {", "  code: 'MODULE_NOT_FOUND',", "  requireStack: []", "}", "", "Node.js v22.1.0",
+      "    at Module._load (node:internal/modules/cjs/loader:1051:27) {", "  code: 'MODULE_NOT_FOUND',", "  requireStack: []", "}", "", "Node.js v20.11.1",
     ].join("\n");
     expect(missingRunnerOf(run(node), cmd("node", "node_modules/mocha/bin/mocha"))?.runner).toBe("mocha");
     expect(missingRunnerOf(run("Could not open input file: vendor/bin/phpunit\n"), cmd("php", "vendor/bin/phpunit"))?.runner).toBe("phpunit");

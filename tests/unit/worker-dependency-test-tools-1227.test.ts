@@ -10,7 +10,7 @@ import { containerPrefetch } from "../../packages/worker/src/dependency-prefetch
 import type { DependencyPlan } from "../../packages/worker/src/dependency-store.js";
 import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
 import { DEPENDENCY_MARKER, ensureDependencies, placeDependencies, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
-import { PIP_LOCAL_LINE, TEST_TOOLS_FAILED_MARK, TEST_TOOLS_FAILURE_PREFIX, testToolFailuresOf, testToolsFailureNote, testToolsNote, testToolsOf } from "../../packages/worker/src/dependency-test-tools.js";
+import { PIP_LOCAL_LINE, addOfflineFailures, declaredToolsFingerprint, failedLabelsOf, failureWords, prefetchReasonsOf, toolKey, toolsDifference, TEST_TOOLS_FAILED_MARK, TEST_TOOLS_FAILURE_PREFIX, testToolFailuresOf, testToolsFailureNote, testToolsNote, testToolsOf } from "../../packages/worker/src/dependency-test-tools.js";
 
 const exec = promisify(execFile);
 let base: string;
@@ -170,19 +170,19 @@ describe("pip with requirements.txt", () => {
   });
 
   it("the project's own requirements.txt is scoped the same way: a direct reference in it is this commit's alone (it was shared before)", async () => {
-    for (const line of ["evil @ file:///tmp/x", "evil@git+https://example.test/x.git", "evil @ https://example.test/x.whl"]) {
+    for (const line of ["evil @ file:///tmp/x", "evil@git+https://example.test/x.git", "evil @ https://example.test/x.whl", "--index-url file:///tmp/index", "-i https://mirror.example.test/simple", "--extra-index-url http://mirror.example.test/simple"]) {
       await put("requirements.txt", `flask==3.0.0\n${line}\n`);
       const first = (await plan("1".repeat(40))).plans[0]!;
       expect(first.shareable, line).toBe(false);
       expect(first.key, line).not.toBe((await plan("2".repeat(40))).plans[0]!.key);
     }
-    await put("requirements.txt", "flask==3.0.0 ; python_version >= '3.9'\nidna>=3 # fixed, see foo@bar\n");
+    await put("requirements.txt", "flask==3.0.0 ; python_version >= '3.9' \\\n    --hash=sha256:abcdef\nidna>=3 # fixed, see foo@bar and https://example.test\n");
     expect((await plan("1".repeat(40))).plans[0]!.key).toBe((await plan("2".repeat(40))).plans[0]!.key);
   });
 
   it("PIP_LOCAL_LINE: the forms that are not a plain index requirement", () => {
-    for (const line of ["-e .", "--editable x", "-r a.txt", "-c c.txt", "-f dir", "./a", "/a", "~/a", "file:///a", "https://x/y.whl", "git+https://x/y.git", "name @ file:///a", "name@git+https://x", "n @ https://x"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(true);
-    for (const line of ["flask==3.0.0", "idna>=3,<4", "pytest[testing]>=7", "numpy ; python_version >= '3.9'", "    --hash=sha256:abcdef"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(false);
+    for (const line of ["-e .", "--editable x", "-r a.txt", "-c c.txt", "-f dir", "./a", "/a", "~/a", "file:///a", "https://x/y.whl", "git+https://x/y.git", "name @ file:///a", "name@git+https://x", "n @ https://x", "--index-url file:///x", "-i https://x/simple", "--extra-index-url http://x", "--trusted-host x", "--no-binary :all:", "  -Z", "flask==3.0 ; python_version > '3' https://x"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(true);
+    for (const line of ["flask==3.0.0", "idna>=3,<4", "pytest[testing]>=7", "numpy ; python_version >= '3.9'", "    --hash=sha256:abcdef", "--hash sha256:abcdef"]) expect(PIP_LOCAL_LINE.test(line), line).toBe(false);
   });
 });
 
@@ -319,15 +319,15 @@ describe("an entry whose prefetch could not install a declared tool is never sto
   const options = { signal: new AbortController().signal, image: IMAGE };
   const store = (): string => join(base, "store");
 
-  it("the round that made it gets its data and the failures; nobody else gets a hit, the next prefetch replaces it, and a clean prefetch is stored as always", async () => {
+  it("an entry with a failed tool is a LOCAL hit for one hour (the failures come back with it, nothing is downloaded again), never shared; after the hour the next round replaces it; a clean prefetch is stored as always", async () => {
     await put("pyproject.toml", PYPROJECT);
     await put("tox.ini", TOX);
     await mkdir(store(), { recursive: true });
     const planned = (await plan()).plans[0]!;
+    const at = (minutes: number) => ({ ...options, now: () => new Date(Date.UTC(2026, 11, 28, 12, minutes)) });
     const flaky = prefetchWith(["no-such-package-zzqq: error: No solution found"]);
-    const first = await ensureDependencies(store(), planned, flaky, options);
-    expect(first).toEqual({ ok: true, hit: false, toolFailures: ["no-such-package-zzqq: error: No solution found"] });
-    // Not a hit for a later ensure, not found by the readers of the store (the project's saved copy, the cache fill); the round that made it still places it.
+    expect(await ensureDependencies(store(), planned, flaky, at(0))).toEqual({ ok: true, hit: false, toolFailures: ["no-such-package-zzqq: error: No solution found"] });
+    // Not shared: the project's saved copy and the cache fill read `storedDependencies` and never see it; the round that places it does.
     expect(await storedDependencies(store(), planned)).toBeUndefined();
     expect(await storedDependencies(store(), planned, { withToolFailures: true })).toBeDefined();
     const marker = JSON.parse(await readFile(join(store(), "deps", planned.key, DEPENDENCY_MARKER), "utf8")) as { toolFailures?: string[] };
@@ -336,14 +336,29 @@ describe("an entry whose prefetch could not install a declared tool is never sto
     await mkdir(roundRoot, { recursive: true });
     await placeDependencies(store(), planned, roundRoot);
     expect(await readFile(join(roundRoot, ".agentx-cache/uv-cache/data.txt"), "utf8")).toBe("data");
-    // The next round prefetches again (never reuses it) and, when it works, stores the entry as always.
-    const clean = prefetchWith(undefined);
-    expect(await ensureDependencies(store(), planned, clean, options)).toEqual({ ok: true, hit: false });
-    expect(clean.runs).toBe(1);
+    // A later round inside the hour: a hit, with the stored failures, and no prefetch (a dead tool does not make every round download everything again).
+    const again = prefetchWith(["other: x"]);
+    expect(await ensureDependencies(store(), planned, again, at(59))).toEqual({ ok: true, hit: true, toolFailures: ["no-such-package-zzqq: error: No solution found"] });
+    expect(again.runs).toBe(0);
+    // At the hour, and after it: not a hit; the prefetch runs again and replaces the entry.
+    const afterHour = prefetchWith(undefined);
+    expect(await ensureDependencies(store(), planned, afterHour, at(60))).toEqual({ ok: true, hit: false });
+    expect(afterHour.runs).toBe(1);
     expect(await storedDependencies(store(), planned)).toBeDefined();
     const hit = prefetchWith(["x: y"]);
-    expect(await ensureDependencies(store(), planned, hit, options)).toEqual({ ok: true, hit: true });
+    expect(await ensureDependencies(store(), planned, hit, at(61))).toEqual({ ok: true, hit: true });
     expect(hit.runs).toBe(0);
+  });
+
+  it("a flagged entry whose clock is unreadable or in the future is not trusted: it is replaced", async () => {
+    await put("pyproject.toml", PYPROJECT);
+    await put("tox.ini", TOX);
+    await mkdir(store(), { recursive: true });
+    const planned = (await plan()).plans[0]!;
+    await ensureDependencies(store(), planned, prefetchWith(["a: b"]), { ...options, now: () => new Date(Date.UTC(2026, 11, 28, 12, 30)) });
+    const early = prefetchWith(undefined);
+    expect(await ensureDependencies(store(), planned, early, { ...options, now: () => new Date(Date.UTC(2026, 11, 28, 11, 0)) })).toEqual({ ok: true, hit: false });
+    expect(early.runs).toBe(1);
   });
 
   it("a second round that asks for the same key at the same time is told the same failures", async () => {
@@ -382,5 +397,74 @@ describe("the trusted prefetch reports the tools its steps could not install", (
     const clean = await containerPrefetch(await ports(["", ""])).run(PLAN, new AbortController().signal);
     expect(clean.ok).toBe(true);
     if (clean.ok) { expect("toolFailures" in clean).toBe(false); await clean.cleanup(); }
+  });
+});
+
+describe("the tools of one comparison are named by repository and label; the offline step decides, the prefetch gives the reason", () => {
+  const side = (declared: string[], failed: string[]) => ({ declared: new Set(declared), failed: new Set(failed) });
+
+  it("a failure on one side only is a difference (both directions); a tool only one side declares is not (the guard run reads that); a step no declared tool names is unknown, so it counts", () => {
+    const pytest = toolKey(".", "pytest-mock");
+    expect(toolsDifference(side([pytest], [pytest]), side([pytest], []))).toBe("pytest-mock");
+    expect(toolsDifference(side([pytest], []), side([pytest], [pytest]))).toBe("pytest-mock");
+    expect(toolsDifference(side([pytest], [pytest]), side([pytest], [pytest]))).toBeUndefined();
+    expect(toolsDifference(side([pytest], []), side([pytest], []))).toBeUndefined();
+    // The change added the tool: the other side does not declare it at all.
+    expect(toolsDifference(side([pytest], [pytest]), side([], []))).toBeUndefined();
+    expect(toolsDifference(side([], []), side([pytest], [pytest]))).toBeUndefined();
+    // Unknown step (no side declares it): one side only is a difference, in both directions.
+    const unknown = toolKey(".", "uv pip install");
+    expect(toolsDifference(side([pytest], [unknown]), side([pytest], []))).toBe("uv pip install");
+    expect(toolsDifference(side([pytest], []), side([pytest], [unknown]))).toBe("uv pip install");
+    // The same label in two repositories is two tools: a failure in one repository is not the other's.
+    expect(toolsDifference(side([toolKey("a", "pytest"), toolKey("b", "pytest")], [toolKey("a", "pytest")]), side([toolKey("a", "pytest"), toolKey("b", "pytest")], [toolKey("b", "pytest")]))).toBe("pytest");
+    expect(failedLabelsOf(new Map([[toolKey("a", "pytest"), "x"], [toolKey("b", "mock"), "y"]]), "a")).toEqual(new Set(["pytest"]));
+    expect([...failureWords(new Map([[toolKey(".", "pytest"), "x"], [toolKey("svc/api", "mock"), "y"]])).keys()]).toEqual(["pytest", "svc/api: mock"]);
+  });
+
+  it("the prefetch's marked lines are carried by key and are only reasons: a tool counts as failed only when the offline step says so, with the prefetch's words", () => {
+    const reasons = prefetchReasonsOf("svc", ["pytest-mock: error: No solution found", "freezegun: gone"]);
+    expect([...reasons]).toEqual([[toolKey("svc", "pytest-mock"), "error: No solution found"], [toolKey("svc", "freezegun"), "gone"]]);
+    const failed = new Map<string, string>();
+    // The offline step names only pytest-mock (words "network was disabled") and a tool the prefetch did not name.
+    addOfflineFailures("svc", `${TEST_TOOLS_FAILED_MARK} pytest-mock: network was disabled\n${TEST_TOOLS_FAILED_MARK} other: offline reason\n`, reasons, failed);
+    expect([...failed]).toEqual([[toolKey("svc", "pytest-mock"), "error: No solution found"], [toolKey("svc", "other"), "offline reason"]]);
+    // freezegun failed in the prefetch only: the offline step installed it, so it is not a failure of this side.
+    expect(failed.has(toolKey("svc", "freezegun"))).toBe(false);
+    // The same label of another repository is not touched.
+    expect(failed.has(toolKey(".", "pytest-mock"))).toBe(false);
+  });
+});
+
+describe("what the repository declares for its tests, as one string to compare by content", () => {
+  const at = (files: Record<string, string>) => (path: string): Promise<string | undefined> => Promise.resolve(files[path]);
+  const base = { "pyproject.toml": PYPROJECT, "tox.ini": TOX, "requirements-test.txt": "pytest\n" };
+
+  it("changes when tox deps, a test requirements file (also one tox includes with -r), a test extra or a group (dev too) change; not when the project's own dependencies or its code do", async () => {
+    const print = (files: Record<string, string>) => declaredToolsFingerprint(at(files));
+    const first = await print(base);
+    expect(await print({ ...base })).toBe(first);
+    expect(await print({ ...base, "tox.ini": TOX.replace("pytest-cov>=4", "pytest-cov>=5") })).not.toBe(first);
+    expect(await print({ ...base, "requirements-test.txt": "pytest\nfreezegun\n" })).not.toBe(first);
+    expect(await print({ ...base, "tox.ini": `${TOX}    -r ci/deps.in\n`, "ci/deps.in": "mock\n" })).not.toBe(first);
+    const withInclude = { ...base, "tox.ini": `${TOX}    -r ci/deps.in\n`, "ci/deps.in": "mock\n" };
+    expect(await print({ ...withInclude, "ci/deps.in": "mock\nfreezegun\n" })).not.toBe(await print(withInclude));
+    expect(await print({ ...base, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest"]\n` })).not.toBe(first);
+    const extra = { ...base, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest"]\n` };
+    expect(await print({ ...extra, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest", "freezegun"]\n` })).not.toBe(await print(extra));
+    const dev = { ...base, "pyproject.toml": `${PYPROJECT}\n[dependency-groups]\ndev = ["pytest"]\n` };
+    expect(await print({ ...dev, "pyproject.toml": `${PYPROJECT}\n[dependency-groups]\ndev = ["pytest", "freezegun"]\n` })).not.toBe(await print(dev));
+    // A group entry that is not a plain requirement (a marker) is not in the reader's specs, but it is a tool: the table's own text is compared too.
+    const marker = ', "freezegun>=1 ; python_version > \'3.8\'"';
+    const grouped = (tail: string) => ({ ...base, "pyproject.toml": `${PYPROJECT}\n[dependency-groups]\ndev = ["pytest"${tail}]\n` });
+    const extraed = (tail: string) => ({ ...base, "pyproject.toml": `${PYPROJECT}\n[project.optional-dependencies]\ntest = ["pytest"${tail}]\n` });
+    expect(await print(grouped(marker))).not.toBe(await print(grouped("")));
+    expect(await print(extraed(marker))).not.toBe(await print(extraed("")));
+    // A dependency bump of the project itself, its code and a README are not test tools.
+    expect(await print({ ...base, "pyproject.toml": PYPROJECT.replace('version = "0.1"', 'version = "0.2"\ndependencies = ["idna==3.4"]'), "src/x.py": "x = 1\n", "README.md": "hi" })).toBe(first);
+  });
+
+  it("never throws: a reader that fails gives a fixed word", async () => {
+    expect(await declaredToolsFingerprint(() => Promise.reject(new Error("boom")))).toBe("unreadable");
   });
 });
