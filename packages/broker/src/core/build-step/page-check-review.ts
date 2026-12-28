@@ -15,7 +15,7 @@ import {
   PAGE_STYLE_PROPERTIES, pageMeasureExpectationWords, pageMeasureProofOf, pageMeasureReviewInputOf, redactText, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureReviewInput, type PageMeasureReviewVerdict, type PageMeasureRun, type PageMeasureSide,
   type PageStyleValueType,
 } from "@agentx/contracts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { pageReviewerIdOfModel } from "../proof/kept-page-measure-reviews.js";
@@ -124,6 +124,12 @@ export function pageCheckReviewPrompt(inputs: readonly PageMeasureReviewInput[],
     `--- END UNTRUSTED DATA ${boundary} ---`,
   ].join("\n");
 }
+
+/**
+ * OP-FIX-PROOFWORDS 1227: the digest of the review's own words (the rules and the fixed instructions, with no data and a fixed boundary). A kept verdict carries the digest of the prompt that asked it (`kept-page-measure-reviews.ts`), so a change of these words
+ * is a change of what was asked: the verdicts kept under the old words are asked again (when a task still owes them), never read as the new prompt's answer. A row an earlier build wrote carries none and is read as before.
+ */
+export const PAGE_REVIEW_PROMPT_DIGEST: string = createHash("sha256").update(pageCheckReviewPrompt([], "boundary"), "utf8").digest("hex");
 
 /** `rule` is optional (an older reply has none) and never decides a reply: one that is not a whole number from 1 to 7 is read as no rule, the agreement is still taken. */
 const EntrySchema = z.object({ id: z.string(), agrees: z.boolean(), rule: z.unknown().optional(), reason: z.string().max(2_000) }).strict();

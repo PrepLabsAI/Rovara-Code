@@ -4,7 +4,7 @@ import { designWaitOf, openAskOf, type WorkflowSnapshot } from "@agentx/contract
 import type { DesignReviewPanelView } from "../page-views.js";
 import { designChoiceLabel, designChoicesOf } from "./choice-subject.js";
 import { designCardFactsOf } from "./card-source.js";
-import { designNotRunLine } from "./not-run.js";
+import { NO_REVIEWER_CHECKED_WORDS, designNotRunLine } from "./not-run.js";
 import { reviewCoverage } from "../decisions/design-facts.js";
 
 const STATUS_WORDS: Record<string, string> = {
@@ -22,7 +22,7 @@ export function designPanelOf(workflow: WorkflowSnapshot, options: { allowSkip: 
   const status = designNotRunLine(review) ?? (STATUS_WORDS[review.status] ?? "");
   const lines: string[] = [];
   if (review.rounds.length > 0) {
-    lines.push(coverage === "all" ? `${String(facts.reviewers.verified)} fresh reviewers read it and each was checked.` : coverage === "partial" ? `${String(facts.reviewers.verified)} of ${String(facts.reviewers.planned)} reviewers could be checked, so the review ran only in part.` : "No reviewer could be checked.");
+    lines.push(coverage === "all" ? `${String(facts.reviewers.verified)} fresh reviewers read it and each was checked.` : coverage === "partial" ? `${String(facts.reviewers.verified)} of ${String(facts.reviewers.planned)} reviewers could be checked, so the review ran only in part.` : NO_REVIEWER_CHECKED_WORDS);
     lines.push(`${String(facts.blockers.length)} open ${facts.blockers.length === 1 ? "blocker" : "blockers"}, ${String(facts.majors)} open major ${facts.majors === 1 ? "finding" : "findings"}, ${String(facts.disagreements.length)} ${facts.disagreements.length === 1 ? "place" : "places"} where the planner and a reviewer differ.`);
   }
   if (review.spentUsd > 0) lines.push(`Spent so far: ${usd(review.spentUsd)}${review.capUsd === undefined ? "" : ` of a ${usd(review.capUsd)} limit`}${review.approvals?.some((approval) => approval.kind === "spend") === true ? " (counted at an assumed price)" : ""}.`);
