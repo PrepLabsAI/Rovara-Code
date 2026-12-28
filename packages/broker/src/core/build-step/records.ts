@@ -18,6 +18,18 @@ export interface PullRequestRecord {
   leftOpen?: string;
   /** Set when the host's head was seen to differ from `expectedHeadCommit` (a push outside Rovara); cleared when it is back. Merge tracking then reads the head as someone else's. */
   changedOutside?: string;
+  /** Whether the description is to say nothing ran on this pull request (`no-ci-line.ts`). */
+  noCiLine?: boolean;
+  /** `body` is the text the description is to have (`description-text.ts`). Digests of the last texts Rovara put on the host: any other text there is a person's. */
+  textsWritten?: string[];
+  /** The digest of the text of Rovara's the host was last known to hold. */
+  textHeld?: string;
+  /** Since when the host is not known to hold `body`, and when the last write to it began. */
+  textOwedAt?: string;
+  textPushedAt?: string;
+  /** Failed tries in a row to bring the host's text in step, and when the next one is due. */
+  textTries?: number;
+  textRetryAt?: string;
   /** When the host's head was last read for this record. */
   headCheckedAt?: string;
 }

@@ -3,7 +3,7 @@
 // readers: every line that a model, a file name or a branch name wrote goes through `inertLine` (redacted, one line, no mention, link, image, cross-reference or hidden comment), every list is bounded,
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
 import { testStrengthSection } from "./test-strength-lines.js";
-import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type LoginBypassFinding, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { EVAL_CI_LINE_PATTERN, PULL_REQUEST_NO_CI_RAN_LINE, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type LoginBypassFinding, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import { atWordBoundary, inertLine, publicSummaryLine } from "./inert-text.js";
 import { reviewModelLines } from "./review-model-lines.js";
@@ -453,7 +453,7 @@ export function withLinearCloseLine(body: string, key: string | undefined): { ki
 // ---- the customer's own eval result (L4-EVCI)
 
 /** The sub-line of the "Proven" line the customer's eval result is written as (the same shape as the risk reasons under "Risk"). */
-const EVAL_CI_BULLET = "  - ";
+const OWN_LINE_BULLET = "  - ";
 
 /**
  * An open pull request's description with the customer's own eval result (`evalCiLine`) as one sub-line under the verdict's "Proven" line, which is where Rovara's own eval label stands: two verdicts side by
@@ -461,16 +461,28 @@ const EVAL_CI_BULLET = "  - ";
  * `evalCiLine`'s own words, and the person's words around the block stay. `same`: nothing to change. `no_block`: a line is wanted but the block is not as Rovara wrote it (no "Proven" line, edited away,
  * doubled or cut) or the line is not one Rovara writes, so nothing is written; with no `line` and no block there is nothing of Rovara's to take out.
  */
-export function withEvalCiLine(body: string, line: string | undefined): { kind: "same" } | { kind: "changed"; body: string } | { kind: "no_block" } {
-  if (line !== undefined && !EVAL_CI_LINE_PATTERN.test(line)) return { kind: "no_block" };
+export function withEvalCiLine(body: string, line: string | undefined): OwnLineEdit {
+  return withOwnLine(body, line, (text) => EVAL_CI_LINE_PATTERN.test(text));
+}
+
+/**
+ * Owner 2026-12-27: the same for the one line that says nothing ran on this pull request (`PULL_REQUEST_NO_CI_RAN_LINE`): said once a whole wait passed with no CI report, taken out when `said` is false (a check reported, or a new head
+ * is being waited for). Never said of a CI pass.
+ */
+export const withNoCiRanLine = (body: string, said: boolean): OwnLineEdit => withOwnLine(body, said ? PULL_REQUEST_NO_CI_RAN_LINE : undefined, (text) => text === PULL_REQUEST_NO_CI_RAN_LINE);
+
+export type OwnLineEdit = { kind: "same" } | { kind: "changed"; body: string } | { kind: "no_block" };
+/** One line of Rovara's own under the "Proven" line of the marked block: only a line `isOwn` knows is ever added, changed or taken out. */
+function withOwnLine(body: string, line: string | undefined, isOwn: (text: string) => boolean): OwnLineEdit {
+  if (line !== undefined && !isOwn(line)) return { kind: "no_block" };
   const start = body.indexOf(ROVARA_STATUS_START);
   const end = body.indexOf(ROVARA_STATUS_END);
   if (start === -1 && end === -1) return line === undefined ? { kind: "same" } : { kind: "no_block" };
   if (start === -1 || end === -1 || end < start || body.indexOf(ROVARA_STATUS_START, start + 1) !== -1 || body.indexOf(ROVARA_STATUS_END, end + 1) !== -1) return { kind: "no_block" };
   const eol = body.includes("\r\n") ? "\r\n" : "\n";
   const inner = body.slice(start + ROVARA_STATUS_START.length, end).split(eol);
-  const found = inner.flatMap((text, index) => (text.startsWith(EVAL_CI_BULLET) && EVAL_CI_LINE_PATTERN.test(text.slice(EVAL_CI_BULLET.length)) ? [index] : []));
-  const wanted = line === undefined ? undefined : `${EVAL_CI_BULLET}${line}`;
+  const found = inner.flatMap((text, index) => (text.startsWith(OWN_LINE_BULLET) && isOwn(text.slice(OWN_LINE_BULLET.length)) ? [index] : []));
+  const wanted = line === undefined ? undefined : `${OWN_LINE_BULLET}${line}`;
   let next: string[];
   if (found.length === 0) {
     if (wanted === undefined) return { kind: "same" };

@@ -34,7 +34,7 @@ import { strengthenTestsAfterReview } from "./test-strengthening.js";
 import { approvedCodingPlan } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsKey, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
-import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
+import { bodyWithNoCiLine, changeDescription, pushDescription, type DescriptionSink } from "./description-text.js";
 import { commandText } from "../proof/documented-command-text.js";
 import { setupReachedOf, type DocumentedCommandSetup } from "../proof/documented-commands.js";
 import { environmentOfPins } from "../environment/derive.js";
@@ -525,23 +525,24 @@ function descriptionsHeld(deps: TaskFlowDeps, task: TaskRecord, inputs: Descript
 
 /** One repository's description written from the inputs: nothing when there is nothing to write or a person's edit is left alone. A host that fails throws. */
 async function writeDescription(deps: TaskFlowDeps, task: TaskRecord, entry: DescriptionTarget, input: { workflow: WorkflowSnapshot; inputs: DescriptionInputs; read: ChangedFilesRead; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<void> {
-  const { workflow, inputs, read, location, beforeRequest } = input;
+  const { workflow, inputs, read, beforeRequest } = input;
   // Each repository's description names the lessons that repository's readers may read.
   const lessonsUsed = await lessonsUsedOf(deps, task, entry.repositoryId);
   // MR3b and MR4: the order lines are about the whole task; each description adds the words about its own repository's CI.
   const mergeOrderLines = await deps.mergeOrderLines?.(task, entry.repositoryId).catch(() => []) ?? [];
-  const body = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
-  const record = await pullRequestRecordOf(deps, task.workspaceId, entry.repositoryId, entry.number);
-  const ref = changeRequestRef(entry.url, entry.number);
-  beforeRequest?.();
-  // The text Rovara last wrote is this text: nothing to write, nothing to ask the host (a text that stays owed while a review is, is asked again each pass).
-  if (record !== undefined && record.body === body) return;
-  if (record === undefined || (await entry.host.getChangeRequest(ref, { orgId: deps.companyId })).body !== record.body) return;
-  // Read again right before the write, so the time a person's edit could slip in between is as short as it can be made.
-  beforeRequest?.();
-  if ((await entry.host.getChangeRequest(ref, { orgId: deps.companyId })).body !== record.body) return;
-  await entry.host.updateChangeRequest({ repository: { url: entry.url }, id: String(entry.number), url: entry.url_ }, { body }, { orgId: deps.companyId });
-  await deps.store.update({ key: pullRequestRecordKey(location.workspaceKey, entry.repositoryId, entry.number), ops: [change.set("body", body), change.set("updatedAt", iso(deps))], condition: when.present() });
+  const written = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
+  const sink: DescriptionSink = {
+    host: entry.host, store: deps.store, companyId: deps.companyId, workspaceId: task.workspaceId, repositoryId: entry.repositoryId, number: entry.number, scope: { orgId: deps.companyId }, beforeRequest,
+    ref: { repository: { url: entry.url }, id: String(entry.number), url: entry.url_ }, now: () => (deps.now?.() ?? new Date()).getTime(),
+  };
+  // The line merge tracking wrote ("No CI ran on this pull request", `no-ci-line.ts`) is kept: only tracking, which reads the CI, takes it out.
+  const record = await changeDescription(sink, (now) => {
+    const body = now.noCiLine === true ? bodyWithNoCiLine(written, true) : written;
+    return body === now.body ? undefined : { body };
+  });
+  // The text the host is known to hold is this text: nothing to ask it (a text that stays owed while a review is, is asked again each pass).
+  if (record?.textOwedAt === undefined) return;
+  await pushDescription(sink);
 }
 
 /** Brings each listed pull request's description up to date (only one nobody edited since Rovara wrote it). Returns the numbers whose update FAILED (not those left alone because a person edited them), and whether a failure was the pass's own allowance. */

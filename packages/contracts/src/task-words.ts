@@ -6,6 +6,9 @@
 import type { TaskActionId } from "./task-actions.js";
 import type { TaskView, TaskViewOutcome, TaskViewStage, TaskViewStatus } from "./task-view.js";
 
+/** The most characters of a task's headline. Here (no value import) so `merge-ask.ts`, which `task-view.ts` reads, can keep to it too; `task-view.ts` exports it as before. */
+export const TASK_VIEW_HEADLINE_MAX = 140;
+
 // ---- phases and steps (the mock's PHN and step catalogue)
 
 /** The five phases, in the order a task moves through them (DEC 462). The pipeline editor validates order with the same keys. */

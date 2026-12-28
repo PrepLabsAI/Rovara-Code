@@ -15,6 +15,7 @@ import { CI_EVIDENCE_BLOCK_PREFIXES, CI_EVIDENCE_LIMITS } from "./ci-evidence.js
 import { SetupApplyBodySchema, SetupProposalSchema, SetupReviewEntrySchema } from "./setup-proposal.js";
 import { CI_STATE_WORDS, CI_NOTHING_RAN_WORDS, NO_CI_OWN_CHECKS_WORDS, NO_CI_REASONS, ciNoneWords, noCiOwnChecksWords, MAY_DO_WHERE, MERGE_NOT_READY_MESSAGES, READY_HOLD_REASONS } from "./merge-messages.js";
 // Moved to merge-messages.ts (no imports) so the browser graph does not reach this file; re-exported so every import of them from here keeps working.
+export { withNoCiAside, noCiAsideKindOf, PULL_REQUEST_NO_CI_RAN_LINE } from "./merge-messages.js";
 export { CI_STATE_WORDS, CI_NOTHING_RAN_WORDS, NO_CI_OWN_CHECKS_WORDS, NO_CI_REASONS, ciNoneWords, noCiOwnChecksWords, MAY_DO_WHERE, MERGE_NOT_READY_MESSAGES };
 export type { NoCiReason } from "./merge-messages.js";
 
