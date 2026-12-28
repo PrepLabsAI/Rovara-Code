@@ -805,6 +805,9 @@ export async function claimReviewNoting(deps: TaskFlowDeps, key: DocumentKey, ta
 /** Gives a claim back (only the one this asker holds), so a review that failed unpaid may be asked by the next verification. */
 export const releaseClaim = (deps: TaskFlowDeps, key: DocumentKey, token: string): Promise<unknown> => deps.store.delete({ key, condition: when.eq("token", token) }).catch(() => undefined);
 
+/** OP 1228: keeps the claim as one an asker left behind (already stale, so the next asker takes it at once and reads a takeover); only the one this asker holds. */
+const leaveClaimLeft = (deps: TaskFlowDeps, key: DocumentKey, token: string): Promise<unknown> => deps.store.update({ key, ops: [change.set(["claimedAt"], 0)], condition: when.eq("token", token) }).catch(() => undefined);
+
 /** How many reviews this pass asked and kept, how many it left to another asker that held the claim, and how many it did not start for want of time (`TEST_REVIEW_START_MIN_MS`). */
 interface AskedReviews { asked: number; lost: number; deferred: number }
 
@@ -908,6 +911,8 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
   const claimed = await claimReviewNoting(deps, claim, task.taskId);
   if (claimed === undefined) return "lost";
   const { token, tookOver } = claimed;
+  // OP 1228: a claim taken over that ends with its requirements still owed and unasked (no time left, a cut one held) is left as the next asker's takeover too (`leaveClaimLeft`): given back, the next ask would carry the format again.
+  let leftOwed = false;
   try {
     const whole = await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), claimTextsOf(proof.plan));
     const fresh = rowThatCounts(whole, proof, input.workflow);
@@ -918,10 +923,12 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     // on a later pass, and every other review ends (its attempts, its own time), so the wait does too.
     const cut = cutBeforeOf(fresh, checkId, requirements);
     const asking = cut.size > 0 && input.giveUp !== true && input.othersOwed ? requirements.filter((requirement) => !cut.has(requirement.id)) : requirements;
+    leftOwed = tookOver;
     if (asking.length === 0) return "settled";
     const plain = formatOffForAny(fresh, asking.map((requirement) => testReviewKeyForRequirement(checkId, requirement.id)), tookOver);
     const answers = await answersOf(deps, task, input, owedReview, asking, endsAt, cutBeforeOf(fresh, checkId, asking), plain);
     if (answers === undefined) return "late";
+    leftOwed = false;
     // Kept by the ids this review was given and nothing else: an answer for any other id never reaches the row.
     const kept = asking.map((requirement) => {
       const outcomeKey = testReviewKeyForRequirement(checkId, requirement.id);
@@ -935,7 +942,7 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     logFirstCuts(deps, task, asking.map((requirement) => ({ earlier: fresh?.rules.reviews[testReviewKeyForRequirement(checkId, requirement.id)], answer: answers[requirement.id] })));
     return "asked";
   } finally {
-    await releaseClaim(deps, claim, token);
+    await (leftOwed ? leaveClaimLeft(deps, claim, token) : releaseClaim(deps, claim, token));
   }
 }
 

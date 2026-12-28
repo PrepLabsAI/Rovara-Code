@@ -247,6 +247,23 @@ describe("OP 1228: the reply format in the review pass and in the publication", 
     expect(await asked(true)).toEqual([TEST_REVIEW_FORMAT, TEST_REVIEW_FORMAT, undefined]);
   });
 
+  // Kills: the takeover forgotten when the asker that took the claim over has no time left for the call: it gave the claim back, and the next ask carried the format again.
+  it("a taken-over claim whose new asker has no time for the call stays a takeover: the next ask is still plain", async () => {
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    const key = { ...(await w.workspace()), sk: `TEST_REVIEW_CLAIM#${CODE.digest}#proposed-1` };
+    await w.store.put({ item: { ...key, entityType: "TEST_REVIEW_CLAIM", taskId: "gone", token: "old", claimedAt: w.clock() - TEST_REVIEW_CLAIM_STALE_MS - 1 } as never });
+    const task = w.task();
+    const workflow = (task as { workflow: WorkflowSnapshot }).workflow;
+    expect(await runTestReviews(w.deps, task, { workflow, proof, read: files, files: w.patched, endsAt: w.clock() + 11_000 })).toBe("waiting");
+    expect(w.calls, "too little time: nothing asked").toEqual([]);
+    expect((await w.store.get(key))?.["claimedAt"], "left, already stale").toBe(0);
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    await runTestReviewPass(w.ports());
+    expect(w.calls.map((call) => call.format)).toEqual([undefined]);
+    expect(await w.store.get(key), "asked and kept: given back").toBeUndefined();
+  });
+
   // Kills: `some` read as `every`: one call asks several requirements together, so one that calls for plain makes the call plain; and the three rules each alone.
   it("`formatOffFor`: each rule alone, and a call that asks several requirements is plain when any one of them calls for it", () => {
     const outage = { ran: false as const, failure: "unavailable" };

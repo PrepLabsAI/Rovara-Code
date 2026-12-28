@@ -406,6 +406,8 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
     if (isRovaraAiPaused(response.status, body) || blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw new TierReviewNoRetry(TIER_REVIEW_CALL_FAILED);
     refuseCutAnswer(purpose, cutIsFailure, taskId, body, textOf(blocks), word);
+    // A call whose request carried the format and was answered whole leaves one line, so the logs can show that the format was sent and taken (a call without it writes no line when it answers, as before).
+    if (format !== undefined) note({ event: "tier_review.answered", taskId, purpose, replyFormat: word });
     return textOf(blocks);
   };
   /**

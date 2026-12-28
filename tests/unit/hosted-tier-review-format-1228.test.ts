@@ -356,6 +356,19 @@ describe("OP 1228: the reply format on a Claude call", () => {
     expect(JSON.stringify(w.logs.filter((line) => line["event"] === "tier_review.call_failed")), "no reply text").not.toMatch(/findings|answers/u);
   });
 
+  it("a request that carried the format and was answered leaves one line saying `sent`; a plain, refused-then-plain or paused call writes none", async () => {
+    let n = 0;
+    const w = world({ reply: () => (++n === 3 ? new Response("{}", { status: 400 }) : OK()) });
+    const answered = () => w.logs.filter((line) => line["event"] === "tier_review.answered");
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT });
+    expect(answered()).toEqual([expect.objectContaining({ taskId: "t1", purpose: "code_review", replyFormat: "sent" })]);
+    expect(JSON.stringify(answered()), "no reply text").not.toContain("answers");
+    await w.run(PROMPT);
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }); // refused, then plain
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }); // paused
+    expect(answered()).toHaveLength(1);
+  });
+
   it("the cut answer's line carries the word too", async () => {
     const w = world({ reply: () => Response.json({ content: [{ type: "text", text: "{\"answers\":[" }], stop_reason: "max_tokens", usage: { input_tokens: 10, output_tokens: 4096 } }) });
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT, cutIsFailure: true }).catch(() => undefined);
