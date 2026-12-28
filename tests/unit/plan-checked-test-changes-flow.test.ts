@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  WorkflowSnapshotSchema, autoFixDecision, unansweredTestChangeList, workflowFindingFingerprint as fingerprintOf, type WorkflowProgram, classifyBlockedWorkflow, openReviewFindings, resolveWorkflowReviewFindings, submitWorkflowReview, workflowFindingFingerprint, reviewQuestionsOf, sendBackProblems, workflowAutomaticRetryDecision, workflowFindingProblem, workflowResolveFindingsOffered, workflowSendBackOffered,
+  WorkflowSnapshotSchema, autoFixDecision, unansweredTestChangeList, type WorkflowProgram, classifyBlockedWorkflow, openReviewFindings, resolveWorkflowReviewFindings, submitWorkflowReview, workflowFindingFingerprint, reviewQuestionsOf, sendBackProblems, workflowAutomaticRetryDecision, workflowFindingProblem, workflowResolveFindingsOffered, workflowSendBackOffered,
   createCandidateManifest, createWorkflowSnapshot, wholeTaskSpendUsd, type AutoFixBudget, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { rebuiltTestChanges } from "../../packages/broker/src/core/build-step/test-change-gate.js";
@@ -427,7 +427,7 @@ describe("accepting other findings does not settle a changed test nobody answere
 
   it("a review a person asked for starts even when Rovara's own automatic starts for this code are used up, and counts as a person's", async () => {
     const capped = WorkflowSnapshotSchema.parse({ ...workflowAt(silentAsked), reviewStarts: { candidateDigest: code.digest, sameChange: 99, total: 99 } });
-    for (const options of [{ retry: true }, { manual: { requestId: randomUUID(), note: "Recheck", extra: [] as string[] } }]) {
+    for (const options of [{ retry: true }, { manual: { requestId: randomUUID(), note: "Recheck", extra: [] as string[] } }] as Array<Parameters<typeof startReview>[2]>) {
       const h = await seeded(undefined);
       await putTask(h, capped);
       expect(await startReview(h.deps, { taskId, workflowRevision: capped.revision }, options)).toBe("STARTED");
