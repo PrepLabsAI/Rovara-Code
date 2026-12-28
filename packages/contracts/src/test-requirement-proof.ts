@@ -612,7 +612,7 @@ export function testMatchesLink(testId: string, link: string): boolean {
   const file = at < 0 ? "" : id.slice(0, at);
   const name = at < 0 ? id : id.slice(at + 2);
   if (wanted.includes("::")) return id === wanted || id.endsWith(`/${wanted}`) || sourceLinkMatches(file, name, wanted);
-  return name === wanted || file === wanted || file.endsWith(`/${wanted}`);
+  return name === wanted || file === wanted || file.endsWith(`/${wanted}`) || wholeSourceFileHolds(file, wanted);
 }
 
 /** The source files of the languages whose test ids name a class or package, not a file (JUnit's `demo/CalcTest`, Go's import path): a plan link may still name the file. */
@@ -636,6 +636,17 @@ function sourceLinkMatches(idFile: string, idName: string, link: string): boolea
   if (GO_TEST_SOURCE.test(linkFile)) return goSourceMatches(idFile, linkFile);
   if (CLASS_SOURCE.test(linkFile) || RUST_SOURCE.test(linkFile)) return classSourceMatches(idFile, linkFile);
   return false;
+}
+
+/**
+ * A link to a whole Java, Kotlin, Groovy or Scala test FILE (`src/test/java/demo/CalcGcdTest.java`, no `::name`): the tests it holds are the ids of its class, `demo/CalcGcdTest::name` (a nested class, `demo/CalcGcdTest$Zero`, is
+ * declared in the same file). The same package-and-class rule as a `file::name` link (`classSourceMatches`): the link's path must END in the id's package and class after nothing but a source root, so a class of the same name in
+ * another package never matches. A link with no folder (`CalcGcdTest.java`) names no package and matches nothing, and so does any other kind of file (Go's id is a package, which cannot say which file; a Rust or JS link keeps the
+ * exact rule): unsure is no match, as before. A match only lets a requirement see its own test's measurement: it still needs `proves_change` and a passed review.
+ */
+function wholeSourceFileHolds(idFile: string, link: string): boolean {
+  if (!CLASS_SOURCE.test(link) || !link.includes("/")) return false;
+  return classSourceMatches(idFile.replace(/\$.*$/u, ""), link);
 }
 
 /** Go: the link's folder must end the id's import path; a link with no folder never matches (see sourceLinkMatches). */
