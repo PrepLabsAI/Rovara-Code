@@ -29,3 +29,14 @@ Run against `tests/unit/proof/keep-build-folder-report-1228.test.ts` and `tests/
 | K5 | `ownReport` | exempt for any source | killed |
 | K6 | `ownReport` | exempt for any two reports of one source (flagged reports too) | killed |
 | K7 | `ownReport` | the digest test dropped | killed |
+
+## Item 3: the words of `test_not_among_new`
+
+Run against `tests/unit/test-not-among-new-words-1228.test.ts`.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| W1 | `TEST_REQUIREMENT_WORDS.test_not_among_new` | the old words back | killed |
+| W2 | `TEST_REQUIREMENT_REASONS` | a new reason code added | killed |
+| W3 | `linkedTestItemsOf` | a check with no per-test item still scoped (the reason could be said with no new test) | killed |
+| W4 | `linkedTestItemsOf` | a check-wide item counted as a per-test one | killed |
