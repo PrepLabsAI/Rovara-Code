@@ -7,7 +7,7 @@
 // fetches the recorded head by its sha, checks it out detached and fails the preparation unless its tree is the recorded head tree. So the step that waited works on the code the pull request holds: a feedback review reads the
 // working tree as it is and refuses any tree that is not the head's; a fix starts from that head. Only a merge of the base fetches the head from the code host itself. A task with no one recorded head and tree is not prepared again
 // (the step is not started and the task is blocked in words that say why, `rePreparing`): never at the base in its place. The worker must list `prepare.resumeAt.v1`; an older one is refused with the plain "too old" words. Its success removes `volumeReleasedAt` (`workspaceAfterPrepare` in install-phase.ts);
-// its failure is a failed preparation, and the workspace keeps the mark so the next try prepares it again. Unlike a first preparation's, it is NOT the task's end: the task keeps its place and its start allowance and never gets `releasedAt` (`rePreparationKeepsTask`, install-phase.ts).
+// its failure is a failed preparation, and the workspace keeps the mark so the next try prepares it again. Unlike a first preparation's, it is NOT the task's end: the task keeps its start allowance and never gets `releasedAt` (`rePreparationKeepsTask`, install-phase.ts), and a step that was due is stopped with plain words (BLOCKED, so its place goes back through the park and Retry prepares again: `stopAfterFailedRePrepare`, stage-machine.ts).
 import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, PREPARE_RESUME_AT_FEATURE, change, when, type PrepareResumeAt } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import { buildOperation } from "./accept.js";
@@ -161,18 +161,21 @@ export const RE_PREPARE_NO_HEAD = "no_pull_request_head" as const;
 /** What a task says when its released workspace cannot be prepared again because Rovara has no one recorded pull request head to put it back on. Its work is on its pull request, which stays as it is. */
 export const RE_PREPARE_NO_HEAD_TASK = "Rovara can't set up this task's workspace again: its saved copy was released, and Rovara has no one pull request head to put it back on. Its work is on its pull request, which stays as it is. Close the task, or start a new one.";
 
+/** A task whose workspace could not be set up again after it was released while the task waited for you (it has its work on a pull request): the words its block says, and what a person's action is refused with while the workspace stays failed. */
+export const REPREPARE_FAILED_TASK = "Rovara couldn't set up this task's workspace again. Try again, or close the task.";
+
 /** A workspace whose preparation made again failed: it is PREPARATION_FAILED and still says its volume was released. */
 export const rePrepareFailed = (workspace: Pick<WorkspaceRecord, "status" | "volumeReleasedAt">): boolean => workspace.status === "PREPARATION_FAILED" && workspace.volumeReleasedAt !== undefined;
 
 /**
  * Records, when a preparation made again fails, the workflow revision it failed at (so the step that was waiting for it is dropped as a failed preparation's steps are, while a step a person asks for later opens the workspace to try
- * again: `reopenFailedRePrepare`). Never throws.
+ * again: `reopenFailedRePrepare`). Written once per failure: a repeated result of the same failure never moves it up (a later Retry reads it). Never throws.
  */
 export async function noteRePrepareFailed(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId" | "workspaceId" | "workflow">, operation: Pick<OperationRecord, "rePrepare">): Promise<void> {
   if (operation.rePrepare !== true || task.workflow === undefined) return;
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
-    await deps.store.update({ key: location.workspaceKey, ops: [change.set("rePrepareFailedRevision", task.workflow.revision), change.set("updatedAt", iso(deps))], condition: when.and(when.eq("status", "PREPARATION_FAILED"), when.exists("volumeReleasedAt")) });
+    await deps.store.update({ key: location.workspaceKey, ops: [change.set("rePrepareFailedRevision", task.workflow.revision), change.set("updatedAt", iso(deps))], condition: when.and(when.eq("status", "PREPARATION_FAILED"), when.exists("volumeReleasedAt"), when.notExists("rePrepareFailedRevision")) });
     log(deps, { event: "task_flow.re_prepare_failed", taskId: task.taskId, workspaceId: task.workspaceId });
   } catch (error) {
     log(deps, { event: "task_flow.re_prepare_failed_not_noted", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });

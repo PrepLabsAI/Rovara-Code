@@ -17,7 +17,7 @@ import {
   WorkflowSnapshotSchema,
   WorkflowTransitionError,
   answerWorkflowIntent,
-  blockWorkflow,
+  blockWorkflow, endWorkflowBranchSync,
   change,
   isContextSourceStage,
   recordIntentAssessment,
@@ -64,7 +64,7 @@ import { blockStoppedStep } from "./stopped-step.js";
 import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
 import { isInstallPhase, startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
-import { noteRePrepareFailed, rePreparing, RE_PREPARE_NO_HEAD, RE_PREPARE_NO_HEAD_TASK } from "./re-prepare.js";
+import { noteRePrepareFailed, rePreparing, REPREPARE_FAILED_TASK, RE_PREPARE_NO_HEAD, RE_PREPARE_NO_HEAD_TASK } from "./re-prepare.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
 import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexSteps, decisionIndexStepsOfStep, notWrittenBy, peopleFenceMoved } from "./decision-index.js";
@@ -855,8 +855,31 @@ async function keepPreparedCommits(deps: TaskFlowDeps, task: TaskRecord, operati
   }
 }
 
+/**
+ * A preparation made again for a released volume that did not succeed (OP-FIX 1227). The step that waited for it is dropped (`locate`), so a task whose workflow was READY for that step would stand there with nothing running and nothing
+ * to press: Retry said "already running again", Merge "still changing", and no pass parks a READY task, so it held its place with no limit. It is stopped like any step that cannot run: the workflow is BLOCKED with plain words
+ * (`REPREPARE_FAILED_TASK`), which waits on a person, so the park pass gives the place back once, and Retry opens the failed workspace and prepares it again. The failure's revision is written FIRST so that the Retry's step (a
+ * later revision) is the one that opens it. Only a failure the workspace still shows (still failed) acts: a repeated result, one after a Retry started again, or after a close or merge, changes nothing. A task waiting
+ * on a person already (the merge wait, a block) needs nothing more. A FIRST preparation's failure is the task's end and is handled in `preparationResultItems`, not here.
+ */
+async function stopAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord): Promise<void> {
+  await noteRePrepareFailed(deps, task, operation);
+  if (operation.rePrepare !== true) return;
+  const workspace = await readWorkspace(deps, operation.workspaceId);
+  if (workspace === undefined || workspace.status !== "PREPARATION_FAILED") return;
+  const fresh = await readTask(deps, task.taskId);
+  const workflow = fresh?.workflow;
+  if (fresh === undefined || workflow === undefined || workflow.state !== "READY") return;
+  // A merge of the base branch that was due ends as every one that cannot run does (`startBranchSync`): the task waits for the merge as it did, the failure counted as a transient one (a backoff before the next try). Nothing to Retry there.
+  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.branchSync !== undefined) {
+    await commitWorkflow(deps, fresh, endWorkflowBranchSync(workflow, iso(deps), { failed: "transient" }));
+    return;
+  }
+  await blockTaskWorkflow(deps, task.taskId, workflow.revision, REPREPARE_FAILED_TASK);
+}
+
 async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer: TaskPointerRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
-  if (ended.status !== "SUCCEEDED") return noteRePrepareFailed(deps, task, operation);
+  if (ended.status !== "SUCCEEDED") return stopAfterFailedRePrepare(deps, task, operation);
   await keepPreparedCommits(deps, task, operation, ended);
   // HO-03: an install phase whose restore could not REACH its package registry is the environment's failure: the outcome is not kept as "setup went on" (the install is asked for again with the next step), and a step that was waiting on it stops here.
   const networkBlock = ended.outcome?.kind === "prepared" && isInstallPhase(operation) ? setupNetworkBlockOf(ended.outcome.setup) : undefined;

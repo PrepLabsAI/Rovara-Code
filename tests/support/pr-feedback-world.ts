@@ -93,14 +93,14 @@ export async function feedbackWorld(options: Parameters<typeof host>[0] = {}): P
 
 export async function reviewedFeedbackWorld(status: "COMPLETE" | "BLOCKED" = "COMPLETE", editReport?: (report: WorkflowFeedbackReviewReport) => void,
   beforeResult?: (world: FeedbackWorld, operation: OperationRecord, result: Record<string, unknown>) => Promise<void>,
-  beforeCollection?: (world: FeedbackWorld) => void): Promise<ReviewedFeedbackWorld> {
+  beforeCollection?: (world: FeedbackWorld) => void, options: Parameters<typeof host>[0] = {}): Promise<ReviewedFeedbackWorld> {
   const { collectPrFeedback } = await import("../../packages/broker/src/core/pr-feedback/collect.js");
   const { createBuildSteps } = await import("../../packages/broker/src/core/build-step/index.js");
   const { workspaceOperations } = await import("../../packages/broker/src/core/task-flow/reads.js");
   const { recordOperationResult } = await import("../../packages/broker/src/core/task-flow/results.js");
   const { lifecycleReport } = await import("../../packages/broker/src/core/pr-feedback/recovery.js");
   const { feedbackRequirements } = await import("../../packages/broker/src/core/pr-feedback/inputs.js");
-  const w = await feedbackWorld();
+  const w = await feedbackWorld(options);
   beforeCollection?.(w);
   await collectPrFeedback(w.deps, w.task, w.budget);
   const collected = (await readTask(w.h.deps, TASK_ID))!;

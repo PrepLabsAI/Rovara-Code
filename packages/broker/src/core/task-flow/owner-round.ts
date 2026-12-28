@@ -29,8 +29,7 @@ import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { KEEP_GOING_REFUSED_WORDS, pausedAtLimit, waitsForKeepGoing } from "./keep-going.js";
 import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord, WorkspaceRecord } from "./records.js";
-import { reopenFailedRePrepare } from "./re-prepare.js";
-import { repairWrongRelease } from "./wrong-release-repair.js";
+import { REPREPARE_FAILED_TASK, reopenFailedRePrepare } from "./re-prepare.js";
 import { blockTaskWorkflow } from "./stage-machine.js";
 import { newId } from "./support.js";
 
@@ -39,8 +38,7 @@ export const OWNER_ROUND_ADMISSION_ACTION = "task.round";
 
 export const CLOSED_TASK = "This task is closed. Start a new one.";
 export const NEVER_STARTED_TASK = "This task never started and its workspace was released. Start a new task, and close this one.";
-/** A task whose workspace could not be set up again after it was released while the task waited for you (it has its work on a pull request). */
-export const REPREPARE_FAILED_TASK = "Rovara couldn't set up this task's workspace again. Try again, or close the task.";
+export { REPREPARE_FAILED_TASK };
 
 /**
  * The workspace a person's action may start work on. One whose preparation made again failed (`re-prepare.ts`) is opened again, so the action prepares it again; a workspace that never started is refused in words that say so, and
@@ -78,8 +76,7 @@ export interface OwnerActing { actorId: string; authority?: WorkflowOwnerAuthori
 export type OwnerLoad = (deps: TaskFlowDeps, caller: TaskCaller, taskId: string) => Promise<{ task: TaskRecord; acting: OwnerActing }>;
 
 export async function loadTaskAsOwner(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; acting: OwnerActing }> {
-  // A task a failed preparation made again once marked ended by mistake (OP-FIX 1227) is put back before the person's move reads it.
-  const task = await repairWrongRelease(deps, await loadOwnedTask(deps, caller, taskId));
+  const task = await loadOwnedTask(deps, caller, taskId);
   // A script token is scoped to reading and starting tasks; it is never the owner acting on one.
   if (caller.scriptToken !== undefined) throw taskNotFound();
   const identity = { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey };
