@@ -1534,7 +1534,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: screenRuleApplies(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text) || placed.has(claim.id), ...keepFieldsOf(keepReadingOf(keepPlan, checkProves, claim.id, passedOnOld, failedOnOld), tagOf(flatClaims(keepPlan.claims).find((entry) => entry.id === claim.id)) === "keep") };
+      return { claimId: claim.id, text: claim.text, visual: screenRuleApplies(claim.text, sentence, input.testRules?.testSources ?? []), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text) || placed.has(claim.id), ...keepFieldsOf(keepReadingOf(keepPlan, checkProves, claim.id, passedOnOld, failedOnOld), tagOf(flatClaims(keepPlan.claims).find((entry) => entry.id === claim.id)) === "keep") };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),

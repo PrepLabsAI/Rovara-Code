@@ -167,7 +167,8 @@ const ABSENCE_TEXT = /\b(?:does not|doesn't|do not|don't|cannot|can't|no longer|
  */
 const PAGE_NAMED_TEXT = /\b(?:pages?|screens?|routes?|urls?|dashboards?|buttons?|banners?|badges?|menus?|dialogs?|modals?|icons?|tooltips?|toolbars?|sidebars?|navbars?|ui|user interface)\b|(?<![\w/])\/[a-z][\w-]*(?:\/[\w-]+)*(?![\w/])|\b(?:on|at|visit(?:s|ing)?|open(?:s|ing)?|load(?:s|ing)?)\s+\/(?=$|[\s.,;:)!?])|`\/`/iu;
 /** A test that looks at a screen: a DOM or browser query or expectation. A test of a function that returns text has none of these. */
-const UI_TEST_API = /\b(?:(?:get|query|find)(?:All)?By(?:Role|Text|LabelText|Label|PlaceholderText|Placeholder|Title|AltText|DisplayValue|TestId)|toHaveTextContent|toBeInTheDocument|toBeVisible|toContainText|toHaveAccessibleName|toHaveText|hasText|page\.(?:goto|locator)|cy\.(?:get|contains|visit)|querySelector(?:All)?|getElementsBy\w+|getElementById|screen\.\w+)\b/u;
+/** Exported for the broker: a changed test that looks at a screen keeps the screen rule on (`screenRuleApplies`). */
+export const UI_TEST_API = /\b(?:(?:get|query|find)(?:All)?By(?:Role|Text|LabelText|Label|PlaceholderText|Placeholder|Title|AltText|DisplayValue|TestId)|toHaveTextContent|toBeInTheDocument|toBeVisible|toContainText|toHaveAccessibleName|toHaveText|hasText|page\.(?:goto|locator)|cy\.(?:get|contains|visit)|querySelector(?:All)?|getElementsBy\w+|getElementById|screen\.\w+)\b/u;
 const VISUAL_TEXT = /\b(?:see|sees|seen|show|shows|shown|display|displays|displayed|visible|appear|appears|render|renders|button|buttons|page|pages|screen|screens|label|labels|banner|menu|menus|link|links|column|columns|heading|headings|tab|tabs|dialog|modal|icon|badge|text)\b/iu;
 const ROLE_TEXT = /\b(?:members?|admins?|administrators?|owners?|viewers?|guests?|roles?|permissions?|signed[- ]in|sign-in|logged[- ]in)\b/iu;
 
