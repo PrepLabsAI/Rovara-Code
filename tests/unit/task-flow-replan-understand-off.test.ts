@@ -81,6 +81,18 @@ describe("a request for changes plans again", () => {
     expect(await w.workflow()).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
   });
 
+  // PLAN ROWS 1227: the rows a send-back was for are kept in an attribute of the task of their own, never inside the strict budget record (a server that does not know a member of that record rejects all of it).
+  it("the rows a send-back was for are stored beside the budget record, not in it", async () => {
+    const w = await planWaiting(false);
+    expect(await w.requestChanges(1, "Also return the build number")).toBe("STARTED");
+    const sentBack = { artifactType: "plan" as const, version: 2, keepIds: ["2"], moved: [{ id: "1.1", text: "x is added to a.py." }] };
+    await w.finish(lastInvocation(w.h, w.machineId), { kind: "plan_again", prompt: "Fix it.", selfCheck: { artifactType: "plan", version: 2, used: 1 }, rowsSentBack: sentBack });
+    const task = (await readTask(w.h.deps, w.taskId))!;
+    expect(task.planRowsSentBack).toEqual(sentBack);
+    expect(task.planSelfCheck).toEqual({ artifactType: "plan", version: 2, used: 1 });
+    await w.finish(lastInvocation(w.h, w.machineId), w.planned(2));
+  });
+
   it("with Understand on, a task with no assessment to plan from is still stale (the new branch is for Understand off alone)", async () => {
     const w = await planWaiting(true);
     const task = (await readTask(w.h.deps, w.taskId))!;

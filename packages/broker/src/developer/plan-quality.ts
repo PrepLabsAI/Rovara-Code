@@ -9,7 +9,7 @@ import { wholeSuiteRunsOf } from "../core/proof/proof-table.js";
 import { kindsAreDocuments } from "../core/proof/content-only.js";
 import { planFullCharacters } from "./plan-one-screen.js";
 import { planChangedFiles } from "../core/decisions/plan-facts.js";
-import { detailRowFindings, keepDroppedFindings, keepTaggedNewFindings, lostPartFindings } from "./plan-row-checks.js";
+import { detailRowFindings, keepDroppedFindings, keepTaggedNewFindings, movedGoneFindings } from "./plan-row-checks.js";
 import { planPages } from "../core/proof/browser-evidence-derived.js";
 import { scriptEscapedQuoteLints } from "./plan-script-quotes.js";
 import { scriptSplitArgumentLints } from "./plan-script-split.js";
@@ -59,14 +59,13 @@ export interface PlanQualityNeeds {
   /** BVW2: the planner was also asked for signed-in measure checks (`signedInMeasures`). `false` (the plan check knows it was not asked): a signed-in measure check is not counted as coverage, as BV3-1 holds for measure checks. Absent: counted. */
   signedInMeasures?: boolean;
   /**
-   * PLAN ROWS 1227: the person's own request words. A `detail` row the request asks for stays a requirement (`asked-place-not-placement`), and a first plan is read for what the request names that the plan never mentions (`request-part-lost`).
-   * Absent: no row is read as asked and no part is checked.
+   * PLAN ROWS 1227: the person's own request words. A row purely about place that the request names stays a requirement (`asked-place-not-placement`). Absent: no row is read as asked.
    */
   request?: string;
-  /** PLAN ROWS 1227: this is the first plan of the task (no earlier version, so no owner comment has changed it): only then is the request read for parts the plan lost. */
+  /** PLAN ROWS 1227: this is the first version of the plan (no owner comment has changed it): only then is a row purely about place sent back to be moved. A later plan follows the owner's comments, which may ask for the place in any words. */
   firstPlan?: boolean;
-  /** PLAN ROWS 1227: the claims an earlier automatic revision of this plan was spent on for `keep-claim-tagged-new`; one that is gone now is told (`keep-claim-dropped`). */
-  sentBackKeepIds?: readonly string[];
+  /** PLAN ROWS 1227: what an earlier automatic revision of this plan was sent back for (rows to tag "keep", rows to move); one that is gone now is told (`keep-claim-dropped`, `moved-claim-gone`). */
+  rowsSentBack?: { keepIds: readonly string[]; moved: ReadonlyArray<{ id: string; text: string }> };
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -867,10 +866,10 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
   const named = new Set(found.filter((finding) => finding.code === "implementation-claim-test-linked" || finding.code === "requirement-kind-mismatch").flatMap((finding) => finding.claimIds ?? []));
   return [
     ...found,
-    ...detailRowFindings(plan, needs.request, named),
+    ...detailRowFindings(plan, needs.request, { skip: named, placeRows: needs.firstPlan === true }),
     ...keepTaggedNewFindings(plan),
-    ...keepDroppedFindings(plan, needs.sentBackKeepIds ?? []),
-    ...(needs.firstPlan === true ? lostPartFindings(plan, needs.request) : []),
+    ...keepDroppedFindings(plan, needs.rowsSentBack?.keepIds ?? []),
+    ...movedGoneFindings(plan, needs.rowsSentBack?.moved ?? []),
   ];
 }
 
