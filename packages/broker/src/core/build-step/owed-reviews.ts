@@ -20,7 +20,7 @@ import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { pageMeasureOwedOf, pageMeasureOwedSince, runPageMeasureReviews, runSignedInMeasureReviews, signedInMeasureOwedOf } from "./page-check-review-run.js";
-import { claimTextsOf, isSettledIn, keepReview, proofRulesOf, readKeptRow, requirementTextDigest, TEST_REVIEW_GAVE_UP, type TestReviewRunOutcome } from "./test-review-run.js";
+import { claimTextsOf, isSettledIn, keepReview, proofRulesOf, readKeptRow, requirementTextDigest, rowThatCounts, TEST_REVIEW_GAVE_UP, type TestReviewRunOutcome } from "./test-review-run.js";
 import { runVisionReviews, visionOwedSince } from "./vision-review.js";
 
 /** What one owed review is run with on the reviews pass. */
@@ -109,7 +109,7 @@ export async function endHeldTestReviews(deps: TaskFlowDeps, workspace: Document
   // OP-EVIDENCE-HOLD 1226: a hold made by a read that FAILED (`readsFailed`) is no row the table holds on its own: nothing is ended from it.
   if (held.length === 0 || digest === undefined || proof?.plan === undefined || proof.readsFailed === true) return 0;
   const texts = claimTextsOf(proof.plan);
-  const kept = await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), texts);
+  const kept = rowThatCounts(await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), texts), proof, workflow);
   if (kept === undefined) return 0;
   const linked = Object.entries(planRuleCheckProves(proof.plan));
   const answers = held.flatMap((claimId) => {

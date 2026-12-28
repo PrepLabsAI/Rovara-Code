@@ -44,8 +44,7 @@ import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, typ
 import { readMergeTracking, recoveryRowKey } from "../core/merge/store.js";
 import { branchStatusOf, type BranchStatus } from "../core/branch-sync/branch-status.js";
 import { noteOf, readBranchNotes } from "../core/branch-sync/branch-note.js";
-import { askForSync } from "../core/branch-sync/human-activity.js";
-import { goAheadOnBranchSync } from "../core/task-flow/retry.js";
+import { askForSyncAgain, goAheadOnBranchSync } from "../core/task-flow/retry.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
 import { draftStateOf } from "../core/merge/draft-reason.js";
 import { markReadyAsPerson } from "../core/merge/mark-ready.js";
@@ -380,7 +379,7 @@ async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, t
     if (!(await goAheadOnBranchSync(flow, task.taskId))) throw agentXError("MERGE_NOT_READY", HOSTED_MERGE_WORDS.updateMoved);
   } else {
     // The ask is only said to have been made when it is on the row; a failed wake leaves it to the next sweep (the ask stands).
-    if (!(await askForSync(flow.store, task.taskId, now))) throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.updateNotRecorded);
+    if (!(await askForSyncAgain(flow, task.taskId, now))) throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.updateNotRecorded);
     await wakeMergeTrackingForPerson(flow.store, task.taskId, now).catch(() => undefined);
   }
   return json(200, { status: "UPDATE_REQUESTED", pullRequests });

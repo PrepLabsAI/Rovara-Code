@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { inertName, customerErrorWords, operationEndedWords, type StepEndStep, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, SLACK_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type MachineReason, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome, type PlanUnreadableCategory } from "@agentx/contracts";
 import { isHeartbeat, modelCallView } from "./model-call-view.js";
 import type { ShareDecision } from "./share.js";
-import type { PlanGroundingHold, PlanSelfCheckState } from "./plan-self-check.js";
+import type { PlanGroundingHold, PlanRowsSentBack, PlanSelfCheckState } from "./plan-self-check.js";
 import type { AutoFixAsk } from "./autofix-messages.js";
 
 /** Whether a block reason is one of the two that send a task back to plan review for a corrected E2E plan: a source reference that does not match the candidate, or an application plan that can no longer run as written. */
@@ -96,6 +96,8 @@ closedAt?: string;
   autofixAsk?: AutoFixAsk;
   /** Plan self-check: which document version the automatic revision budget is for, and how much is spent (see plan-self-check.ts). */
   planSelfCheck?: PlanSelfCheckState;
+  /** PLAN ROWS 1227: what the automatic revision of one plan version was sent back for (the rows to tag "keep"), so the revised plan can be read for any that is gone. Its own attribute: a server that does not know it never reads it. */
+  planRowsSentBack?: PlanRowsSentBack;
   /** T7c: the coding plan the task is holding back while its must-not-change checks run on the current app; the plan is not yet submitted, so there is nothing to approve. */
   planGrounding?: PlanGroundingHold;
   /** T7c: the owner closed the task while the plan was held (the held plan's digest): the finish clears the hold and asks nobody anything. */

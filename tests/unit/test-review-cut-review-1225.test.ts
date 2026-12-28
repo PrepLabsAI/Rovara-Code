@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TierReviewAnswerCut } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { promptRequirements } from "../support/test-review-replies.js";
 import { reviewKinds } from "../../packages/broker/src/core/build-step/kind-review.js";
-import { reviewIsSettled } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { reviewRovaraTest, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
 import { no, pass, PASSED, passAll, reply, TEST_PATCH, world, yes } from "../support/cut-world-1225.js";
 
@@ -76,7 +75,7 @@ describe("the reviewer's 113", () => {
   it.each(ATT)("whole: %s", async (_label, text) => {
     const whole = await end(() => text);
     expect([whole.askedAgain, whole.calls]).toEqual([false, 1]);
-    expect(["malformed", "not_answered"]).toContain(whole.kept);
+    expect(["answer_cut_again", "not_answered"]).toContain(whole.kept);
     expect(whole.result).not.toBe("proven");
   });
 });
@@ -116,13 +115,20 @@ describe("a visible start the whole reading would not have passed", () => {
   });
 });
 
-// A cut kind review is read as text (`cutIsFailure` is the test review's alone): it does not read, and "malformed" is final.
+// A cut kind review whose call gave the half-written text with no cut flag is a reply that does not read (OP-RULES 1227, H1 + H2).
 describe("a cut kind review", () => {
-  it("is final after one call, whatever it showed", async () => {
+  it("is final after one call where it showed a no or an entry that is cut, asked once more where it showed nothing", async () => {
     const requirements = [{ id: "1", text: "The README says how to run it", plannedKind: "file-text" as const }, { id: "2", text: "Use the helper", plannedKind: "detail" as const }];
-    for (const text of ['{"answers":[{"id":"1","kind":"file-text","says":{"pass":false,"reason":"no"}},{"id":"2","ki', '{"answers":[{"id":"1","kind":"behaviour"', "", "```json\n{\"answers\":["]) {
+    const FINAL = { ran: false, failure: "malformed" }, ASKED = { ran: false, failure: "answer_cut" };
+    // OP-RULES 1227 (H2): the half-written text is read as a whole reply that does not read: asked once more only where nothing of it shows a "no" (a requirement whose own entry is cut is stopped, as in a cut answer).
+    for (const [text, expected] of [
+      ['{"answers":[{"id":"1","kind":"file-text","says":{"pass":false,"reason":"no"}},{"id":"2","ki', [FINAL, FINAL]],
+      ['{"answers":[{"id":"1","kind":"behaviour"', [FINAL, ASKED]],
+      ["", [ASKED, ASKED]],
+      ["```json\n{\"answers\":[", [ASKED, ASKED]],
+    ] as const) {
       const answers = await reviewKinds({ call: async () => text, model: { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false }, requirements, addedText: "x", meter: async () => true });
-      expect(Object.values(answers).map((answer) => [answer, reviewIsSettled(answer, 1)])).toEqual([[{ ran: false, failure: "malformed" }, true], [{ ran: false, failure: "malformed" }, true]]);
+      expect(Object.values(answers), text).toEqual(expected);
     }
   });
 });

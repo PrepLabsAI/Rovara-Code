@@ -173,7 +173,7 @@ describe("one requirement's answer never stands for another", () => {
     const rows = await w.rows(plan);
     expect(provenIds(rows)).toEqual(["4"]);
     expect(rows.find((row) => row.claimId === "1")!.ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
-    expect(rows.find((row) => row.claimId === "2")!.ruleVerdict).toMatchObject({ result: "could_not_check", review: { ran: false, failure: "malformed" } });
+    expect(rows.find((row) => row.claimId === "2")!.ruleVerdict).toMatchObject({ result: "could_not_check", review: { ran: false, failure: "answer_cut_again" } });
     expect(rows.find((row) => row.claimId === "3")!.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_checked", review: { ran: false, failure: NOT_ANSWERED } });
   });
 
@@ -196,7 +196,7 @@ describe("one requirement's answer never stands for another", () => {
     await w.review(plan);
     const rows = await w.rows(plan);
     expect(provenIds(rows)).toEqual([]);
-    for (const row of rows) expect(row.ruleVerdict, row.claimId).toMatchObject({ result: "could_not_check", review: { ran: false, failure: "malformed" } });
+    for (const row of rows) expect(row.ruleVerdict, row.claimId).toMatchObject({ result: "could_not_check", review: { ran: false, failure: "answer_cut_again" } });
   });
 });
 

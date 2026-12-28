@@ -319,6 +319,7 @@ export * from "./test-paths.js";
 export * from "./rust-inline-tests.js";
 export * from "./git-path.js";
 export * from "./login-bypass.js";
+export * from "./review-questions.js";
 export * from "./override.js";
 export * from "./login-bypass-scan.js";
 export * from "./signed-in-helper-name.js";

@@ -121,6 +121,33 @@ describe("a worker diff Rovara cannot read in full", () => {
     expect(judged?.step.step).toBe("builder_turn");
   });
 
+  describe("a reviewer's yes is for the code it read", () => {
+    const edited = { files: [{ repository: "demo", path: "tests/test_a.py", added: 1, removed: 1 }], complete: true } as const;
+    const accepted = [{ test: "tests/test_a.py", change: "update" as const, why: "the request changes it" }];
+    const keptFor = (digest: string, more: Record<string, unknown> = {}): WorkflowSnapshot => WorkflowSnapshotSchema.parse({ ...wf(), testChanges: { turnGiven: true, candidateDigest: digest, basis: "request", accepted, ...more } });
+    const newer = createCandidateManifest([{ repositoryId: "demo", commitSha: "2".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "e".repeat(40) }]);
+
+    it("the same code keeps it: the change is not asked about again", async () => {
+      const judged = await judgeBuiltTestChanges(deps, task, keptFor(code.digest), code.digest, {}, facts(edited));
+      expect(judged?.step.step).toBe("clear");
+      expect(judged?.record?.accepted).toEqual(accepted);
+    });
+
+    it("new code does not inherit it: the same test change is asked about again, and the extra turn given stays given", async () => {
+      const judged = await judgeBuiltTestChanges(deps, task, keptFor(code.digest), newer.digest, {}, facts(edited));
+      expect(judged?.step).toMatchObject({ step: "review", asked: [{ test: "tests/test_a.py", change: "update" }] });
+      expect(judged?.record).toMatchObject({ turnGiven: true, candidateDigest: newer.digest, asked: [{ test: "tests/test_a.py" }] });
+      expect(judged?.record?.accepted).toBeUndefined();
+    });
+
+    it("the test-strengthening round keeps it: it may only add tests to what a reviewer already accepted", async () => {
+      const strengthening = WorkflowSnapshotSchema.parse({ ...keptFor(code.digest), fixSource: "tests" });
+      const judged = await judgeBuiltTestChanges(deps, task, strengthening, newer.digest, {}, facts(edited));
+      expect(judged?.step.step).toBe("clear");
+      expect(judged?.record?.accepted).toEqual(accepted);
+    });
+  });
+
   it("a host with no diff reader leaves the build unjudged, logged", async () => {
     expect(await judgeBuiltTestChanges(deps, task, wf(), code.digest, {}, facts(undefined))).toBeUndefined();
   });

@@ -1,5 +1,5 @@
 // OP-FIVE (1225): a test review answer that stopped at its length limit is its own failure, asked once more in groups of at most 5 (every first ask stays 10 a call, as mainline), and a second cut is final; an outage does not
-// use up the re-ask. The kind review and every other review keep their own shape; the per-head count is never passed.
+// use up the re-ask. The kind review reads a cut answer the same way since OP-RULES 1227 (a plain re-ask, no small groups); the per-head count is never passed.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, type PlanClaim, type PlanDocument } from "@agentx/contracts";
@@ -130,15 +130,15 @@ describe("the whole run: first asks are 10 a call, so an outage costs what it co
 });
 
 describe("a test review answer that stopped at its length limit", () => {
-  // Kills: the flag missing (the hosted call would return half an answer as text), or set on the kind review (it must be unchanged).
-  it("the test review's call says a cut answer is a failure, and the kind review's call does not", async () => {
+  // Kills: the flag missing (the hosted call would return half an answer as text), (OP-RULES 1227 H1: the kind review's call says it too).
+  it("the test review's call and the kind review's call both say a cut answer is a failure", async () => {
     const w = world(answerAll);
     await w.review(planOf(many(2)));
     expect(w.asked).toEqual([{ purpose: "code_review", cutIsFailure: true }]);
     const seen: Array<Record<string, unknown>> = [];
     await reviewKinds({ call: async (input) => { seen.push(input); return "{}"; }, model: MODEL, requirements: [{ id: "1", text: "A heading", plannedKind: "detail" }], addedText: "+x", meter: async () => true });
     expect(seen).toHaveLength(1);
-    expect(seen[0]).not.toHaveProperty("cutIsFailure");
+    expect(seen[0]).toHaveProperty("cutIsFailure", true);
   });
 
   // Kills: a cut answer read as sent_unanswered (final) or as malformed; and a cut chunk that spoils the answered chunks of the same review.

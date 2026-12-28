@@ -2431,6 +2431,7 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
     ...(invocation.payload.workflowReviewPlan === undefined ? {} : { reviewPlan: invocation.payload.workflowReviewPlan }),
     ...(invocation.payload.workflowReviewSpec === undefined ? {} : { reviewSpec: invocation.payload.workflowReviewSpec, onSpecReview: (result: SpecReviewResult) => { specReviewResult = result; } }),
     ...reviewTextInputs(invocation.payload),
+    questionsFrom: invocation.payload.prompt,
     ...(memorySection === "" ? {} : { learnedBlock: memorySection }),
     ...(wiki === undefined ? {} : { onWikiEvent: noteWikiRead }),
     ...(invocation.payload.workflowReviewers === undefined ? {} : { reviewers: invocation.payload.workflowReviewers }),

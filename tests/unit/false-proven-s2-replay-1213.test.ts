@@ -109,7 +109,7 @@ describe("the same inputs through the review as it asks today", () => {
   // Kills: the old reply (three passes, no word on any condition) still being accepted as a passed review.
   it("the old reviewer's answers with no conditions do not read: not checked, and no requirement reads Proven", async () => {
     const { rows, kept } = await replay(BETA);
-    for (const id of ALL) expect(kept!.reviews[keyOf(id)], id).toEqual({ ran: false, failure: "malformed" });
+    for (const id of ALL) expect(kept!.reviews[keyOf(id)], id).toEqual({ ran: false, failure: "answer_cut_again" });
     for (const id of ALL) expect(resultOf(rows, id)!.result, id).not.toBe("proven");
   });
 

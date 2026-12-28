@@ -4,10 +4,11 @@ import { reviewStartDecision, workflowCheckResultCleared } from "@agentx/contrac
 // accepts the operation in one transaction with the workflow change that makes it RUNNING (the stage machine's `acceptStep`). The request id of each is made from the task, the revision and
 // the candidate, so a recovered or repeated row is the first one's duplicate.
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
-import { testChangeQuestionFor } from "./test-change-gate.js";
+import { testChangeAsking } from "./test-change-gate.js";
+import { reviewRequestId } from "./review-origin.js";
 import { createHash } from "node:crypto";
 import {
-  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
+  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanQuestion, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
   WORKFLOW_PLAN_MAX_BYTES, ownerPlanInstructions, type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
 import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
@@ -478,9 +479,11 @@ export function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks
  * the row's revision with that candidate's passing checks (or blocked, for a retry). A repeat is the first one's duplicate.
  */
 type ReviewStartOptions = { retry?: boolean; automaticDecision?: WorkflowSnapshot["decisions"][number] | undefined; manual?: { requestId: string; note: string; extra: readonly TransactItem[] } };
+/** A review Rovara starts by itself: not a person's start (a manual review), and not a person's Retry (a retry with no automatic decision). */
+const reviewIsAutomatic = (options: ReviewStartOptions): boolean => options.manual === undefined && !(options.retry === true && options.automaticDecision === undefined);
 function reviewRequest(task: TaskRecord, workflow: WorkflowSnapshot, options: ReviewStartOptions) {
   return {
-    requestId: options.manual?.requestId ?? workflowRequestId("agentx-auto-review", task.taskId, workflow.revision, workflow.candidate!.digest),
+    requestId: reviewRequestId({ manualRequestId: options.manual?.requestId, automatic: reviewIsAutomatic(options), taskId: task.taskId, revisionAtStart: workflow.revision, candidateDigest: workflow.candidate!.digest }),
     note: options.manual?.note ?? (workflow.verification?.reviewOnly === true ? AUTOMATIC_REVIEW_ONLY_NOTE : AUTOMATIC_REVIEW_NOTE),
     extra: options.manual?.extra ?? [],
   };
@@ -505,7 +508,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   }
   // The review loop guard (plan 9.5): a review Rovara asks for by itself runs at most twice for the same change, and at most REVIEW_AUTOMATIC_PER_TASK_MAX times for the task. The request after that is a typed stop with a "Retry the review"
   // action; a person's own start (the Retry button, a review they ask for) always runs and starts the count again. The stop leaves no AUTOFIX row, so nothing starts the review again behind it.
-  const automatic = options.manual === undefined && !(options.retry === true && options.automaticDecision === undefined);
+  const automatic = reviewIsAutomatic(options);
   const guard = reviewStartDecision(workflow.reviewStarts, candidate.digest, automatic);
   if (!guard.allowed) {
     await commitWorkflow(deps, task, blockWorkflow(workflow, guard.stop.cause, iso(deps), { typedStop: guard.stop }), [resolveRowItem(deps, task.taskId, row.workflowRevision)]);
@@ -519,14 +522,16 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const kept = (workflow.reviews ?? []).filter((review) => !roles.includes(review.role));
   // The security review is scaled by what the change touches: the tier and why are kept on the task, and the security reviewer is sent them.
   const security = await securityStartFor(deps, task, workflow, candidate.digest, roles);
+  // The changed tests this code was refused on or left unanswered: put back in the record when an earlier build (or a broker that does not know the lists) cleared them, before the reviews that held them are dropped.
+  const testChangeAsked = await testChangeAsking(deps, task, workflow);
   const next: WorkflowSnapshot = {
-    ...base, ...security.flow, ...(kept.length === 0 ? {} : { reviews: kept }), reviewStarts: guard.starts, revision: workflow.revision + 1, state: "RUNNING",
+    ...base, ...testChangeAsked.record, ...security.flow, ...(kept.length === 0 ? {} : { reviews: kept }), reviewStarts: guard.starts, revision: workflow.revision + 1, state: "RUNNING",
     ...(options.automaticDecision === undefined ? {} : { decisions: [...workflow.decisions, options.automaticDecision] }), updatedAt: receivedAt,
   };
   const plan = await reviewPlanOf(deps.artifacts, workflow);
   const checks = reviewChecksOf(workflow);
   // Plan-checked test changes: the existing tests the plan did not name that are still open on this code are put to the code reviewer here (empty for any code with none).
-  const testChangeQuestion = testChangeQuestionFor(task, workflow);
+  const testChangeQuestion = testChangeAsked.question;
   const reviewFeedback = await feedbackForReview(deps, task);
   const reviewContext = await reviewContextFor(deps, task, workflow, candidate.digest, security.tier);
   // Second review: does this review carry a second reviewer? It runs INSIDE this operation, so there is no second step, hold or row; with the feature off, or the mode `off`, this is nothing.
@@ -543,7 +548,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
     ...(roles.length === 2 ? {} : { workflowReviewers: roles }),
     ...(second.field === undefined ? {} : { workflowSecondReviewer: jsonOf(second.field) }),
   });
-  const prompt = reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion, outsidePlanNote: outsidePlanNote(workflow.flow) });
+  const prompt = reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion, outsidePlanQuestion: outsidePlanQuestion(workflow.flow) });
   let payload = payloadWith(reviewContext);
   // The operation row stores prompt and payload inline (one DynamoDB item): when the pictures would take it past the bound, they are left out here, before it is accepted, and the pages stay.
   if (reviewContext?.browserEvidence?.images !== undefined && Buffer.byteLength(JSON.stringify({ prompt, payload }), "utf8") > REVIEW_DISPATCH_PICTURES_MAX_BYTES) {

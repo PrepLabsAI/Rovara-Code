@@ -38,8 +38,9 @@ import { ledgerPartOf } from "./ledger-part.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reportsOnlyToolStartupFailures, reportsOnlyUnavailableRuntime, reportsOnlyUnstartedServices, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
+import { reviewRunWasAutomatic } from "./review-origin.js";
 import { testsRoundEndedItems, testsRoundEndedWorkflow, type TEST_STRENGTH_ENDED_WORDS } from "./test-strengthening.js";
-import { enforceLoginBypass, withLoginBypass, type BuiltLoginBypass } from "./login-bypass-gate.js";
+import { enforceLoginBypass, withLoginBypass, withoutLoginBypassNones, type BuiltLoginBypass } from "./login-bypass-gate.js";
 import { withBuildOutsidePlanNote } from "./tier-checks.js";
 import { reportedDiffRead } from "./changed-files.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
@@ -517,14 +518,16 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
       void _reported; void _failure; void _reportedGate; void _reportedMarker;
       // No silent weak gate: this broker marks every report it records as made under the gate (`REVIEW_GATE_MARKER`); whether its findings are notes is then read from the model the report records (`reviewGateOfReport`).
       // A report recorded before this build has no marker and keeps its original blocking meaning. A worker's own `gate` or marker is dropped: only the broker writes it.
-      return { ...report, reviewGate: REVIEW_GATE_MARKER };
+      return withoutLoginBypassNones({ ...report, reviewGate: REVIEW_GATE_MARKER });
     });
     // Plan-checked test changes: when the code review was asked about test changes the plan did not name, its answers are read and its findings set right here (a no, or no answer, is a blocking finding).
-    const answered = applyTestChangeAnswers(workflow, candidate.digest, reportsAsGiven);
+    const answered = applyTestChangeAnswers(workflow, candidate.digest, reportsAsGiven, !reviewRunWasAutomatic(operation.requestId, { taskId: task.taskId, runningRevision: workflow.revision, candidateDigest: candidate.digest }));
     const kept = answered.reports;
-    // A new review of this code starts without the earlier second review's block (the new opinion sets it again if it blocks).
-    const { blockReason: _earlier, secondReviewBlock: _earlierSecond, ...base } = workflow;
+    // A new review of this code starts without the earlier second review's block (the new opinion sets it again if it blocks). The test-change record after the answers is part of what the reviews are recorded on: a review
+    // left blocked by an unanswered test change says so with the changes still open.
+    const { blockReason: _earlier, secondReviewBlock: _earlierSecond, ...started } = workflow;
     void _earlier; void _earlierSecond;
+    const base = withTestChanges(started, answered.record);
     const opinion = deps.secondReview?.opinionOf({
       recorded: operation.secondReviewPlan, operationId: operation.id, terminalStatus: ended.status, result: reported, ...(deps.modelCalls === undefined ? {} : { aliasesCalled: deps.modelCalls(operation.id) ?? new Set<string>() }), currentCandidateDigest: workflow.candidate?.digest, accepted: workflow.acceptedFindings, now,
     });
@@ -553,7 +556,6 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
       });
     }
     if (flow !== undefined) next = { ...next, flow };
-    next = withTestChanges(next, answered.record);
     const blockedReport = opinion?.opinion.blocked === true ? opinion.opinion.report : undefined;
     if (blockedReport !== undefined) {
       // The block is kept IN the workflow (secondReviewBlock), so accepting the first review's findings can never clear it.

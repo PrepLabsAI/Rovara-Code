@@ -18,7 +18,7 @@ import { kindReviewPromptBytes, kindReviewRequirementsOf, reviewKinds, type Kind
 import type { TestReviewAnswers } from "./test-review.js";
 import { fileHeadOf, severalRepositoriesIn } from "./test-review-context.js";
 import {
-  TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
+  TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, outcomeAfterCut, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
   type TestReviewRunInput, type TestReviewRunOutcome,
 } from "./test-review-run.js";
 
@@ -138,7 +138,7 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input
   await keepReview(paying, workspace, digest, {
     answers: asking.map((requirement) => {
       const key = kindReviewKeyFor(requirement.id);
-      return { key, outcome: answers[requirement.id] ?? { ran: false, failure: "not_answered" }, attempts: (fresh?.attempts[key] ?? 0) + 1, asked: requirementTextDigest(requirement.text) };
+      return { key, outcome: outcomeAfterCut(fresh?.rules.reviews[key], answers[requirement.id] ?? { ran: false, failure: "not_answered" }), attempts: (fresh?.attempts[key] ?? 0) + 1, asked: requirementTextDigest(requirement.text) };
     }),
     testSources: at.testSources,
   });
@@ -156,5 +156,5 @@ async function kindAnswersOf(paying: TaskFlowDeps, task: TaskRecord, at: { askin
   if (call === undefined) return all("no_reviewer");
   if (paying.tierReviewMeter === undefined) return all("no_meter");
   if (checking === undefined) return all("no_model");
-  return reviewKinds({ call, model: checking, requirements: at.asking, addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length) }).catch(() => all("review_error"));
+  return reviewKinds({ call, model: checking, requirements: at.asking, addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length), onUnreadable: (note) => { log(paying, { event: "kind_review.unreadable", taskId: task.taskId, ...note }); } }).catch(() => all("review_error"));
 }

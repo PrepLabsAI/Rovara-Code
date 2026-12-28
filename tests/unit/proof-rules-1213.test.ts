@@ -1,7 +1,7 @@
 // Batch PROOF-RULES (Fable review 12-13, findings 1, 2, 4 and 9, plus the owner's 12-13 calls on couldn't-run page checks). Each case names the false "Proven" or the wrong words it kills; every one fails on mainline 0ccc30d61.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { reviewedFor, reviewedForPlan } from "../support/test-review-replies.js";
+import { asKeptNow, reviewedFor, reviewedForPlan } from "../support/test-review-replies.js";
 import {
   EMPTY_PROOF, PROOF_RULES_VERSION, isTestPath, proofLine, proofLineForChannels, proofSafeSentence, requirementProofOf, testRequirementProofOf,
   type PlanDocument, type ProofSummary, type TestRequirementInput,
@@ -47,7 +47,7 @@ function rowsOf(plan: PlanDocument, item: object, options: { results?: Array<{ c
   const patched = [{ path: testPath, status: "added", patch: "@@ -0,0 +1,2 @@\n+def test_new():\n+    assert thing() == 1" }];
   const context: ProofContext = {
     plan, planOnly: true, testProof: stamped(item), checkBaseRuns: { "proposed-1": "failed" }, ...options.extra,
-    ...(options.reviewed === undefined ? {} : { testRules: { reviews: options.reviewed ? reviewedForPlan("proposed-1", plan, REVIEWED) : {}, testSources: testSourcesOf(patched) } }),
+    ...(options.reviewed === undefined ? {} : { testRules: { reviews: options.reviewed ? asKeptNow(reviewedForPlan("proposed-1", plan, REVIEWED)) : {}, testSources: testSourcesOf(patched) } }),
   };
   const files = { files: options.files ?? [{ repository: "app", path: "app/main.py", added: 4, removed: 0 }, { repository: "app", path: testPath, added: 5, removed: 0 }], complete: true };
   return proofParts(workflowOf(options.results), context, files)!.table.rows;

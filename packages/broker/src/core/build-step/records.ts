@@ -2,7 +2,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L10, the build step: the records the publication and the pushes to an open pull request share.
 import { fromDocument, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
 import { readTask } from "../task-flow/reads.js";
-
+import type { TextSource } from "./description-source.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 
 export const pullRequestRecordKey = (workspace: { pk: string }, repository: string, number: number): { pk: string; sk: string } =>
@@ -36,6 +36,8 @@ export interface PullRequestRecord {
   evalCiLine?: string;
   /** When the host's head was last read for this record. */
   headCheckedAt?: string;
+  /** What the text in `body` was written FROM: the proof's reading when it was written (`description-source.ts`). Read only while `of` is the digest of `body` as it stands: a text written by a build that kept no source is read as having none. */
+  textFrom?: TextSource;
 }
 
 export async function pullRequestRecordOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, repository: string, number: number): Promise<PullRequestRecord | undefined> {

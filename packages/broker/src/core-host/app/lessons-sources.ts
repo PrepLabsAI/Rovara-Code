@@ -32,7 +32,7 @@ import type { SendBackFact } from "../../lessons/task-subject.js";
 import type { Audience, TrustClass } from "../../lessons/types.js";
 import type { LessonRepositories, LessonRepository } from "./lessons-repos.js";
 import type { HostedLessonPeople } from "../../lessons/hosted-people.js";
-import { queryAll } from "@agentx/contracts";
+import { plainFindingText, queryAll } from "@agentx/contracts";
 import { slackReplySpans, type SlackLessonSourceOptions } from "../../lessons/slack-source.js";
 
 const PLAN_MAX_BYTES = 70_000;
@@ -371,7 +371,7 @@ export function createLocalLessonSources(options: LocalSubjectSourceOptions): Lo
         for (const finding of review.findings) {
           if (finding.origin !== "INTRODUCED" || findings >= MAX_FINDINGS) continue;
           findings += 1;
-          spans.push({ kind: "review_finding", text: finding.text, trust: AGENT_TEXT_TRUST, sourceKey: `review:${review.role.toLowerCase()}` });
+          spans.push({ kind: "review_finding", text: plainFindingText(finding.text), trust: AGENT_TEXT_TRUST, sourceKey: `review:${review.role.toLowerCase()}` });
         }
       }
       if (workflow?.fixSource === "ci" && !skip.has("ci_failure")) for (const problem of (workflow.fixProblems ?? []).slice(0, MAX_CI_PROBLEMS)) spans.push({ kind: "ci_failure", text: `${CI_FAILURE_PREFIX}${problem}`, trust: AGENT_TEXT_TRUST, sourceKey: "ci" });

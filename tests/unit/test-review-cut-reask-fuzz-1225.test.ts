@@ -74,7 +74,7 @@ async function one(c: Case, LEGACY: boolean) {
       const ids = promptRequirements(input.prompt).map((r) => r.id);
       const block = ids[0]!.replace(/[0-9]+/, (n) => String(Math.floor((Number(n) - 1) / 10)));
       if ((ids.length > 5 || c.always || (ids.length <= 5 && pass === 0)) && (hash(`${c.seed}|${block}`) % 100) < c.cut) {
-        if (LEGACY) return '{"answers":[{"id":"1","checks":{"pass":true';
+        if (LEGACY) return 'Partial: {"answers":[{"id":"1","checks":{"pass":true'; // the old final reading (words before the format are never asked again, since OP-RULES 1227 a half-written text with the format at its start is)
         throw new calls.TierReviewAnswerCut('{"answers":[{"id":"1","checks":{"pass":true');
       }
       return JSON.stringify({ answers: ids.map((id) => ({ id, ...PASSED, ...(bad(id) ? { checks: { pass: false, reason: "does not assert it" } } : {}) })) });
