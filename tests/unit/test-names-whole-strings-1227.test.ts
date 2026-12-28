@@ -151,3 +151,30 @@ describe("the names rule: a text with a bracket in it is named", () => {
     expect(verdictOf('  expect(screen.queryByText("Bananas (3)")).not.toBeInTheDocument();')).toMatchObject({ result: "checked_not_proven", reason: "test_negative_only" });
   });
 });
+
+// A test file is text a customer controls, read on the server: no input may make the reading take long or recurse without end. A template inside a `${}` that does not close used to be read again from its backtick for every way
+// the rest could be cut (90 characters took 26 seconds). The bound is generous: what it guards against takes hours, not seconds.
+describe("hostile sources are read in a bounded time and never throw", () => {
+  const CAP = 12_000;
+  const fill = (unit: string) => unit.repeat(Math.ceil(CAP / unit.length)).slice(0, CAP);
+  const HOSTILE: Record<string, string> = {
+    "nested unclosed templates": fill("`${"), "nested closed templates": "`${".repeat(2000) + "}`".repeat(2000), "templates and quotes": fill("`${'`${'"), "bare backticks": fill("`"), "bare quotes": fill("\""), "mixed quotes": fill("'\"`"),
+    "regex openers": fill("/["), "slashes": fill("a/b/"), "brackets": fill("(((("), "calls that do not close": fill("getByText("), "calls with templates": fill("getByText(`${"), "dollar braces": fill("${"), "lines of backticks": fill("`\n"),
+  };
+  it.each(Object.entries(HOSTILE))("%s", (_name, source) => {
+    const began = Date.now();
+    expect(() => { codeOf(source); statementsOf(source); argumentLiterals(source, 0); argumentLiterals(`getByText(${source}`, 10); }).not.toThrow();
+    expect(Date.now() - began).toBeLessThan(5_000);
+  });
+  it("a template nested in a template's `${}` part is read whole, as deep as real code goes, and no deeper than the bound", () => {
+    const nested = (levels: number): string => "`a" + "${`b".repeat(levels - 1) + "${x}" + "`}".repeat(levels - 1) + "`";
+    expect(argumentLiterals(`${nested(3)})`, 0)).toHaveLength(1);
+    expect(argumentLiterals(`${nested(20)})`, 0)).toHaveLength(1);
+    // Deeper than any real test: no text, and no recursion without end.
+    expect(argumentLiterals(`${nested(200)})`, 0)).toEqual([]);
+  });
+  it("a template that does not close inside a `${}` part ends the reading of that part, so the call is ignored as an unclosed one", () => {
+    expect(argumentLiterals("`a ${ `b ${ c ) rest", 0)).toEqual([]);
+    expect(argumentLiterals("`a ${ x } b`)", 0)).toEqual(["a   b"]);
+  });
+});

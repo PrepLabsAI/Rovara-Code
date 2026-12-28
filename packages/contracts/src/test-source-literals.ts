@@ -13,6 +13,8 @@
 const ARGUMENT_MAX = 300;
 /** The longest a template string is read for (one that does not close within it is no string: read as the plain characters it is, as before). */
 const TEMPLATE_MAX = 5_000;
+/** How deep templates may nest in one another's `${}` parts (deeper is no template: read as the plain characters it is, so no input can make the reading recurse without end). */
+const NESTING_MAX = 24;
 /** Where a `/` begins a regular expression and not a division: after one of these characters, after one of these words, or at the start. */
 const REGEX_AFTER = new Set(["(", ",", ":", "=", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
 const REGEX_AFTER_WORD = /(?:^|[^\w$.])(?:return|typeof|case|void|delete|throw|else|do|in|of)$/u;
@@ -32,7 +34,7 @@ function quotedEnd(source: string, at: number): number | undefined {
 }
 
 /** Where the `${` expression that starts at `at` (the `$`) ends (the index of its closing `}`), skipping strings inside it; undefined when it does not close. */
-function expressionEnd(source: string, at: number): number | undefined {
+function expressionEnd(source: string, at: number, nesting = 0): number | undefined {
   let depth = 0;
   for (let index = at + 1; index < source.length; index += 1) {
     const char = source[index];
@@ -41,19 +43,25 @@ function expressionEnd(source: string, at: number): number | undefined {
       depth -= 1;
       if (depth === 0) return index;
     } else if (isQuote(char)) index = quotedEnd(source, index) ?? index;
-    else if (char === "`") index = templateEnd(source, index) ?? index;
+    else if (char === "`") {
+      // A template inside the expression that does not close ends the search: reading on from its backtick would read the same text again, once for each way the rest could be cut (exponential in the nesting).
+      const end = templateEnd(source, index, nesting + 1);
+      if (end === undefined) return undefined;
+      index = end;
+    }
   }
   return undefined;
 }
 
 /** Where a template string that starts at `at` ends (the index of its closing backtick; it may span lines and hold `${...}`), or undefined when it does not close. */
-function templateEnd(source: string, at: number): number | undefined {
+function templateEnd(source: string, at: number, nesting = 0): number | undefined {
+  if (nesting > NESTING_MAX) return undefined;
   for (let index = at + 1; index < source.length && index - at <= TEMPLATE_MAX; index += 1) {
     const char = source[index];
     if (char === "\\") index += 1;
     else if (char === "`") return index;
     else if (char === "$" && source[index + 1] === "{") {
-      const end = expressionEnd(source, index);
+      const end = expressionEnd(source, index, nesting);
       if (end === undefined) return undefined;
       index = end;
     }
