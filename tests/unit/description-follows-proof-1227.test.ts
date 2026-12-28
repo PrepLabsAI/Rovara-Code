@@ -426,6 +426,8 @@ describe("two servers of different releases side by side do not take turns for e
     expect(followDecision(source("a", ["1"], "text"), read("b", ["1", "2"]), busy, 40, true)).toEqual({ mark: false, why: "slowed" });
     // A requirement the text already counted as not proven, still not proven: nothing it claims is more than the proof reads.
     expect(followDecision(source("a", ["1"], "text"), read("b", ["1"]), busy, 40, true)).toEqual({ mark: false, why: "slowed" });
+    // A requirement the text counted as proven that is no longer there ("3 of 3" with two left): the text counts more than the proof does, so it is never slowed.
+    expect(followDecision(source("a", ["1", "2", "3"], "text"), read("b", ["1", "2"], ["1", "2"]), busy, 40, true)).toEqual({ mark: true, greener: false });
     // A source that does not say which requirements it read is not trusted to be short of the proof.
     expect(followDecision({ body: "text", textFrom: { of: bodyDigestOf("text"), reading: "a", proven: ["1", "2"] } as never }, read("b", ["1", "2"]), busy, 40, true)).toEqual({ mark: true, greener: false });
   });

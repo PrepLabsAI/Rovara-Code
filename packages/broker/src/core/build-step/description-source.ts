@@ -64,10 +64,10 @@ export function followDecision(record: { body: string; textFrom?: TextSource | u
   return recent.length >= FOLLOW_GREENER_MAX ? { mark: false, why: "slowed" } : { mark: true, greener: true };
 }
 
-/** Whether the text says more is proven than the proof reads now: a requirement it counted as proven that is not, or one it never counted (added since) that is not proven. A source that does not say which requirements it read says so too. */
+/** Whether the text says more is proven than the proof reads now: a requirement it counted as proven that is not, one it never counted (added since) that is not proven, or one it counted as proven that is no longer there. A source that does not say which requirements it read says so too. */
 function claimsMoreThanProven(source: TextSource, reading: ProofReading): boolean {
   const known = new Set<string>(source.ids ?? []);
-  return source.ids === undefined || reading.ids.some((id) => !reading.proven.includes(id) && (source.proven.includes(id) || !known.has(id)));
+  return source.ids === undefined || source.proven.some((id) => !reading.proven.includes(id)) || reading.ids.some((id) => !reading.proven.includes(id) && !known.has(id));
 }
 
 /** The marks of a pull request after one more: the reading it is marked for, and (for a text made greener) the times of the last marks of that kind. */
