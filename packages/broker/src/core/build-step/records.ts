@@ -22,6 +22,8 @@ export interface PullRequestRecord {
   noCiLine?: boolean;
   /** `body` is the text the description is to have (`description-text.ts`). Digests of the last texts Rovara put on the host: any other text there is a person's. */
   textsWritten?: string[];
+  /** The digest of the text of Rovara's the host was last known to hold. */
+  textHeld?: string;
   /** Since when the host is not known to hold `body`, and when the last write to it began. */
   textOwedAt?: string;
   textPushedAt?: string;

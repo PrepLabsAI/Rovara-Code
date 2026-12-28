@@ -55,7 +55,7 @@ async function setup(options: Options = {}) {
   /** A rewrite of the whole description (the proof's text is NEWER), as `writeDescription` makes it: the lines the record keeps are put back. */
   const rewrite = async () => { await changeDescription(sink, (now) => { const next = bodyWithKeptLines(NEWER, now); return next === now.body ? undefined : { body: next }; }); await pushDescription(sink); };
   /** The merge passes that follow, minutes apart: each brings the description in step with any text still owed. */
-  const later = async (said: boolean, passes = 3) => { for (let pass = 0; pass < passes; pass += 1) { clock += 5 * 60_000; await syncNoCiLine({ ...sink, ...{} }, said).catch(() => undefined); } };
+  const later = async (said: boolean, passes = 3) => { for (let pass = 0; pass < passes; pass += 1) { clock += 6 * 60_000; await syncNoCiLine({ ...sink, ...{} }, said).catch(() => undefined); } };
   return { memory, key, sink, state, record, rewrite, later, advance: (ms: number) => { clock += ms; } };
 }
 

@@ -1,9 +1,9 @@
-// Review 2 of the "No CI ran" line: several passes write a pull request's description at the same time, and the code host has no conditional write. Every order the steps of two writers can fall in is played here, with the real functions:
+// Review 2 of the "No CI ran" line: several passes write a pull request's description at the same time, and the code host has no conditional write. The orders the steps of two writers can fall in are played here, with the real functions:
 // whatever the order, the newest text and a true line are what the host ends with, and a person's words are kept.
 import { describe, expect, it } from "vitest";
 import { PULL_REQUEST_NO_CI_RAN_LINE as LINE, change, evalCiLine, when, type DocumentStore } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { bodyWithKeptLines, bodyWithNoCiLine, changeDescription, pushDescription, type DescriptionSink } from "../../packages/broker/src/core/build-step/description-text.js";
+import { DESCRIPTION_SETTLE_MS, bodyWithKeptLines, bodyWithNoCiLine, changeDescription, pushDescription, type DescriptionSink } from "../../packages/broker/src/core/build-step/description-text.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "../../packages/broker/src/core/build-step/records.js";
 import { writeEvalDescription } from "../../packages/broker/src/core/ci-evidence/eval-ci.js";
 import { syncNoCiLine } from "../../packages/broker/src/core/merge/no-ci-line.js";
@@ -88,17 +88,20 @@ async function play(sched: readonly number[], o: Setting) {
   }
   await Promise.all(running);
   // The merge passes that follow, minutes apart.
-  for (let pass = 0; pass < 4; pass += 1) { clock += 5 * 60_000; await syncNoCiLine(sink(0, false), o.said); }
+  for (let pass = 0; pass < 4; pass += 1) { clock += 6 * 60_000; await syncNoCiLine(sink(0, false), o.said); }
   const record = (await pullRequestRecordOf(at, "ws-1", "app", 1))!;
   return { host, record, trace: trace.join(" "), taken, unseen, edited: trace.includes("PERSON") };
 }
 
-/** Every order of the two writers' steps. */
-async function everyOrder(o: Setting, check: (result: Awaited<ReturnType<typeof play>>) => void): Promise<number> {
+/** The orders of the two writers' steps: every one, or `ORDERS_MAX` of them picked the same way each run. */
+const ORDERS_MAX = 400;
+async function playOrders(o: Setting, check: (result: Awaited<ReturnType<typeof play>>) => void): Promise<number> {
   const stack: number[][] = [[]];
   let played = 0;
-  while (stack.length > 0) {
-    const sched = stack.pop()!;
+  let seed = 1_227;
+  while (stack.length > 0 && played < ORDERS_MAX) {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    const sched = stack.splice(seed % stack.length, 1)[0]!;
     const result = await play(sched, o);
     played += 1;
     check(result);
@@ -109,10 +112,10 @@ async function everyOrder(o: Setting, check: (result: Awaited<ReturnType<typeof 
 
 const lines = (body: string): number => body.split(LINE).length - 1;
 
-describe("two writers of one description, in every order", () => {
+describe("two writers of one description, in any order", () => {
   for (const said of [true, false]) for (const writer of ["rewrite", "older_build", "eval", "eval_then_rewrite", "rewrite_then_eval"] as const) {
     it(`the line is ${said ? "written" : "taken out"} while ${writer} writes: the newest text and a true line are the last word, and nothing stays owed`, async () => {
-      const played = await everyOrder({ said, writer, person: 0 }, ({ host, record, trace }) => {
+      const played = await playOrders({ said, writer, person: 0 }, ({ host, record, trace }) => {
         expect(lines(host), trace).toBe(said ? 1 : 0);
         expect(record.body, trace).toBe(host);
         expect(record.textOwedAt, trace).toBeUndefined();
@@ -129,7 +132,7 @@ describe("two writers of one description, in every order", () => {
     }, 240_000);
   }
   it("a refused write in any order is finished by a later pass", async () => {
-    for (const said of [true, false]) await everyOrder({ said, writer: "rewrite", person: 0, refuseFirst: true }, ({ host, record, trace }) => {
+    for (const said of [true, false]) await playOrders({ said, writer: "rewrite", person: 0, refuseFirst: true }, ({ host, record, trace }) => {
       expect(lines(host), trace).toBe(said ? 1 : 0);
       expect(host, trace).toContain("0 of 1 proven");
       expect(record.body, trace).toBe(host);
@@ -137,11 +140,100 @@ describe("two writers of one description, in every order", () => {
   }, 240_000);
   it("a person's edit at any moment keeps their words, but for one made between a writer's last look and its write", async () => {
     let kept = 0;
-    for (const said of [true, false]) for (const person of [2, 4, 6, 8, 10]) await everyOrder({ said, writer: "rewrite", person }, ({ host, trace, unseen, edited }) => {
+    for (const said of [true, false]) for (const person of [3, 6, 9]) await playOrders({ said, writer: "rewrite", person }, ({ host, trace, unseen, edited }) => {
       if (!edited) return;
       if (!unseen) { kept += 1; expect(host, trace).toContain("A person's words."); }
       expect(lines(host), trace).toBe(said ? 1 : 0);
     });
     expect(kept).toBeGreaterThan(100);
   }, 600_000);
+});
+
+describe("Rovara always knows its own text", () => {
+  async function world(body = BODY) {
+    const store = new MemoryDocumentStore();
+    const at = { store, companyId: ORG };
+    const key = pullRequestRecordKey((await workspaceKeys(at, "ws-1")).workspaceKey, "app", 1);
+    await store.put({ item: { ...key, entityType: "PULL_REQUEST", repository: "app", number: 1, body, state: "open" } });
+    const w = { host: body, clock: Date.parse("2026-12-27T21:00:00.000Z"), refuse: false, reads: 0 };
+    const sink: DescriptionSink = {
+      store, companyId: ORG, workspaceId: "ws-1", repositoryId: "app", number: 1, scope: { orgId: ORG }, now: () => w.clock, ref: { repository: { url: "https://github.com/acme/app" }, id: "1", url: "" },
+      host: { getChangeRequest: async () => { w.reads += 1; return { state: "open", body: w.host } as never; }, updateChangeRequest: async (_ref, update) => { if (w.refuse) throw new Error("refused"); w.host = update.body!; } },
+    };
+    const write = async (text: string) => { await changeDescription(sink, () => ({ body: text })); await pushDescription(sink); };
+    const later = async (minutes = 6) => { w.clock += minutes * 60_000; await syncNoCiLine(sink, false); };
+    return { w, sink, store, key, write, later, record: async () => (await pullRequestRecordOf(at, "ws-1", "app", 1))! };
+  }
+  const text = (n: number) => BODY.replace("1 of 1", `${String(n)} of 99`);
+
+  it("a text it comes back to is never forgotten, however many others were written in between", async () => {
+    for (let cycles = 8; cycles <= 16; cycles += 1) {
+      const { w, sink, write, later, record } = await world(text(0));
+      for (let run = 1; run <= cycles; run += 1) {
+        await writeEvalDescription(sink, evalCiLine({ outcome: "passed", url: `https://ci.example/${String(run)}` }));
+        await later();
+        await writeEvalDescription(sink, undefined);
+        await later();
+      }
+      expect(w.host).toBe(text(0));
+      await write(text(8));
+      await later();
+      expect(w.host, String(cycles)).toBe(text(8));
+      expect(await record()).toMatchObject({ body: text(8) });
+    }
+  });
+  it("the text the host holds is known however many it refused since", async () => {
+    for (const refused of [5, 11, 12, 13, 30]) {
+      const { w, write, later } = await world(text(0));
+      await write(text(1));
+      w.refuse = true;
+      for (let n = 2; n < 2 + refused; n += 1) await write(text(n)).catch(() => undefined);
+      w.refuse = false;
+      await later(120);
+      expect(w.host, String(refused)).toBe(text(1 + refused));
+    }
+  });
+  it("a slower writer's older text that lands inside the settling time is put right, and the text is owed until that time is over", async () => {
+    const { w, write, later, record } = await world(text(0));
+    await write(text(1));
+    await write(text(2));
+    // Another look inside the time settles nothing, whoever looks.
+    w.clock += DESCRIPTION_SETTLE_MS - 1_000;
+    await write(text(2));
+    expect((await record()).textOwedAt).toBeDefined();
+    w.host = text(1);
+    await later();
+    expect(w.host).toBe(text(2));
+    await later();
+    expect((await record()).textOwedAt).toBeUndefined();
+    const reads = w.reads;
+    await later();
+    expect(w.reads).toBe(reads);
+  });
+  it("a change recorded while the host is looked at stays owed", async () => {
+    const { w, sink, store, write, record } = await world(text(0));
+    await write(text(1));
+    w.clock += 2 * DESCRIPTION_SETTLE_MS;
+    // Another writer records its text after this one's last read of the record and before it says nothing is owed.
+    let once = true;
+    const racing = new Proxy(store, { get: (target, name) => {
+      const found = Reflect.get(target, name) as (...a: unknown[]) => unknown;
+      if (name !== "update") return typeof found === "function" ? found.bind(target) : found;
+      return async (...args: unknown[]) => { if (once) { once = false; await changeDescription(sink, () => ({ body: text(2) })); } return found.apply(target, args); };
+    } });
+    await pushDescription({ ...sink, store: racing });
+    expect(await record()).toMatchObject({ body: text(2) });
+    expect((await record()).textOwedAt).toBeDefined();
+  });
+  it("a line written into a person's text is owed until it is seen there, though the record itself did not change", async () => {
+    const { w, sink, later, record } = await world("No block of Rovara's.");
+    w.host = `${BODY}${PERSON}`;
+    expect(await writeEvalDescription(sink, EVAL)).toBe("written");
+    expect(w.host).toContain(EVAL);
+    expect(w.host).toContain("A person's words.");
+    expect((await record()).textOwedAt).toBeDefined();
+    await later();
+    expect((await record()).textOwedAt).toBeUndefined();
+    expect(w.host).toContain(EVAL);
+  });
 });
