@@ -349,7 +349,7 @@ describe("the pull request's description says once that no CI ran", () => {
       const hooks: Parameters<typeof line>[0] = {};
       const { w, cr, sink, rewrite, record } = await line(hooks);
       hooks[hook] = () => rewrite(NEWER);
-      for (let pass = 0; pass < 3; pass += 1) { await syncNoCiLine(sink(), true); w.now.value += 2 * 60_000; }
+      for (let pass = 0; pass < 3; pass += 1) { await syncNoCiLine(sink(), true); w.now.value += 6 * 60_000; }
       expect(cr.body, hook).toContain("0 of 1 proven");
       expect(said(cr.body), hook).toBe(1);
       expect(await record(), hook).toMatchObject({ body: cr.body, noCiLine: true });
@@ -366,7 +366,7 @@ describe("the pull request's description says once that no CI ran", () => {
     expect((await record())?.textOwedAt).toBeDefined();
     expect(await syncNoCiLine(sink(), false)).toBe("written");
     expect(cr.body).toBe(BODY);
-    w.now.value += 2 * 60_000;
+    w.now.value += 6 * 60_000;
     expect(await syncNoCiLine(sink(), false)).toBe("settled");
     expect(await record()).toMatchObject({ body: BODY, noCiLine: false });
     expect((await record())?.textOwedAt).toBeUndefined();

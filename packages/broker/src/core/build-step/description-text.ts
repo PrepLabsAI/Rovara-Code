@@ -23,9 +23,9 @@ export interface DescriptionSink {
   now: () => number;
 }
 
-/** The host's text is trusted to be the last word only this long after the last write began: a slower writer's request may still land before. */
-export const DESCRIPTION_SETTLE_MS = 60_000;
-/** The digests kept of the texts Rovara put on the host. */
+/** The host's text is trusted to be the last word only this long after the last write began: a slower writer's request may still land before (the client gives up on one after seconds). */
+export const DESCRIPTION_SETTLE_MS = 5 * 60_000;
+/** The digests kept of the texts Rovara put on the host; the one the host is known to hold is always among them. */
 const WRITTEN_MAX = 12;
 const ROUNDS_MAX = 5;
 
@@ -36,6 +36,14 @@ export const descriptionRecordOf = (sink: Pick<DescriptionSink, "store" | "compa
 
 export async function descriptionKeyOf(sink: Pick<DescriptionSink, "store" | "companyId" | "workspaceId" | "repositoryId" | "number">): Promise<ReturnType<typeof pullRequestRecordKey>> {
   return pullRequestRecordKey((await workspaceKeys({ store: sink.store, companyId: sink.companyId }, sink.workspaceId)).workspaceKey, sink.repositoryId, sink.number);
+}
+
+/** The digests that tell Rovara's own texts from a person's, once `next` is recorded too. Nothing owed: the host holds the record's text. Owed: it may still hold the one it was last known to (`textHeld`), however many were recorded since. */
+function knownTexts(record: PullRequestRecord, next: string): UpdateOp[] {
+  const held = record.textOwedAt === undefined ? digestOf(record.body) : record.textHeld;
+  const latest = [...new Set([...(held === undefined ? [] : [held]), digestOf(record.body), digestOf(next)])];
+  const written = [...(record.textsWritten ?? []).filter((one) => !latest.includes(one)), ...latest].slice(-WRITTEN_MAX);
+  return [change.set("textsWritten", written), ...(held === undefined ? [] : [change.set("textHeld", held)])];
 }
 
 /**
@@ -49,9 +57,8 @@ export async function changeDescription(sink: DescriptionSink, compose: (record:
     const next = record === undefined ? undefined : compose(record);
     if (record === undefined || next === undefined) return record;
     const at = new Date(sink.now()).toISOString();
-    const written = [...new Set([...(record.textsWritten ?? []), digestOf(record.body), digestOf(next.body)])].slice(-WRITTEN_MAX);
     const { applied } = await sink.store.update({
-      key, ops: [change.set("body", next.body), change.set("textsWritten", written), change.set("textOwedAt", at), change.set("updatedAt", at), change.remove("textTries"), change.remove("textRetryAt"), ...(next.ops ?? [])],
+      key, ops: [change.set("body", next.body), ...knownTexts(record, next.body), change.set("textOwedAt", at), change.set("updatedAt", at), change.remove("textTries"), change.remove("textRetryAt"), ...(next.ops ?? [])],
       condition: when.eq("body", record.body),
     });
     if (applied) return await descriptionRecordOf(sink);
@@ -64,37 +71,51 @@ export async function changeDescription(sink: DescriptionSink, compose: (record:
  * the record says it, and `ownLine`); their words stay. `not_open`: the pull request ended and `openOnly` leaves it. `later`: others kept changing it; it stays owed. A host that refuses throws, and the text stays owed.
  */
 export async function pushDescription(sink: DescriptionSink, options: { openOnly?: boolean; ownLine?: (body: string) => string } = {}): Promise<"written" | "same" | "edited" | "not_open" | "later"> {
-  const read = async (): Promise<{ open: boolean; body: string }> => {
-    sink.beforeRequest?.();
-    const now = await sink.host.getChangeRequest(sink.ref, sink.scope);
-    return { open: now.state === "open", body: now.body ?? "" };
-  };
   let wrote = false;
   for (let round = 0; round < ROUNDS_MAX; round += 1) {
-    const now = await read();
-    if (options.openOnly === true && !now.open) return "not_open";
-    // Read after the host: a text recorded while the host was read is the one to bring.
-    const record = await descriptionRecordOf(sink);
-    if (record !== undefined && now.body === record.body) {
-      await settled(sink, record);
-      return wrote ? "written" : "same";
-    }
-    const ours = record !== undefined && (record.textsWritten ?? []).includes(digestOf(now.body));
-    const next = ours ? record.body : ownLines(record, now.body, options.ownLine);
-    if (next === now.body) {
-      if (record !== undefined) await settled(sink, record);
-      return wrote ? "written" : "edited";
-    }
-    // Again right before the write, so the time a person's edit could slip in between is as short as it can be made.
-    if ((await read()).body !== now.body) continue;
-    if (record !== undefined) await sink.store.update({ key: await descriptionKeyOf(sink), ops: [change.set("textPushedAt", new Date(sink.now()).toISOString()), change.set("textOwedAt", record.textOwedAt ?? new Date(sink.now()).toISOString())], condition: when.present() });
-    // Not counted: a pass that was let read twice for this write makes it.
-    await sink.host.updateChangeRequest(sink.ref, { body: next }, sink.scope);
-    wrote = true;
-    // The record moved while this wrote: the host may hold the older text now.
-    if (!ours || (await descriptionRecordOf(sink))?.body === next) return "written";
+    const did = await pushOnce(sink, options);
+    if (did === "overtaken") wrote = true;
+    else if (did !== "moved") return wrote && did !== "not_open" ? "written" : did;
   }
   return "later";
+}
+
+/** One look and at most one write. `moved`: the host's text changed between the two looks, so nothing was written. `overtaken`: it was written, but the record's text moved meanwhile, so the host may hold the older one now. */
+async function pushOnce(sink: DescriptionSink, options: { openOnly?: boolean; ownLine?: (body: string) => string }): Promise<"written" | "same" | "edited" | "not_open" | "moved" | "overtaken"> {
+  const now = await readHost(sink);
+  if (options.openOnly === true && !now.open) return "not_open";
+  // Read after the host: a text recorded while the host was read is the one to bring.
+  const record = await descriptionRecordOf(sink);
+  const ours = whoseText(record, now.body) === "ours";
+  const next = ours ? record!.body : ownLines(record, now.body, options.ownLine);
+  if (next === now.body) {
+    await settled(sink, record);
+    return ours ? "same" : "edited";
+  }
+  // Again right before the write, so the time a person's edit could slip in between is as short as it can be made.
+  if ((await readHost(sink)).body !== now.body) return "moved";
+  await writeHost(sink, { record, from: now.body, to: next, ours });
+  return !ours || (await descriptionRecordOf(sink))?.body === next ? "written" : "overtaken";
+}
+
+async function readHost(sink: DescriptionSink): Promise<{ open: boolean; body: string }> {
+  sink.beforeRequest?.();
+  const now = await sink.host.getChangeRequest(sink.ref, sink.scope);
+  return { open: now.state === "open", body: now.body ?? "" };
+}
+
+/** Whether the host's text is one of Rovara's (the record's, or one it wrote before), or a person's. */
+const whoseText = (record: PullRequestRecord | undefined, body: string): "ours" | "person" => (record !== undefined && (body === record.body || (record.textsWritten ?? []).includes(digestOf(body))) ? "ours" : "person");
+
+/** One write to the host. That it is owed, and what the host held before, is recorded first: a write whose outcome is never known is looked at again. */
+async function writeHost(sink: DescriptionSink, write: { record: PullRequestRecord | undefined; from: string; to: string; ours: boolean }): Promise<void> {
+  const { record, from, to, ours } = write;
+  const key = await descriptionKeyOf(sink);
+  const at = new Date(sink.now()).toISOString();
+  if (record !== undefined) await sink.store.update({ key, ops: [change.set("textPushedAt", at), change.set("textOwedAt", record.textOwedAt ?? at), ...(ours ? [change.set("textHeld", digestOf(from))] : [])], condition: when.present() });
+  // Not counted: a pass that was let read twice for this write makes it.
+  await sink.host.updateChangeRequest(sink.ref, { body: to }, sink.scope);
+  if (ours) await sink.store.update({ key, ops: [change.set("textHeld", digestOf(to))], condition: when.present() });
 }
 
 /** The body with the "No CI ran" line, or without it. */
@@ -110,8 +131,8 @@ function ownLines(record: PullRequestRecord | undefined, body: string, ownLine: 
 }
 
 /** The host holds what it is to hold: nothing is owed any more, once no write that began before could still land. */
-async function settled(sink: DescriptionSink, record: PullRequestRecord): Promise<void> {
-  if (record.textOwedAt === undefined || recentlyPushed(record, sink.now())) return;
+async function settled(sink: DescriptionSink, record: PullRequestRecord | undefined): Promise<void> {
+  if (record?.textOwedAt === undefined || recentlyPushed(record, sink.now())) return;
   await sink.store.update({
     key: await descriptionKeyOf(sink), ops: [change.remove("textOwedAt"), change.remove("textPushedAt"), change.remove("textTries"), change.remove("textRetryAt")],
     condition: when.and(when.eq("body", record.body), when.eq("textOwedAt", record.textOwedAt), record.textPushedAt === undefined ? when.notExists("textPushedAt") : when.eq("textPushedAt", record.textPushedAt)),

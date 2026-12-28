@@ -18,8 +18,8 @@ export interface NoCiLineSink extends Omit<DescriptionSink, "beforeRequest"> {
 /** Whether the record says what it is to say of the line (a rewrite made from an older reading of it is found here). */
 const recordSays = (record: PullRequestRecord, said: boolean): boolean => (record.noCiLine === true) === said && (record.noCiLine === undefined || bodyWithNoCiLine(record.body, said) === record.body);
 
-/** Whether the owed text is left for a later pass: a write just begun may still land, or the host refused and its wait is not over. */
-const waits = (record: PullRequestRecord, now: number): boolean => recentlyPushed(record, now) || (record.textRetryAt !== undefined && Date.parse(record.textRetryAt) > now);
+/** Whether the owed text is left for a later pass: the host refused and its wait is not over, or a write just made may not be the last to land. */
+const waits = (record: PullRequestRecord, now: number): boolean => (record.textRetryAt === undefined ? recentlyPushed(record, now) : Date.parse(record.textRetryAt) > now);
 
 /**
  * Brings the description in step with `said` (nothing ran on this pull request), and with any text still owed. In a description a person edited only this one line is touched: their words stay. Best effort: a host that refuses is logged by
