@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { TEST_REQUIREMENT_WORDS } from "@agentx/contracts";
 import { TierReviewAnswerCut } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
-import { ANSWER_CUT, ANSWER_CUT_AGAIN } from "../../packages/broker/src/core/build-step/test-review.js";
+import { ANSWER_CUT_AGAIN } from "../../packages/broker/src/core/build-step/test-review.js";
 import { readKeptRow } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { answersFine, keyOf, kindReviewKeyFor, kindsOf, P, world, type Shape, type World } from "../support/review-owed-world-1225.js";
 
@@ -12,10 +12,10 @@ const BEHAVIOUR: Shape = { checks: 1, tree: "flat", tag: "behaviour", page: fals
 const J = JSON.stringify;
 const COULDNT = TEST_REQUIREMENT_WORDS.review_not_checked;
 const entries = (ids: string[], over: Record<string, unknown> = {}): object[] => ids.map((id) => ({ id, ...P("behaviour"), ...over }));
-/** A complete reply that does not read (an extra key that holds only `true`) and shows no "no". */
-const UNREADABLE_CLEAN = (ids: string[]): string => J({ answers: entries(ids), complete: true });
+/** A complete reply that does not read (a list on its own) and shows no "no". */
+const UNREADABLE_CLEAN = (ids: string[]): string => J(entries(ids));
 /** The same, with one requirement's question answered no. */
-const UNREADABLE_NO = (ids: string[]): string => J({ answers: [...entries(ids.slice(0, 1), { real: { pass: false, reason: "mocks it" } }), ...entries(ids.slice(1))], complete: true });
+const UNREADABLE_NO = (ids: string[]): string => J([...entries(ids.slice(0, 1), { real: { pass: false, reason: "mocks it" } }), ...entries(ids.slice(1))]);
 const cutText = (): never => { throw new TierReviewAnswerCut("{\"answers\":["); };
 
 /** Passes of the system, one minute apart: the merge job and the reviews pass. */
@@ -86,33 +86,14 @@ describe("one extra ask after a reply that did not read", () => {
 describe("an answer kept as malformed before this rule", () => {
   const seed = async (w: World, attempts: number): Promise<void> => { for (const id of ["1", "1.1", "1.2"]) await w.keep(keyOf(id), id, { ran: false, failure: "malformed" }, attempts); };
 
-  // Kills: the old final `malformed` never asked again on an open task, or asked more than once.
-  it("kept after one ask, on an open task: asked once more, and read as `answer_cut` until then", async () => {
+  // Kills: an old `malformed` asked again. Its text was never kept, so nobody can say it showed no "no" (the owner's words: unless the answer already shows a no): it stays final, whatever the count.
+  it.each([1, 2])("kept after %i ask(s), on an open task: final, never asked, reads Couldn't check", async (attempts) => {
     const w = await world((ids) => fine(ids), { shape: BEHAVIOUR });
-    await seed(w, 1);
-    expect(Object.values(await keptOf(w))).toEqual([ANSWER_CUT, ANSWER_CUT, ANSWER_CUT]);
-    await minutes(w);
-    expect(reviewCalls(w)).toBe(1);
-    expect(Object.values(await keptOf(w))).toEqual(["ran", "ran", "ran"]);
-  });
-
-  // Kills: a second paid ask after the one the old server (or this one) already made: a malformed kept after more than one ask is final.
-  it("kept after more than one ask (a server that did not know the rule asked once more): final, never asked", async () => {
-    const w = await world((ids) => fine(ids), { shape: BEHAVIOUR });
-    await seed(w, 2);
+    await seed(w, attempts);
     await minutes(w);
     expect(reviewCalls(w)).toBe(0);
     expect(Object.values(await keptOf(w))).toEqual(["malformed", "malformed", "malformed"]);
     expect(Object.values((await w.surfaces()).reasons)).toEqual(Array(3).fill("review_not_checked"));
-  });
-
-  // Kills: the re-ask of an old malformed answer being unreadable again and then asked a third time.
-  it("its re-ask unreadable again is final: one call", async () => {
-    const w = await world((ids, _n, kind) => (kind ? fine(ids) : UNREADABLE_CLEAN(ids)), { shape: BEHAVIOUR });
-    await seed(w, 1);
-    await minutes(w, 12);
-    expect(reviewCalls(w)).toBe(1);
-    expect(Object.values(await keptOf(w))).toEqual([ANSWER_CUT_AGAIN, ANSWER_CUT_AGAIN, ANSWER_CUT_AGAIN]);
   });
 
   // Kills: an ended task asking (a call, a write, a code host read), or reading differently from before.
@@ -164,7 +145,7 @@ describe("the text/kind review and the line that is kept", () => {
   // Kills: the line holding a word of the reply, or no line at all (the length, the kind of misread and the counts are all it may hold).
   it("each unreadable reply writes one line of numbers and words, never a word of the reply", async () => {
     const events: Array<Record<string, unknown>> = [];
-    const w = await world((ids, n, kind) => (kind ? fine(ids) : n === 1 ? J({ answers: entries(ids, { checks: { pass: true, reason: "SECRETREASON" } }), complete: true }) : fine(ids)), { shape: BEHAVIOUR });
+    const w = await world((ids, n, kind) => (kind ? fine(ids) : n === 1 ? J(entries(ids, { checks: { pass: true, reason: "SECRETREASON" } })) : fine(ids)), { shape: BEHAVIOUR });
     (w.deps as unknown as { log: (event: Record<string, unknown>) => void }).log = (event) => { events.push(event); };
     await minutes(w);
     const lines = events.filter((event) => event["event"] === "test_review.unreadable");

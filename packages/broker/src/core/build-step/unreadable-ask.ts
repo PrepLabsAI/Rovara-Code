@@ -5,8 +5,8 @@
 // THE GUARD  Judged by structure, never by the reviewer's words (`test-review-cut-start.ts`), and "ambiguous is a no": a reply is asked again only when EVERY entry in it would count (the normal reader, run on that entry alone, says it
 // would let its row count: `counts`) and nothing else in it can carry a "no": the reply is
 //   - not JSON (an answer cut with no flag, an empty one): only as a cut answer is (`cutAskOf`): the start is the format, every complete entry counts, and no "no" shows in the text; or
-//   - JSON of another shape than `{ answers: [...] }` alone (a list on its own, or other keys beside `answers`): the other keys hold no word, no number, no false and no null (a `summary` or `failed` key can say a "no" in words), no key
-//     is written twice, every entry has an id somebody asked, no id twice, and every entry counts.
+//   - JSON that is a LIST ON ITS OWN, with nothing written outside it (one fence allowed) and no key written twice: every entry has an id somebody asked, no id twice, and every entry counts. Any other JSON (other keys beside `answers`:
+//     `rejected`, `concerns`, `failed` ..., or `{ answers }` alone) is not asked again: a key's name or its words can carry a "no".
 // An entry that does not read itself is never asked again (its reason can say "no" in any language): the reply stays final.
 import { cutAskOf, type CutAsk } from "./test-review-cut-start.js";
 
@@ -19,14 +19,13 @@ export interface UnreadableTarget { id: string; plannedKind?: string | undefined
 /** A "no", or something that could be one, in text: a `pass` that is not true, a masked member, a null (a line the reviewer did not find), any other false. (`"masked": false` is the normal answer and is taken out first.) */
 const SHOWS_NO = /\bfalse\b|\bnull\b|"pass"\s*:\s*(?!true\b)|"masked"\s*:\s*(?!false\b)/iu;
 const textShowsNo = (text: string): boolean => SHOWS_NO.test(text.replace(/"masked"\s*:\s*false\b/gu, "\"masked\":0"));
-/** How many answers (`pass`, `masked`) and falses a text writes: a key written twice shows once when the text is read as JSON, so a count that is smaller after reading means something was hidden by the reading. */
-const marksIn = (text: string): number => (text.match(/"(?:pass|masked)"\s*:|\bfalse\b/giu) ?? []).length;
-/** A value that holds no word and no "no": only `true`, and objects and lists of it. A string, a number (0 is a doubt), a null or a false could carry or be one. */
-function holdsOnlyYes(value: unknown): boolean {
-  if (value === true) return true;
-  if (Array.isArray(value)) return value.every(holdsOnlyYes);
-  return value !== null && typeof value === "object" && Object.values(value).every(holdsOnlyYes);
-}
+/** The whole text is the JSON, bare or in one fence: nothing at all is written outside it (a sentence before or after it can say a "no" in words). */
+const onlyJson = (text: string): boolean => {
+  const bare = text.trim().replace(/^```(?:json)?[ \t]*\n([\s\S]*)\n```$/u, "$1");
+  try { JSON.parse(bare); return true; } catch { return false; }
+};
+/** How many keys a text writes: fewer after reading means a key was written twice (the reading keeps one, and a second could have said a "no"). */
+const keysIn = (text: string): number => (text.match(/"(?:[^"\\]|\\.)*"\s*:/gu) ?? []).length;
 
 const everyone = (targets: readonly UnreadableTarget[], ask: CutAsk): Record<string, CutAsk> => Object.fromEntries(targets.map((target) => [target.id, ask]));
 
@@ -39,11 +38,12 @@ export function unreadableAskOf(text: string, value: unknown, askedIds: readonly
     const ask = textShowsNo(text) ? everyone(targets, "stopped") : cutAskOf(text, askedIds, counts);
     return { ask: Object.fromEntries(targets.map((target) => [target.id, ask[target.id] ?? "stopped"])), misread: "not_json" };
   }
+  // Only a BARE LIST (nothing outside it but one fence, no key written twice) is asked again: any key beside `answers` (`rejected`, `concerns`, `failed`, a `not_verified` list ...) can carry a "no" in a name or in words, and a reply
+  // that is `{ answers }` alone has an entry that did not read, which can say it in any words.
   const exact = !Array.isArray(value) && Object.keys(value).length === 1 && "answers" in value;
-  const answers = Array.isArray(value) ? value : (value as { answers?: unknown }).answers;
-  const extras = Array.isArray(value) ? [] : Object.entries(value).filter(([key]) => key !== "answers").map(([, extra]): unknown => extra);
   const misread: Misread = exact ? "entry" : "wrong_shape";
-  if (!Array.isArray(answers) || exact || marksIn(text) !== marksIn(JSON.stringify(value)) || !holdsOnlyYes(extras)) return { ask: everyone(targets, "stopped"), misread };
+  if (!Array.isArray(value) || !onlyJson(text) || keysIn(text) !== keysIn(JSON.stringify(value))) return { ask: everyone(targets, "stopped"), misread };
+  const answers = value;
   const asked = new Set(askedIds);
   const ids = (answers as unknown[]).map((entry) => (entry !== null && typeof entry === "object" && !Array.isArray(entry) ? (entry as { id?: unknown }).id : undefined));
   const everyEntryCounts = (answers as unknown[]).every((entry, index) => typeof ids[index] === "string" && asked.has(ids[index]) && counts(ids[index], entry));

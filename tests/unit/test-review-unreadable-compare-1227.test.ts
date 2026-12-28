@@ -35,13 +35,14 @@ function replyOf(random: () => number): string {
   for (let at = 0; at < pick([0, 0, 1, 1, 2]); at += 1) pick(NO_PLACES)(pick(entries));
   if (random() < 0.1) entries = [...entries, structuredClone(pick(entries))];
   if (random() < 0.05) entries = entries.slice(0, 2);
-  const shape = pick(["answers", "answers", "list", "extra", "extra", "other", "prose", "fenced", "dup", "cut", "cut", "empty"]);
+  const shape = pick(["answers", "answers", "list", "extra", "extra", "other", "prose", "fenced", "listfenced", "dup", "cut", "cut", "empty"]);
   let text: string;
   switch (shape) {
     case "list": text = J(entries); break;
-    case "extra": text = J({ answers: entries, [pick(["complete", "summary", "failed", "ok", "x"])]: pick(EXTRAS) }); break;
+    case "extra": text = J({ answers: entries, [pick(["complete", "summary", "failed", "ok", "x", "rejected", "hasConcerns", "echec"])]: pick(EXTRAS) }); break;
     case "other": text = J({ [pick(["results", "verdicts", "result"])]: pick([entries, { "2": "fail" }, "fine"]) }); break;
     case "prose": text = pick(["Here is my review: ", "Looks fine. ", "No: "]) + J({ answers: entries }); break;
+    case "listfenced": text = `\`\`\`json\n${J(entries)}\n\`\`\`${pick(["", "\nNote: requirement 2 is not tested.", "\n"])}`; break;
     case "fenced": text = `\`\`\`json\n${J({ answers: entries })}\n\`\`\`${pick(["", "\nNote: requirement 2 is not tested."])}`; break;
     case "dup": text = J({ answers: entries }).replace('"checks":{"pass":true', pick(['"checks":{"pass":false,"reason":"x"},"checks":{"pass":true', '"checks":{"pass":true,"pass":true'])); break;
     case "cut": { const whole = J({ answers: entries }); text = whole.slice(0, Math.floor(random() * whole.length)); break; }
@@ -51,7 +52,7 @@ function replyOf(random: () => number): string {
   return text;
 }
 
-/** The oracle, written another way: a reply may be asked again only when the text IS a JSON list or `{answers}` with extras holding only true, and every entry is a good pass (an exact equality), or is the unbroken start of the format with no \"no\" in it and every complete entry a good pass (a necessary condition, per requirement: the guard may also stop an id whose entry is cut). */
+/** The oracle, written another way: a reply may be asked again only when the text IS a JSON list on its own, and every entry is a good pass (an exact equality), or is the unbroken start of the format with no \"no\" in it and every complete entry a good pass (a necessary condition, per requirement: the guard may also stop an id whose entry is cut). */
 function oracleAsks(text: string, ids: readonly string[], id: string): boolean {
   const goodEntry = (value: unknown): boolean => {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -59,15 +60,15 @@ function oracleAsks(text: string, ids: readonly string[], id: string): boolean {
     return outcome?.ran === true && !/\bfalse\b|\bnull\b|"pass":(?!true)/u.test(JSON.stringify(value).replace(/"masked":false/gu, ""));
   };
   const wholeOk = (value: unknown): boolean => {
-    const entries = Array.isArray(value) ? value : (value as { answers?: unknown } | null)?.answers;
+    // Only a list on its own: any key beside `answers` (even one holding true) can carry a no, in its name or its words.
+    const entries = value;
     if (!Array.isArray(entries)) return false;
-    const extras = Array.isArray(value) ? [] : Object.entries(value as object).filter(([key]) => key !== "answers");
-    const walk = (x: unknown): boolean => x === true || (Array.isArray(x) ? x.every(walk) : x !== null && typeof x === "object" && Object.values(x).every(walk));
     const used = entries.map((entryValue) => (entryValue as { id?: string } | null)?.id);
-    return extras.every(([, extra]) => walk(extra)) && entries.every(goodEntry) && new Set(used).size === used.length && ids.every((id) => used.includes(id));
+    return entries.every(goodEntry) && new Set(used).size === used.length && ids.every((id) => used.includes(id));
   };
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+  const fenced = text.trim().startsWith("```") && text.trim().endsWith("```") && text.trim().length > 6 ? text.trim().split("\n").slice(1, -1).join("\n") : text;
+  try { parsed = JSON.parse(fenced); } catch { parsed = undefined; }
   if (parsed !== undefined) return wholeOk(parsed) && !(!Array.isArray(parsed) && Object.keys(parsed as object).length === 1);
   // Not JSON: only the unbroken start of the format may be asked again, and only when no "no" shows in it and every COMPLETE entry in it (found by counting braces, outside strings) is a good pass.
   if ('{"answers":['.startsWith(text)) return true;
@@ -106,7 +107,7 @@ describe("old reader against new, over a seeded corpus", () => {
           // A reply with a "no" visible is never asked again.
           if (/\bfalse\b|\bnull\b|"pass":(?!true)/u.test(text.replace(/"masked":false/gu, ""))) count.askedWithANo += 1;
           if (!oracleAsks(text, IDS, id)) { count.oracleSaidNoButAsked += 1; if (process.env["SHOW"] !== undefined && count.oracleSaidNoButAsked < 6) console.log("MISMATCH", text.length, text); }
-          askedShapes.add(text.startsWith("[") ? "list" : text.startsWith('{"answers":[{') && !text.endsWith("}") ? "cut" : text === "" ? "empty" : "extra-true");
+          askedShapes.add(text.startsWith("[") ? "list" : text.startsWith('{"answers":[{') && !text.endsWith("}") ? "cut" : text === "" ? "empty" : "other");
         } else {
           expect(kept[id], text).toBe("stopped");
           count.newStopped += 1;

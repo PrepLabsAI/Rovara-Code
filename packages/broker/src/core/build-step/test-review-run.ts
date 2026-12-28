@@ -84,7 +84,7 @@ export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): b
  * (the one re-ask is not used up by it, and a later cut is then the second: a paid answer is never bought a third time); anything else is as it came.
  */
 export function outcomeAfterCut(earlier: TestReviewOutcome | undefined, answered: TestReviewOutcome): TestReviewOutcome {
-  // OP-RULES 1227 (H2): a reply that did not read and was not asked again (`withUnreadableReasked`) is kept as the final `ANSWER_CUT_AGAIN`; a `malformed` already kept (by a server before this rule) is the only one read as asked once (`unreadableOnceAsked`).
+  // OP-RULES 1227 (H2): a reply that did not read and was not asked again (`withUnreadableReasked`) is kept as the final `ANSWER_CUT_AGAIN`. A `malformed` already kept (by a server before this rule) stays final as it is: its text was never kept, so nobody can say it showed no "no".
   const outcome: TestReviewOutcome = !answered.ran && answered.failure === "malformed" ? { ran: false, failure: ANSWER_CUT_AGAIN } : answered;
   if (earlier === undefined || earlier.ran || earlier.failure !== ANSWER_CUT || outcome.ran) return outcome;
   if (outcome.failure === ANSWER_CUT) return { ran: false, failure: ANSWER_CUT_AGAIN };
@@ -193,16 +193,10 @@ function answersOfRow(row: Record<string, unknown>, texts: ReadonlyMap<string, s
     if (texts !== undefined && !askedForTheseWords(key, asked[key], texts)) continue;
     const count = counted[key];
     attempts[key] = typeof count === "number" && Number.isInteger(count) && count >= 1 ? count : 1;
-    reviews[key] = unreadableOnceAsked(outcome, attempts[key]);
+    reviews[key] = outcome;
   }
   return { reviews, attempts };
 }
-
-/**
- * OP-RULES 1227 (H2): a `malformed` kept after ONE ask (a count of 1: the code before this one kept it final) is read as the cut answer a first unreadable answer is now (`ANSWER_CUT`): owed one more ask, on an open task (the pass asks nothing on
- * an ended one, which reads it as "couldn't check" as before). One kept after more asks stays final (a server that does not know the rule kept it after its own re-ask), so the one extra ask is never bought twice, whatever server wrote it.
- */
-const unreadableOnceAsked = (outcome: TestReviewOutcome, attempts: number): TestReviewOutcome => (outcome.ran === false && outcome.failure === "malformed" && attempts === 1 ? { ran: false, failure: ANSWER_CUT } : outcome);
 
 /** Whether a kept answer was asked for the words its requirement has now: the key names a requirement of the plan, and the digest kept with the answer is the digest of those words. Any other key (an older shape) is never read. */
 function askedForTheseWords(key: string, digest: unknown, texts: ReadonlyMap<string, string>): boolean {
