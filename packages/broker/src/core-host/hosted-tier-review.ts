@@ -19,8 +19,8 @@
 //   FAIL CLOSED   No gateway settings, no task-token signer or issuer, a task that is not this company's, a payer that cannot be resolved, a model the gateway has no price for, a redirect, a body over the bound, anything
 //                 unreadable: no call, or a failed call, and the tier review is not recorded, so the change cannot merge. Nothing the gateway or the model sent is echoed.
 import { randomUUID } from "node:crypto";
-import { agentModelIdentity, agentModelName, isRovaraAiPaused, VISION_MAX_OUTPUT_TOKENS, visionPictureTokens, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
-import { TierReviewAnswerCut, TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewImage, type TierReviewMeter, type TierReviewPurpose } from "../core/build-step/tier-review-calls.js";
+import { agentModelIdentity, agentModelName, isClaudeAgentModel, isRovaraAiPaused, VISION_MAX_OUTPUT_TOKENS, visionPictureTokens, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
+import { TierReviewAnswerCut, TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewImage, type TierReviewMeter, type SchemaTrace, type TierReviewPurpose } from "../core/build-step/tier-review-calls.js";
 import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { RUN_START_ACTION } from "../core/task-flow/money-stop.js";
@@ -29,6 +29,7 @@ import { modelKeyIssueRecorder } from "../core/model-gateway/key-issues.js";
 import { log } from "../core/task-flow/support.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { readWorkspace } from "../core/task-flow/stage-machine.js";
+import type { ReplyFormat } from "../core/build-step/review-reply-schemas.js";
 import { gatewayCallUsd, type PricedPicture } from "./gateway-call-price.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
 import { boundedText } from "./offered-models-http.js";
@@ -110,6 +111,18 @@ const textOf = (blocks: ReadonlyArray<{ type?: unknown; text?: unknown }>): stri
 const GATEWAY_REFUSALS = new Set([400, 401, 403, 404, 409, 413, 422, 429, 503]);
 const RELEASED_HEADER = "x-rovara-call-released";
 const provablyUncharged = (response: Response): boolean => GATEWAY_REFUSALS.has(response.status) || (response.status >= 500 && response.status <= 599 && response.headers.get(RELEASED_HEADER) === "1");
+/** OP 1228: how long a model that refused a reply format (or went unanswered with one) is sent no format. The provider keeps a compiled schema for a day, so a retry within the hour only repeats the same refusal or the same wait. */
+const REPLY_FORMAT_MEMORY_MS = 3_600_000;
+const PROVIDER_ERROR_HEADER = "x-rovara-provider-error";
+/** The `output_config` a reply format rides in. */
+const outputConfigOf = (format: ReplyFormat): { format: ReplyFormat } => ({ format });
+/** The body field a reply format rides in: nothing when there is none (today's body, byte for byte). */
+const formatField = (format: ReplyFormat | undefined): { output_config?: { format: ReplyFormat } } => (format === undefined ? {} : { output_config: outputConfigOf(format) });
+/** Writes whether the request now in flight carries a reply format (see `SchemaTrace`). */
+const markSent = (trace: SchemaTrace | undefined, sent: boolean): void => { if (trace !== undefined) trace.schemaSent = sent; };
+/** A request refused for its reply format with nothing charged: the gateway's own 400, or its released 5xx that says the provider rejected the request (a 400 of the provider's is answered as a 502, `provider_error`, `x-rovara-provider-error: rejected`). */
+const formatRefused = (response: Response, format: ReplyFormat | undefined): boolean => format !== undefined && provablyUncharged(response) && (response.status === 400 || (response.status >= 500 && response.headers.get(PROVIDER_ERROR_HEADER) === "rejected"));
+class ReplyFormatRefused extends Error { constructor(readonly status: number) { super("the reply format was refused"); this.name = "ReplyFormatRefused"; } }
 /** What a failed connection says when it never reached the gateway. */
 const PRE_SEND = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 
@@ -213,10 +226,10 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     try { return (await flow.modelAccess?.route())?.alias; } catch { return undefined; }
   };
   /** The worst this call can cost: the gateway's price for the model over the request body exactly as it is sent (JSON, so every quote and newline of the prompt counts). */
-  const worstOf = async (alias: string, user: string, extra: { pictures?: readonly PricedPicture[] | undefined; purpose?: TierReviewPurpose | undefined } = {}): Promise<{ price: RunPrice; worst: number } | undefined> => {
+  const worstOf = async (alias: string, user: string, extra: { pictures?: readonly PricedPicture[] | undefined; purpose?: TierReviewPurpose | undefined; format?: ReplyFormat | undefined } = {}): Promise<{ price: RunPrice; worst: number } | undefined> => {
     const price = await readPrice(companyId, alias);
-    // BV9: a picture check answers a short JSON list (`VISION_MAX_OUTPUT_TOKENS`) and is priced with its pictures, as the gateway holds it.
-    const worst = gatewayCallUsd(price, { system: "", user, maxOutputTokens: maxOutputOf(extra.purpose), images: extra.pictures });
+    // BV9: a picture check answers a short JSON list (`VISION_MAX_OUTPUT_TOKENS`) and is priced with its pictures, as the gateway holds it. OP 1228: a reply format is in the request body, so its bytes are in the price (the gateway holds the body's bytes).
+    const worst = gatewayCallUsd(price, { system: "", user, maxOutputTokens: maxOutputOf(extra.purpose), images: extra.pictures, ...(extra.format === undefined ? {} : { outputConfig: outputConfigOf(extra.format) }) });
     return price === undefined || worst === undefined ? undefined : { price, worst };
   };
 
@@ -248,7 +261,15 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
   };
   /** What the admission's refusal of a run is on the card: the task's, the project's or the company's day limit, a spend that could not be read; anything else is not a spending limit and is not worded as one. */
   const stopOfAdmission = (code: string): Stop | "unavailable" => code === "task_cap" ? false : code === "project_task_cap" ? "project_cap" : code === "company_day_cap" ? "day_cap" : code === "spend_unknown" ? "spend_unknown" : "unavailable";
-  const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt, purpose, pictures }) => {
+  /**
+   * OP 1228: the reply format a call to `alias` really sends: only a Claude model on its own name (every other model and provider gets today's body, byte for byte), and not one a request already refused it, or went unanswered
+   * with it, within `REPLY_FORMAT_MEMORY_MS`. The meter and the call both ask here, so the price and the body agree.
+   */
+  const noFormatUntil = new Map<string, number>();
+  const formatFor = (alias: string, wanted: ReplyFormat | undefined): ReplyFormat | undefined => (wanted !== undefined && isClaudeAgentModel(alias) && (noFormatUntil.get(alias) ?? 0) <= nowMs() ? wanted : undefined);
+  /** The model is sent no format for a while: called when a request that carried one was refused or went unanswered (`format` is what that request carried; none: nothing to remember). */
+  const stopFormat = (alias: string, format: ReplyFormat | undefined): void => { if (format !== undefined) noFormatUntil.set(alias, nowMs() + REPLY_FORMAT_MEMORY_MS); };
+  const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt, purpose, pictures, format }) => {
     try {
       const task = await openTask(taskId);
       if (task === undefined || !(await bookPending(taskId))) return "unavailable";
@@ -259,7 +280,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       const alias = await modelOf(model);
       if (alias === undefined) return "unavailable";
       // The prompt actually sent when the caller has it; else the widest it could be (the patch's characters, each at its widest in JSON, and the framing around it).
-      const priced = await worstOf(alias, prompt ?? "x".repeat(Math.max(0, promptChars) * FALLBACK_BYTES_PER_CHAR + FRAMING_BYTES), { purpose, pictures });
+      const priced = await worstOf(alias, prompt ?? "x".repeat(Math.max(0, promptChars) * FALLBACK_BYTES_PER_CHAR + FRAMING_BYTES), { purpose, pictures, format: formatFor(alias, format) });
       if (priced === undefined) return "unavailable";
       return priced.worst <= room ? true : refused(taskId, "worst_case_over_room", await stopOfRoom(task, "room_short"), { worstUsd: priced.worst, roomUsd: room });
     } catch {
@@ -279,14 +300,10 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     throw new TierReviewAnswerCut(text);
   };
 
-  const callOnce: TierReviewCall = async ({ model, prompt, purpose, signal, images, cutIsFailure }) => {
-    refuseMisplacedPictures(purpose, images);
-    const taskId = tierReviewTask.getStore()?.taskId;
-    if (taskId === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
-    const task = await openTask(taskId);
-    const alias = await modelOf(model);
-    if (task === undefined || alias === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
-    const priced = await worstOf(alias, prompt, { purpose, pictures: pricedPicturesOf(images) });
+  type CallInput = Parameters<TierReviewCall>[0];
+  /** One request to the gateway: with `format` (priced and sent with it) or without (today's body, byte for byte). */
+  const sendOnce = async ({ model, prompt, purpose, signal, images, cutIsFailure, trace }: CallInput, taskId: string, task: NonNullable<Awaited<ReturnType<typeof openTask>>>, alias: string, format: ReplyFormat | undefined): Promise<string> => {
+    const priced = await worstOf(alias, prompt, { purpose, pictures: pricedPicturesOf(images), format });
     if (priced === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
     // The meter's answer is not the last word: this call's own worst case, for the prompt as it is sent, must fit in what the task has left NOW.
     if (!(priced.worst <= await options.taskRoomUsd({ taskId, companyId, project: task.project }))) throw new TierReviewCapError(await roomCapOf(task));
@@ -323,12 +340,14 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       try { await options.booking.bookUsageReport(report); } catch { await keep(report); throw new TierReviewNoRetry(); }
     };
     let response: Response;
+    // OP 1228: from here until an answer comes, a failure may be the format's (a compile that outlasts the deadline), and the caller is told so (`callFailureOf`).
+    markSent(trace, format !== undefined);
     try {
       response = await send(new URL(TIER_REVIEW_MESSAGES_PATH, settings.gatewayUrl), {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": minted.token, "anthropic-version": "2023-06-01" },
         // BV9: a picture check sends its pictures (inline JPEG, bounded by the gateway) before the prompt; every other review sends the prompt alone, as before.
-        body: JSON.stringify({ model: alias, max_tokens: maxOutputOf(purpose), messages: [{ role: "user", content: messageContentOf(prompt, images) }] }),
+        body: JSON.stringify({ model: alias, max_tokens: maxOutputOf(purpose), messages: [{ role: "user", content: messageContentOf(prompt, images) }], ...formatField(format) }),
         signal: guard,
         // The token goes to the gateway only: a redirect is never followed.
         redirect: "manual",
@@ -337,6 +356,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       // Only a failure that proves nothing was sent (the name did not resolve, the connection was refused) may be tried once more. Anything else (aborted, or a socket cut after the request was written) may have reached the model:
       // its worst case is held until the gateway's figure for it is read, and it is never repeated.
       if (provablyNotSent(error, guard.aborted)) throw new Error(TIER_REVIEW_CALL_FAILED, { cause: error });
+      stopFormat(alias, format);
       await bookUsage(undefined, null);
       throw new TierReviewNoRetry();
     }
@@ -344,10 +364,14 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     // the gateway marks released (`provablyUncharged`): nothing was spent. Any other status may come AFTER the model was called (an upstream failure): booked at the gateway's figure when it gives one, else held at the worst
     // case until that figure is read, and never repeated.
     if (response.status < 200 || response.status >= 300) {
+      // OP 1228: a request the gateway or the provider refused for its format, with nothing charged, is asked once more without it (`callOnce`).
+      if (formatRefused(response, format)) throw new ReplyFormatRefused(response.status);
       await refuseBeforeSend(response);
+      stopFormat(alias, format);
       await bookUsage(undefined, response.headers.get("x-rovara-cost-usd"));
       throw new TierReviewNoRetry();
     }
+    markSent(trace, false);
     // A 2xx is a call that was paid for: it is booked whether or not its answer can be read, and never repeated.
     let body: { content?: unknown; stop_reason?: unknown; usage?: Record<string, unknown> } | undefined;
     try { body = JSON.parse(await boundedText(response, REPLY_MAX_BYTES)) as typeof body; } catch { body = undefined; }
@@ -356,6 +380,27 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     if (isRovaraAiPaused(response.status, body) || blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw new TierReviewNoRetry(TIER_REVIEW_CALL_FAILED);
     refuseCutAnswer(purpose, cutIsFailure, taskId, body, textOf(blocks));
     return textOf(blocks);
+  };
+  /**
+   * OP 1228: one review call. A Claude model is sent the reply format (`formatFor`); when the request is refused for it and nothing was charged (a 400, or the gateway's released 502 for a provider that rejected the request), the model is
+   * remembered as one that does not take it, a line says so, and the call is sent ONCE more with today's exact body. Any other failure is the call's, as before.
+   */
+  const callOnce: TierReviewCall = async (input) => {
+    refuseMisplacedPictures(input.purpose, input.images);
+    const taskId = tierReviewTask.getStore()?.taskId;
+    if (taskId === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
+    const task = await openTask(taskId);
+    const alias = await modelOf(input.model);
+    if (task === undefined || alias === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
+    const format = formatFor(alias, input.format);
+    try {
+      return await sendOnce(input, taskId, task, alias, format);
+    } catch (error) {
+      if (format === undefined || !(error instanceof ReplyFormatRefused)) throw error;
+      stopFormat(alias, format);
+      note({ event: "tier_review.reply_format_refused", taskId, purpose: input.purpose, gatewayStatus: error.status });
+      return sendOnce(input, taskId, task, alias, undefined);
+    }
   };
   /** A review call that failed for a reason other than the task's limit leaves one line (the error's name and the gateway's status when it refused): the reviews' failure words are the same for every outage. */
   const call: TierReviewCall = async (input) => {

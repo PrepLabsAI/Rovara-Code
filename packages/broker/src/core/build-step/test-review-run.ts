@@ -33,6 +33,7 @@ import { providedAwsServicesOf, withKeptTestServices } from "../proof/kept-test-
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
+import type { ReplyFormat } from "./review-reply-schemas.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
 import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
@@ -485,11 +486,11 @@ export const CUT_REASK_TASK_CALLS_MAX = REVIEWER_CALLS_PER_TASK_MAX - (REVIEWER_
  * The meter of a test review's call: the task's own meter first (`deps.tierReviewMeter`, priced with the exact prompt), then the count of reviewer calls for this code (`reserveReviewerCall`, per head and per task), as the tier
  * pass does. A refusal of either is the failure of the review, never a pass. The "head" the count is kept under is this code's digest, so a test review never uses the pull request heads' allowance.
  */
-export function meterOf(deps: TaskFlowDeps, task: TaskRecord, checking: CheckingModel, candidateDigest: string, promptChars: number, marks?: { perHead: number; perTask: number }): (prompt: string) => Promise<TierMeterAnswer> {
-  return async (prompt) => {
+export function meterOf(deps: TaskFlowDeps, task: TaskRecord, checking: CheckingModel, candidateDigest: string, promptChars: number, marks?: { perHead: number; perTask: number }): (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer> {
+  return async (prompt, format) => {
     // No meter, no review: unlike the lighter flow's reviewers, a test review is never made unmetered ("could not check").
     if (deps.tierReviewMeter === undefined) return "unavailable";
-    const room = await deps.tierReviewMeter({ taskId: task.taskId, purpose: "code_review", model: checking.model, promptChars, prompt });
+    const room = await deps.tierReviewMeter({ taskId: task.taskId, purpose: "code_review", model: checking.model, promptChars, prompt, ...(format === undefined ? {} : { format }) });
     if (room !== true) return room;
     const reserved = await reserveReviewerCall(deps, { taskId: task.taskId, head: `test-review-${candidateDigest}` }, marks ?? {});
     if (reserved === "ok") return true;

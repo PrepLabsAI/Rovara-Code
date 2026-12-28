@@ -12,6 +12,7 @@ import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import { taskChangeOfWorkspace } from "../task-flow/step-model.js";
+import type { ReplyFormat } from "./review-reply-schemas.js";
 import { visibleFindings } from "./tier-review-visible.js";
 
 /** What a lighter-flow reviewer call is for: the floor's questions, or one of the grown tier's two reviews. */
@@ -24,13 +25,16 @@ export interface TierReviewImage { mediaType: "image/jpeg"; data: string; width:
  * The install's call to a model for the lighter flow's reviewers: `prompt` is the whole text to give the model as the user's message (no system text), `model` the model the checking stage's rule chose (undefined: the
  * install's one model). It answers the model's text, or throws when the model cannot answer.
  */
-export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; signal: AbortSignal; /** BV9: the pictures of a `vision_review` call, sent before the prompt. */ images?: readonly TierReviewImage[]; /** OP-FIVE: only the test review (`code_review`) sets it: an answer that stops at the review's length limit is thrown as `TierReviewAnswerCut`, not returned. Every other call leaves it unset and is returned its text as before. */ cutIsFailure?: true | "page_check" }) => Promise<string>;
+export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; signal: AbortSignal; /** BV9: the pictures of a `vision_review` call, sent before the prompt. */ images?: readonly TierReviewImage[]; /** OP-FIVE: only the test review (`code_review`) sets it: an answer that stops at the review's length limit is thrown as `TierReviewAnswerCut`, not returned. Every other call leaves it unset and is returned its text as before. */ cutIsFailure?: true | "page_check"; /** OP 1228: the shape the reply must have, for a call that may send it (only a Claude model is sent it; any other call ignores it). */ format?: ReplyFormat; /** Set by the call: whether the request it made carried `format`, so a failure after the send can be told from one that did not (`callWithDeadline`). */ trace?: SchemaTrace }) => Promise<string>;
+
+/** Whether the request a call made carried a reply format (written by the transport at the send, read when the call ends in a timeout or a failure after the send). */
+export interface SchemaTrace { schemaSent: boolean }
 
 /**
  * Asked before every reviewer call, so the call is counted against the task's spend (Cloud's S3 wiring meters it like any model call of the task). `false`: the task may not spend more, and the call is not made
  * (the reviewer counts as unavailable: the change fails closed). Absent: nothing is metered.
  */
-export type TierReviewMeter = (input: { taskId: string; purpose: TierReviewPurpose; model: ModelSelection | undefined; promptChars: number; /** The exact text about to be sent, when the caller has it: the meter prices that, not an estimate. */ prompt?: string; /** BV9: the pictures sent with the call, each with the most input tokens it can cost (`visionPictureTokens`), priced as the gateway prices them; absent: no picture. */ pictures?: ReadonlyArray<{ mediaType: "image/jpeg"; tokens: number }> }) => Promise<TierMeterAnswer>;
+export type TierReviewMeter = (input: { taskId: string; purpose: TierReviewPurpose; model: ModelSelection | undefined; promptChars: number; /** The exact text about to be sent, when the caller has it: the meter prices that, not an estimate. */ prompt?: string; /** BV9: the pictures sent with the call, each with the most input tokens it can cost (`visionPictureTokens`), priced as the gateway prices them; absent: no picture. */ pictures?: ReadonlyArray<{ mediaType: "image/jpeg"; tokens: number }>; /** OP 1228: the reply format the call may send (priced with its bytes where the call will send it). */ format?: ReplyFormat }) => Promise<TierMeterAnswer>;
 /**
  * What the meter answers: `true` go; `false` the task's own spending limit; `project_cap` its project's per-task limit; `day_cap` the company's limit for the day; `spend_unknown` what the task has spent could not be read;
  * `no_room` the task has no room left; `room_short` what is left is less than the call could cost; `call_limit` this head has been asked of the reviewer as many times as it ever will be, `task_call_limit` the whole task has, until a person lets it ask
@@ -63,6 +67,8 @@ export class TierReviewUnsupported extends Error {
 
 /** A failure after the request may have reached the model (an answer that cannot be read, a timeout, a booking that failed): the call is never repeated, because the first may already be paid for. */
 export class TierReviewNoRetry extends Error {
+  /** OP 1228: the request that failed carried a reply format (set by `callWithDeadline` from the call's own trace). A review that read today without one is then asked again without it, never kept as the final "sent, not answered". */
+  schemaSent = false;
   constructor(message = "the review call failed after it was sent") { super(message); this.name = "TierReviewNoRetry"; }
 }
 
@@ -76,6 +82,8 @@ export class TierReviewAnswerCut extends TierReviewNoRetry {
 
 /** A reviewer call that had been sent and was not answered before its deadline: it may already be paid for. */
 export class TierReviewTimeout extends Error {
+  /** OP 1228: as `TierReviewNoRetry.schemaSent`. */
+  schemaSent = false;
   constructor() { super("timeout"); this.name = "TierReviewTimeout"; }
 }
 
@@ -92,17 +100,21 @@ export const TIER_REVIEW_RETRY_MS = 1_000;
  * One reviewer call with its own deadline: the call is given an abort signal that fires at the deadline (a hung call is cancelled, not left running and billing), and a call that FAILED (threw before the deadline)
  * is tried once more after a short wait. A timeout is not retried. A retry can never lose a yes: only a call that gave no answer at all is repeated.
  */
-export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; images?: readonly TierReviewImage[]; cutIsFailure?: true | "page_check" }, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<string> {
+export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; images?: readonly TierReviewImage[]; cutIsFailure?: true | "page_check"; format?: ReplyFormat }, timeoutMs: number, meter?: (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>): Promise<string> {
+  // OP 1228: a reply format is sent only with the whole review window. The first use of a schema can take about 90 seconds to compile at the provider; a call the pass has already shortened is asked as it was before.
+  const { format: wanted, ...plain } = input;
+  const format = wanted !== undefined && timeoutMs >= REVIEW_TIMEOUT_MS ? wanted : undefined;
+  const trace: SchemaTrace = { schemaSent: false };
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new TierReviewTimeout()); }, timeoutMs); });
   const attempt = async (): Promise<string> => {
-    const allowed = meter === undefined ? true : await meter(input.prompt);
+    const allowed = meter === undefined ? true : await (format === undefined ? meter(input.prompt) : meter(input.prompt, format));
     if (allowed === false) throw new TierReviewCapError();
     if (allowed === "call_limit" || allowed === "task_call_limit") throw new TierReviewCallLimit(allowed === "task_call_limit" ? "task" : "head");
     if (typeof allowed === "string" && STOPS[allowed] !== undefined) throw new TierReviewCapError(STOPS[allowed]);
     if (allowed !== true) throw new Error("the spend check could not be made");
-    return call({ ...input, signal: controller.signal });
+    return call({ ...plain, ...(format === undefined ? {} : { format, trace }), signal: controller.signal });
   };
   try {
     return await Promise.race([
@@ -115,6 +127,9 @@ export async function callWithDeadline(call: TierReviewCall, input: { model: Mod
       }),
       deadline,
     ]);
+  } catch (error) {
+    if (error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry) error.schemaSent = trace.schemaSent;
+    throw error;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }

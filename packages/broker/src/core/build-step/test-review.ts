@@ -14,6 +14,7 @@ import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, rea
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { kindLetsRowCount, reviewedKindsOf } from "../proof/row-kind.js";
+import { TEST_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
 import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
 import { shapeOf, unreadableAskOf, type UnreadableNote } from "./unreadable-ask.js";
@@ -110,7 +111,7 @@ export interface TestReviewInput {
   /** OP-RULES 1227 (H2): told when a complete reply did not read (its length, how it ended, the kind of misread, how many requirements are asked again or stopped; never its text). Not kept anywhere. */
   onUnreadable?: ((note: UnreadableNote) => void) | undefined;
   /** The task's own meter for a `code_review` call (`test-review-run.ts` `meterOf`, the same price and call-count rules as `tier-checks.ts` `meterFor("code_review")`). REQUIRED: a review is never made unmetered. */
-  meter: (prompt: string) => Promise<TierMeterAnswer>;
+  meter: (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>;
 }
 
 /** The answers of one review, by requirement id: exactly the ids it was given, each with its own outcome. */
@@ -579,15 +580,22 @@ export function reviewCallPromptBytes(input: Omit<TestReviewInput, "call" | "met
   return Math.max(...callChunksOf(input, requirements).map((chunk) => Buffer.byteLength(testReviewPrompt({ ...input, requirements: chunk }))));
 }
 
-/** Why a review call gave no answer: by the error's type, never by its words. A cut answer is its own failure (asked once more); a timeout the pass's end shortened is asked again; any other failure after the send is kept (it may be paid for). */
-const callFailureOf = (error: unknown, cutByPass: boolean): string =>
-  error instanceof TierReviewAnswerCut ? ANSWER_CUT : cutByPass ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error);
+/**
+ * Why a review call gave no answer: by the error's type, never by its words. A cut answer is its own failure (asked once more); a timeout the pass's end shortened is asked again; any other failure after the send is kept (it may be paid
+ * for). OP 1228: a request that carried a reply format and was not answered (the first use of a schema can take ~90 seconds to compile) is asked again too, without the format (`hosted-tier-review.ts` remembers the model), never kept as the
+ * final "sent, not answered": a row that read before the format must not end in "couldn't check" because of it.
+ */
+export const callFailureOf = (error: unknown, cutByPass: boolean): string =>
+  error instanceof TierReviewAnswerCut ? ANSWER_CUT : cutByPass || unansweredWithFormat(error) ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error);
+
+/** A call that was sent with a reply format and got no answer (a deadline, or a failure after the send): see `callFailureOf`. */
+export const unansweredWithFormat = (error: unknown): boolean => (error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry) && error.schemaSent;
 
 /** One call of a review: the requirements it shows, answered by id. */
 async function reviewChunk(input: TestReviewInput, requirements: readonly ReviewedRequirement[]): Promise<TestReviewAnswers> {
   let text: string;
   try {
-    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
+    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true, format: TEST_REVIEW_FORMAT }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again; but one the pass cut short for its own end (`cutByPassEnd`) is asked again by the next pass. Anything that failed before a request went out is an outage, asked again.
     if (error instanceof TierReviewAnswerCut) return cutOutcomesOf(error.text, requirements, input);
