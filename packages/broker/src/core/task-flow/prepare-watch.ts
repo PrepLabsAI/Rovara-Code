@@ -13,6 +13,8 @@ import type { OperationRecord } from "./records.js";
 export const PREPARATION_TIMEOUT_MS = 50 * 60_000;
 const DEAD_MESSAGE = "Rovara couldn't start this task: the start request couldn't be queued. Try again.";
 const MESSAGE = "setup did not finish within 50 minutes; close this task and start a new one";
+/** What a preparation made again reads when the watch ends it without it ever having started (it waited in the person's line or for a machine the whole time): it did not run, so it cannot have "not finished". */
+const NEVER_STARTED_MESSAGE = "the workspace could not be set up again: it waited for a place for more than a day and never started. Press Retry to try again";
 /** What a setup check's preparation reads when the watch ends it (a check has no task, so the words are the check's own). */
 export const CHECK_STALLED_MESSAGE = "the setup check didn't finish within 50 minutes, so Rovara stopped it";
 const CHECK_DEAD_MESSAGE = "Rovara couldn't start this setup check: the start request couldn't be queued. Check again.";
@@ -82,7 +84,8 @@ async function failPreparation(deps: TaskFlowDeps, workspaceId: string, operatio
   // The install phase of a two-phase preparation holds the workspace BUSY (the task is already past its start), and so does a preparation made again (`startRePrepare` writes this row for it); the first operation holds it PREPARING.
   const holding = workspace?.status === "PREPARING" || (workspace?.status === "BUSY" && operation !== undefined && (isInstallPhase(operation) || operation.rePrepare === true));
   if (holding && workspace?.activeOperationId === operationId && operation?.kind === "prepare" && operation.fence === workspace.fence && !isTerminalStatus(operation.status)) {
-    await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "FAILED", error });
+    const never = error === MESSAGE && operation.rePrepare === true && operation.status === "ACCEPTED";
+    await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "FAILED", error: never ? NEVER_STARTED_MESSAGE : error });
     return true;
   }
   return false;

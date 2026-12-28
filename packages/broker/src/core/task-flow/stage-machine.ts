@@ -736,8 +736,10 @@ async function processDueDispatchRow(deps: TaskFlowDeps, row: DispatchRowRecord,
       report.stale += 1;
       return;
     }
-    // A run that waits in the person's line for an open-task place is not a workspace that never became free: the line starts it when a place is given back, and the page says that it waits for a place.
-    if (Date.parse(iso(deps)) - Date.parse(row.createdAt) > WAIT_ROW_MAX_SECONDS * 1_000 && !(await (await import("./resume-line.js")).waitsInPlaceLine(deps, row.taskId))) {
+    // A run that waits in the person's line for an open-task place, and a preparation made again that is under way (it waited in the line, or for a machine, and its watch ends it if it hangs), is not a workspace that never
+    // became free: the step's row waits.
+    const overdue = Date.parse(iso(deps)) - Date.parse(row.createdAt) > WAIT_ROW_MAX_SECONDS * 1_000;
+    if (overdue && !(await (await import("./resume-line.js")).waitsInPlaceLine(deps, row.taskId))) {
       // The workspace never became free for this step: it is not going to without help, so the owner is told instead of the row waiting for ever.
       await blockDispatchFailure(deps, row, "Rovara could not start the next step because the workspace did not become ready; retry it.");
       await deps.store.transact([resolveRowItem(deps, row.taskId, row.workflowRevision)]);

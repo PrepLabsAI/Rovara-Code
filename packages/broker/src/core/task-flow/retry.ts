@@ -133,11 +133,21 @@ export async function askForSyncAgain(deps: TaskFlowDeps, taskId: string, at: nu
     const again = oneMoreSyncTry(task.workflow, new Date(at).toISOString());
     if (again !== undefined) reopened = await commitWorkflow(deps, task, again, []);
   } catch (error) {
-    if (!(error instanceof WorkflowTransitionError)) { await takeAskBack(deps, taskId, at, prior); throw error; }
+    if (!(error instanceof WorkflowTransitionError)) { await takeAskBackIfStopped(deps, taskId, at, prior); throw error; }
   }
   // The ask is not recorded as done when the try it was for could not be let go: the person's press again (within the minute too) is a new ask.
-  if (!reopened) await takeAskBack(deps, taskId, at, prior);
+  if (!reopened) await takeAskBackIfStopped(deps, taskId, at, prior);
   return asked;
+}
+
+/**
+ * A commit that lost, or threw, takes the ask back only when the task is STILL at the stop: two asks at the same moment both find it stopped, one reopens it and the other's commit loses, and that other ask must not erase the
+ * standing ask the winner's try is running for. A task that is no longer at the stop (reopened by the other ask, or moved on) keeps the ask as it stands.
+ */
+async function takeAskBackIfStopped(deps: TaskFlowDeps, taskId: string, at: number, prior: unknown): Promise<void> {
+  const fresh = await readTask(deps, taskId).catch(() => undefined);
+  const stopped = ((): boolean => { try { return fresh?.workflow !== undefined && oneMoreSyncTry(fresh.workflow, new Date(at).toISOString()) !== undefined; } catch { return false; } })();
+  if (stopped) await takeAskBack(deps, taskId, at, prior);
 }
 
 /** Puts the standing ask back as it was before this ask (best effort; only while it still is this ask's). */
