@@ -382,7 +382,7 @@ describe("the permission split on the card", () => {
 });
 
 /** An input as it is served in `approval.fields`: without the limit a text takes (that is in the form's own `max`). */
-const servedOf = (input: { maxChars?: number | undefined } & Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(input).filter(([key]) => key !== "maxChars"));
+const servedOf = (input: object): Record<string, unknown> => Object.fromEntries(Object.entries(input).filter(([key]) => key !== "maxChars"));
 
 describe("the fields the approve door will require, listed on the card", () => {
   const facts = { risk: "high" as const, riskReasons: ["Touches the schema."], reasonRequired: false, next: "Rovara writes the code.", runLimit: { currentUsd: 5, proposedUsd: 20 }, notInPlan: ["Bulk export, out of scope for now"] };
