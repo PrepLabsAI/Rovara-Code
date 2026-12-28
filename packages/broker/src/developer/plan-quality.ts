@@ -9,6 +9,7 @@ import { wholeSuiteRunsOf } from "../core/proof/proof-table.js";
 import { kindsAreDocuments } from "../core/proof/content-only.js";
 import { planFullCharacters } from "./plan-one-screen.js";
 import { planChangedFiles } from "../core/decisions/plan-facts.js";
+import { detailRowFindings, keepDroppedFindings, keepTaggedNewFindings, lostPartFindings } from "./plan-row-checks.js";
 import { planPages } from "../core/proof/browser-evidence-derived.js";
 import { scriptEscapedQuoteLints } from "./plan-script-quotes.js";
 import { scriptSplitArgumentLints } from "./plan-script-split.js";
@@ -57,6 +58,15 @@ export interface PlanQualityNeeds {
   pageMeasures?: boolean;
   /** BVW2: the planner was also asked for signed-in measure checks (`signedInMeasures`). `false` (the plan check knows it was not asked): a signed-in measure check is not counted as coverage, as BV3-1 holds for measure checks. Absent: counted. */
   signedInMeasures?: boolean;
+  /**
+   * PLAN ROWS 1227: the person's own request words. A `detail` row the request asks for stays a requirement (`asked-place-not-placement`), and a first plan is read for what the request names that the plan never mentions (`request-part-lost`).
+   * Absent: no row is read as asked and no part is checked.
+   */
+  request?: string;
+  /** PLAN ROWS 1227: this is the first plan of the task (no earlier version, so no owner comment has changed it): only then is the request read for parts the plan lost. */
+  firstPlan?: boolean;
+  /** PLAN ROWS 1227: the claims an earlier automatic revision of this plan was spent on for `keep-claim-tagged-new`; one that is gone now is told (`keep-claim-dropped`). */
+  sentBackKeepIds?: readonly string[];
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -827,7 +837,7 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
 export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocumentKind; context?: PlanQualityContext | undefined; needs?: PlanQualityNeeds | undefined }): PlanQualityFinding[] {
   if (input.kind !== "plan") return [];
   const { context, needs = {} } = input;
-  return [
+  const found = [
     ...(context === undefined ? [] : gapFindings(plan, context, needs)),
     ...realComponentFindings(plan),
     ...(context === undefined ? [] : mockFindings(plan, context)),
@@ -852,6 +862,15 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...requirementKindFindings(plan),
     ...runInclusionFindings(plan),
     ...placementFindings(plan),
+  ];
+  // PLAN ROWS 1227: a row another finding already names (a detail on a test, a tag its links contradict) is sent back by that finding, once: its line was written not to delete anything and to say what to do when the request asks for it.
+  const named = new Set(found.filter((finding) => finding.code === "implementation-claim-test-linked" || finding.code === "requirement-kind-mismatch").flatMap((finding) => finding.claimIds ?? []));
+  return [
+    ...found,
+    ...detailRowFindings(plan, needs.request, named),
+    ...keepTaggedNewFindings(plan),
+    ...keepDroppedFindings(plan, needs.sentBackKeepIds ?? []),
+    ...(needs.firstPlan === true ? lostPartFindings(plan, needs.request) : []),
   ];
 }
 

@@ -36,6 +36,8 @@ export const PlanSelfCheckStateSchema = z.object({
   revised: z.array(PlanQualityFindingSchema).max(PLAN_REVISION_FINDINGS_MAX).optional(),
   /** The checks member of the plan the revision was asked for, as it was read (never lost: a revision whose checks cannot be read keeps these). Absent: that plan proposed no checks, or a record from before this existed. */
   lastReadable: StoredChecksSchema.optional(),
+  /** PLAN ROWS 1227: the claims the revision was asked to tag "keep" (`keep-claim-tagged-new`): the revised plan is read for any that is gone (`keep-claim-dropped`). Absent: none, or a record from before this existed. */
+  sentBackKeepIds: z.array(z.string().min(1).max(60)).max(32).optional(),
 }).strict();
 export type PlanSelfCheckState = z.infer<typeof PlanSelfCheckStateSchema>;
 
@@ -43,6 +45,12 @@ export type PlanSelfCheckState = z.infer<typeof PlanSelfCheckStateSchema>;
 export function planRevisionChecks(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): PlanSelfCheckState["lastReadable"] {
   const parsed = PlanSelfCheckStateSchema.safeParse(state);
   return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? parsed.data.lastReadable : undefined;
+}
+
+/** The claims the automatic revision of the version being written was asked to tag "keep" (none for a budget of another version). */
+export function planRevisionKeepIds(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): string[] {
+  const parsed = PlanSelfCheckStateSchema.safeParse(state);
+  return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? [...(parsed.data.sentBackKeepIds ?? [])] : [];
 }
 
 /** The automatic revisions already spent on the version being written. A budget for another version (or none) is unspent. */

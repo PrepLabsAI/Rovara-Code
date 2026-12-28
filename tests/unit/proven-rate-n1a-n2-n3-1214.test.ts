@@ -43,12 +43,13 @@ describe("N1a: the planner writes behaviour only, and one revise round satisfies
   });
 
   // Kills: the planner line that leaves the planner two ways out that each trip another plan check (a file check reads static-only, no check reads not covered): the back-and-forth the analysis feared.
-  it("the planner line says the one fix: delete the requirement, the how goes to filesChanged or decisions", () => {
+  it("the planner line says the one fix: move the requirement out (the file to filesChanged, the how beside the requirement it serves), never delete it", () => {
     const finding = codesOf(first).find((item) => item.code === "implementation-claim-test-linked")!;
     const line = finding.plannerLine;
     expect(line).toMatch(/^implementation-claim-test-linked: 1\.2 states how the code is written/u);
-    expect(line).toMatch(/Requirements state behaviour only\. Delete the requirement/u);
-    expect(line).toMatch(/filesChanged or decisions/u);
+    expect(line).toMatch(/Requirements state behaviour only\. Do not lose what it says: take it out of claims/u);
+    expect(line).toMatch(/filesChanged/u);
+    expect(line).not.toMatch(/Delete the requirement/u);
     expect(line).toMatch(/Do not move it to a file check.*static-only.*do not leave it with no check.*not covered/isu);
     expect(finding.ownerSentence).toMatch(/to state behaviour only/u);
     expect(IMPLEMENTATION_CLAIM_GUIDANCE).toMatch(/^Requirements state behaviour only/u);
@@ -145,7 +146,8 @@ describe("N1a: the planner writes behaviour only, and one revise round satisfies
       expect(sentBack.kind).toBe("plan_again");
       if (sentBack.kind !== "plan_again") return;
       expect(sentBack.prompt).toContain("implementation-claim-test-linked: 2 states how the code is written");
-      expect(sentBack.prompt).toContain("Delete the requirement");
+      expect(sentBack.prompt).toContain("Do not lose what it says");
+      expect(sentBack.prompt).not.toContain("Delete the requirement");
       expect(sentBack.selfCheck).toMatchObject({ used: 1 });
       const second = await settle(claims, sentBack.selfCheck);
       expect(second.kind).toBe("planned");
