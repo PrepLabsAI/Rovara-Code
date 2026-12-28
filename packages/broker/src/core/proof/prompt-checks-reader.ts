@@ -1,7 +1,8 @@
 // AI behaviour checks: the broker's read of the artifact a CHECKS run saved (`prompt-checks.json`), and of the earlier ones for the pass count. Task-scoped and bounded like the eval round's reader (`eval-round-reader.ts`): only this task's
 // own operations whose dispatch carried `promptChecks`, only the operation's own folder, only the newest artifact that answers THIS candidate. A read that fails or is too big is no artifact: the proof says "could not check", never a guess.
 import { PROMPT_CHECKS_ARTIFACT, PROMPT_CHECKS_ARTIFACT_MAX_BYTES, PROMPT_CHECK_LIMITS, readPromptChecksArtifact, promptChecksDigestOf, promptFixCaseIds, type PlanDocument, type PromptChecksArtifact } from "@agentx/contracts";
-import { OPERATION_SK_PREFIX } from "../task-flow/keys.js";
+import { OPERATION_SK_PREFIX, taskKey } from "../task-flow/keys.js";
+import { rowShared } from "../merge/row-task-read.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -13,7 +14,7 @@ const component = (value: unknown): value is string => typeof value === "string"
 
 type Keys = ReturnType<typeof workspaceKeys>;
 type ReaderDeps = Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">;
-type ReaderTask = Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId">;
+type ReaderTask = Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId" | "taskId">;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -24,8 +25,16 @@ function promptOperationOf(row: Record<string, unknown>): { id: string; createdA
   return isObject(payload) && payload["promptChecks"] !== undefined && component(row["id"]) && typeof row["createdAt"] === "string" ? { id: row["id"], createdAt: row["createdAt"] } : undefined;
 }
 
-/** The task's operations whose dispatch carried `promptChecks`, newest first; undefined when there are too many pages or operations to read. */
-async function promptOperations(deps: ReaderDeps, keys: Keys): Promise<Array<{ id: string; createdAt: string }> | undefined> {
+/**
+ * The task's operations whose dispatch carried `promptChecks`, newest first; undefined when there are too many pages or operations to read. In a merge row the list (ids and times only, which never change) is read once for
+ * the row, while the task's workflow revision is the one it was read under (`rowShared`): the full pages are most of the proof's reads (about 1.8 MB of a job's 4 MiB), and the merge job reads the proof three times. A new
+ * run of the checks is a step of the task's workflow, made with a write of the task record at a higher revision, so a list from before it is never used after it. The artifacts themselves are read every time.
+ */
+async function promptOperations(deps: ReaderDeps, keys: Keys, task: ReaderTask): Promise<Array<{ id: string; createdAt: string }> | undefined> {
+  return await rowShared(deps.store, `prompt-operations:${(await keys).workspaceKey.pk}`, taskKey(task.taskId), () => readPromptOperations(deps, keys));
+}
+
+async function readPromptOperations(deps: ReaderDeps, keys: Keys): Promise<Array<{ id: string; createdAt: string }> | undefined> {
   const found: Array<{ id: string; createdAt: string }> = [];
   let cursor: string | undefined; let pages = 0;
   do {
@@ -58,7 +67,7 @@ async function savedArtifacts(deps: ReaderDeps, task: ReaderTask, stopAt: (artif
   const artifacts = deps.artifacts;
   const keys = workspaceKeys(deps, task.workspaceId);
   const result = await withinTime(PROOF_READ_MAX_MS, async () => {
-    const found = await promptOperations(deps, keys);
+    const found = await promptOperations(deps, keys, task);
     // OP-EVIDENCE-HOLD 1226: too many operations to read is a read that could not be made, not "no artifact" (a reader of the proof says so; any other caller sees what it saw).
     if (found === undefined) { readUnavailable("prompt_checks"); return []; }
     const out: PromptChecksArtifact[] = [];
@@ -76,7 +85,7 @@ async function savedArtifacts(deps: ReaderDeps, task: ReaderTask, stopAt: (artif
 }
 
 /** The artifact that answers exactly this code (newest wins), or undefined. */
-export async function promptChecksOfTask(deps: Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">, task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId">, candidateDigest: string | undefined): Promise<PromptChecksArtifact | undefined> {
+export async function promptChecksOfTask(deps: Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">, task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId" | "taskId">, candidateDigest: string | undefined): Promise<PromptChecksArtifact | undefined> {
   if (candidateDigest === undefined || !/^[a-f0-9]{64}$/u.test(candidateDigest)) return undefined;
   try { return (await savedArtifacts(deps, task, (found) => found.candidateDigest === candidateDigest)).find((found) => found.candidateDigest === candidateDigest); } catch { return undefined; }
 }
@@ -85,7 +94,7 @@ export async function promptChecksOfTask(deps: Pick<TaskFlowDeps, "companyId" | 
  * What the next dispatch needs of the task's earlier runs for the same approved checks: the pass this is, (a fix round) the cases to run again, what those runs already spent of the project's AI, and (review 1213) whether the task's two
  * passes are used: at most two runs that reached the model (`done`) per approved checks, and the $4 cap is the task's across them (`spentMicros`, a run of unknown spend counting as the whole cap).
  */
-export async function promptChecksPassOf(deps: Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">, task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId">, plan: Pick<PlanDocument, "promptChecks" | "promptRunner">): Promise<{ pass: 1 | 2; only?: string[]; spentMicros?: number; passesUsed?: true }> {
+export async function promptChecksPassOf(deps: Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">, task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId" | "taskId">, plan: Pick<PlanDocument, "promptChecks" | "promptRunner">): Promise<{ pass: 1 | 2; only?: string[]; spentMicros?: number; passesUsed?: true }> {
   if (plan.promptChecks === undefined) return { pass: 1 };
   const digest = promptChecksDigestOf(plan.promptChecks, plan.promptRunner);
   try {
