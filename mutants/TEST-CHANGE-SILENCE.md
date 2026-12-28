@@ -102,7 +102,8 @@ Round 3 (recheck of 5576b45e8): 25 more mutants, 24 killed, 1 equivalent.
 | O1 | results.ts | a person's run is read as an automatic one | flow "a person's Retry is the last round" |
 | O2 | review-origin.ts | a person's run gets the automatic request id | flow (same) |
 | O3 | start.ts reviewIsAutomatic | a manual review counts as automatic | flow "a review a person asked for starts even when ..." |
-| L1, L2, L3 | login-bypass.ts | none/no read with a file, a doubt word, or a number | answer-reading sign-in tables |
+| L1, L2, L3 | login-bypass.ts | none/no read with a file, a line, or any words after it (only the bare answer is dropped) | answer-reading sign-in tables |
+| R4, R5 | task-workflow-node.ts, test-change-gate.ts | an acceptance of another review's finding counts; an accepted change is asked about again | plan-checked "silence on a change a person accepted" |
 | L4, L5 | results.ts, login-bypass-gate.ts | the none is kept; the status stays FINDINGS | flow "LOGIN-BYPASS: none passes" |
 | Q1, Q2 | review-questions.ts | a tag in the text is not neutralised / not in any case | answer-reading "no part of a question's text ..." |
 | C1, C2 | test-change-gate.ts previousRecordFor | a yes carries to new code / the strengthening round loses it | plan-checked-test-changes-diff "a reviewer's yes is for the code it read" |

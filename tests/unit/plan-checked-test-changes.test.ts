@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   AUTO_FIX_CODE_CLASS, EXPECTED_TEST_CHANGES_MAX, ExpectedTestChangeSchema, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTestChangesSchema, autoFixDecision, blockWorkflow, createCandidateManifest,
-  createWorkflowSnapshot, parsePlanDocument, planDocumentMarkdown, sendBackProblems, statedReasonsOf, unplannedTestChangeProblem, wholeTaskSpendUsd, workflowSendBackOffered,
+  createWorkflowSnapshot, parsePlanDocument, planDocumentMarkdown, sendBackProblems, statedReasonsOf, unplannedTestChangeProblem, wholeTaskSpendUsd, workflowFindingFingerprint, workflowSendBackOffered,
   type EvidencePack, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { EXPECTED_TEST_CHANGES_GUIDANCE, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
@@ -535,6 +535,15 @@ describe("the code review's report is read for its answers", () => {
     expect(answered.reports[0]).toMatchObject({ status: "PASS" });
     expect(answered.record).toMatchObject({ turnGiven: true, accepted: [{ test: "tests/test_importer.py", change: "remove", why: "the request removes the importer" }] });
     expect(answered.record).not.toHaveProperty("asked");
+  });
+
+  // Kills: an acceptance read whatever review it was about, and an accepted change asked about again as a review that gave no answer.
+  it("silence on a change a person accepted passes; accepting another review's finding about it does not", () => {
+    const held = workflow(record);
+    const note = (applyTestChangeAnswers(held, code.digest, [critic("PASS", []), security], true).reports[0]!["findings"] as Array<{ text: string }>)[0]!;
+    const acceptedBy = (role: "CRITIC" | "SECURITY") => WorkflowSnapshotSchema.parse({ ...held, acceptedFindings: [{ candidateDigest: code.digest, role, fingerprint: workflowFindingFingerprint(role, { ...note, origin: "INTRODUCED" } as never), text: note.text, reason: "I checked it by hand", actorId: "a".repeat(64), at: held.updatedAt }] });
+    expect(applyTestChangeAnswers(acceptedBy("CRITIC"), code.digest, [critic("PASS", []), security]).reports[0]).toMatchObject({ status: "PASS", findings: [] });
+    expect(applyTestChangeAnswers(acceptedBy("SECURITY"), code.digest, [critic("PASS", []), security]).reports[0]).toMatchObject({ status: "UNKNOWN", failureReason: "RESPONSE_MISSING" });
   });
 
   it("a yes the reviewer forgot to mark advisory does not turn the review into a block", () => {

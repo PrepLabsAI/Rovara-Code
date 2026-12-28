@@ -46,24 +46,16 @@ export const isLoginBypassHold = (blockReason: string | undefined): boolean => b
 export const LOGIN_BYPASS_REVIEW_PREFIX = "LOGIN-BYPASS:";
 export const LOGIN_BYPASS_REVIEW_QUESTION = `Also answer one question about sign-in: does this change ADD a way to skip, short-circuit or fake sign-in outside the tests (a condition on an environment value or a debug flag that skips authentication or returns a user or admin, a dev or test sign-in route, an import of a function that signs or mints a session, a file named like a session helper)? If it does, report a blocking finding that starts with "${LOGIN_BYPASS_REVIEW_PREFIX}" and names the file; a way the repository already had, or one that lives only in the tests, is not one. If it does not, report nothing about it.`;
 
-/** The words that make a "no" answer to the sign-in question uncertain: a contrast, a doubt, or a thing that was found. An answer with one of them is read as a finding. */
-const LOGIN_BYPASS_DOUBT = /\b(?:but|however|except|although|though|unless|yet|still|apart|aside|other than|only if|might|may|maybe|possibly|potential\w*|could|unclear|unsure|not sure|cannot|can't|couldn't|did not check|didn't check|not checked|adds?|introduc\w*|skips?|bypass\w*|short-?circuit\w*|fake\w*|mint\w*|debug|flag|route|env\w*|found|exists?)\b/iu;
-const LOGIN_BYPASS_FILE_WORD = /(?:[\w-]+\.[a-z]{1,6}\b|\/|\\|:\d|\bline\s*\d|\d)/iu;
-
 /**
- * Whether a finding is the code or security review answering the sign-in question with a plain "no" (`LOGIN-BYPASS: none`, `LOGIN-BYPASS: no`, `LOGIN-BYPASS: no, nothing in this change touches sign-in`): such an answer is no finding. Only
- * when that is certain: the answer must be the one word (none, no, nothing, n/a), or that word and a short explanation with no file, no line and none of the words that mean a doubt or a thing found. Anything else with the prefix stays a
- * finding, and so does an answer that names a file (`file`) or a line.
+ * Whether a finding is the code or security review answering the sign-in question with a bare "no" (`LOGIN-BYPASS: none`, `LOGIN-BYPASS: no`): such an answer is no finding. Only the bare answer is read: a "no" with any words after
+ * it may go on to name a real problem ("none. Passwords are now written to the log"), and no list of words can tell the two apart, so it stays a finding. So does an answer that names a file (`file`) or a line.
  */
 export function loginBypassAnswerSaysNone(finding: { text: string; file?: unknown; line?: unknown }): boolean {
   if (finding.file !== undefined || finding.line !== undefined) return false;
   const text = finding.text.replace(/\s+/gu, " ").trim().replace(/^[*_`"'#>\-[\s]+/u, "");
   if (!text.toUpperCase().startsWith(LOGIN_BYPASS_REVIEW_PREFIX)) return false;
   const rest = text.slice(LOGIN_BYPASS_REVIEW_PREFIX.length).replace(/^[\s*_`"']+/u, "").replace(/[\s*_`"'\]]+$/u, "");
-  if (/^(?:none|no|nothing|n\/a|not applicable|none found|nothing found|no bypass|no bypass found)[\s.!]*$/iu.test(rest)) return true;
-  const explained = /^(?:none|no|nothing)\s*[,.:;\u2014-]\s*(.+)$/iu.exec(rest);
-  const why = explained?.[1];
-  return why !== undefined && why.length <= 200 && !LOGIN_BYPASS_DOUBT.test(why) && !LOGIN_BYPASS_FILE_WORD.test(why);
+  return /^(?:none|no|nothing|n\/a|not applicable|none found|nothing found|no bypass|no bypass found)[\s.!]*$/iu.test(rest);
 }
 
 export const LOGIN_BYPASS_KINDS = ["auth_skip_flag", "dev_sign_in_route", "session_signing_import", "session_helper_file", "stand_in_switch"] as const;

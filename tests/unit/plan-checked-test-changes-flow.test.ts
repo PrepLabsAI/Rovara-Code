@@ -232,7 +232,7 @@ describe("the question reaches the code review, by number", () => {
 describe("the sign-in question answered with a plain no", () => {
   it("is no finding: a correct task is not blocked by 'LOGIN-BYPASS: none', and a real answer still blocks", async () => {
     const h = await seeded(undefined);
-    const none = await ends(h, await started(h), [{ text: "LOGIN-BYPASS: none", origin: "INTRODUCED" }, { text: "LOGIN-BYPASS: no, nothing in this change touches sign-in", origin: "INTRODUCED" }]);
+    const none = await ends(h, await started(h), [{ text: "LOGIN-BYPASS: none", origin: "INTRODUCED" }, { text: "LOGIN-BYPASS: No.", origin: "INTRODUCED" }]);
     expect([none.stage, none.state]).toEqual(["PULL_REQUEST", "READY"]);
     expect(criticOf(none)).toMatchObject({ status: "PASS", findings: [] });
     const g = await seeded(undefined);
@@ -240,6 +240,12 @@ describe("the sign-in question answered with a plain no", () => {
     // The real answer is a finding like any other: the change goes back to coding, it is not opened.
     expect(real.stage).not.toBe("PULL_REQUEST");
     expect(criticOf(real)?.findings.map((finding) => finding.text)).toEqual(["LOGIN-BYPASS: src/auth.ts adds a debug flag that skips sign-in"]);
+  });
+  it("a no that goes on to a real problem is never dropped: the change is not opened", async () => {
+    const h = await seeded(undefined);
+    const told = await ends(h, await started(h), [{ text: "LOGIN-BYPASS: none. Passwords are now written to the log in plain text.", origin: "INTRODUCED" }]);
+    expect(told.stage).not.toBe("PULL_REQUEST");
+    expect(criticOf(told)?.findings.map((finding) => finding.text)).toEqual(["LOGIN-BYPASS: none. Passwords are now written to the log in plain text."]);
   });
 });
 

@@ -249,8 +249,8 @@ describe("the questions Rovara writes for the reviewers are carried as blocks", 
 });
 
 describe("the sign-in question: a plain no is no finding, and anything that is not certainly a no stays one", () => {
-  it("reads none, no and a short plain no as no finding", () => {
-    for (const text of ["LOGIN-BYPASS: none", "LOGIN-BYPASS: no", "LOGIN-BYPASS: None.", "**LOGIN-BYPASS: none**", "- LOGIN-BYPASS: nothing", "LOGIN-BYPASS: n/a", "LOGIN-BYPASS: no bypass found", "LOGIN-BYPASS:  no,  nothing in this change touches sign-in.", "login-bypass: none"]) {
+  it("reads a bare none or no as no finding", () => {
+    for (const text of ["LOGIN-BYPASS: none", "LOGIN-BYPASS: no", "LOGIN-BYPASS: None.", "**LOGIN-BYPASS: none**", "- LOGIN-BYPASS: nothing", "LOGIN-BYPASS: n/a", "LOGIN-BYPASS: no bypass found", "login-bypass: none"]) {
       expect(loginBypassAnswerSaysNone({ text }), text).toBe(true);
     }
   });
@@ -261,6 +261,19 @@ describe("the sign-in question: a plain no is no finding, and anything that is n
     }
     expect(loginBypassAnswerSaysNone({ text: "LOGIN-BYPASS: none", file: "src/auth.ts" })).toBe(false);
     expect(loginBypassAnswerSaysNone({ text: "LOGIN-BYPASS: none", line: 4 })).toBe(false);
+  });
+
+  // Kills: any reading of the words after a "no" (a real problem that starts with one was dropped, and the change passed).
+  it("keeps as a finding a no that goes on: what follows may be a real problem", () => {
+    for (const rest of [
+      "none. Passwords are now written to the log in plain text.", "No, sign-in is no longer required on the admin page.", "none: anyone who sends an empty password is signed in as the owner",
+      "no - the token check now always returns true when running locally", "Nothing, the login check was removed from the middleware", "None; authentication is disabled in development",
+      "No.\n\nThe search query is built from user input, so it allows SQL injection.", "no, nothing in this change touches sign-in.",
+    ]) {
+      expect(loginBypassAnswerSaysNone({ text: `LOGIN-BYPASS: ${rest}` }), rest).toBe(false);
+      const report = { status: "FINDINGS", findings: [{ text: `LOGIN-BYPASS: ${rest}`, origin: "INTRODUCED" }] };
+      expect(withoutLoginBypassNones(report), rest).toMatchObject({ status: "FINDINGS", findings: [{ origin: "INTRODUCED" }] });
+    }
   });
 
   it("a report holds the other findings and the status when something real is left, and is a pass when only no answers were in it", () => {
