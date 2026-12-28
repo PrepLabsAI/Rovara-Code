@@ -207,6 +207,8 @@ export interface OperationRecord extends Operation {
   closeAcceptance?: CloseAcceptance;
   /** A preparation made again for a workspace whose volume was released (`re-prepare.ts`): its success removes the workspace's `volumeReleasedAt`. */
   rePrepare?: true;
+  /** With `rePrepare`: the workflow revision of the step that found the volume released and started this preparation, so its failure stops that step and no other (`stopForFailedRePrepare`, stage-machine.ts). */
+  rePrepareFor?: number;
   pk: string;
   sk: string;
   entityType: "OPERATION";

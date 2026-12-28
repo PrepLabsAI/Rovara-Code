@@ -1,9 +1,10 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, stepNameOfStage, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowDecision, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, stepNameOfStage, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, oneMoreSyncTry, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowDecision, type WorkflowSnapshot } from "@agentx/contracts";
 import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
 import { askForSync } from "../branch-sync/human-activity.js";
+import { recoveryRowKey } from "../merge/store.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
@@ -110,6 +111,30 @@ export async function goAheadOnBranchSync(deps: TaskFlowDeps, taskId: string): P
   if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "BLOCKED" || isCiFixRetryReason(workflow.blockReason) || !workflowMergeWaitRetryOffered(workflow.blockReason)) return false;
   await requireRoomForOwnerRetry(deps, task, false);
   return retryAtMergeWait(deps, task, workflow, iso(deps), undefined);
+}
+
+/** The same ask again within a minute is the same ask (a second press, or two at once). */
+const SAME_ASK_MS = 60_000;
+
+/**
+ * A person's ask to bring the branch up to date (the Merge press that found it behind, or "Update now"): the standing ask (`askForSync`), and, when Rovara had given up on this head (`syncFailures` at its stop, whatever
+ * stopped it), one more try (`oneMoreSyncTry`, the step the Retry of a blocked give-up takes too). One ask is one try: the ask stands for the tracking pass, but a failure of that try stops again and the stop is not reopened until
+ * the person asks again (a repeat within a minute is the same ask). Returns what `askForSync` returns; the one more try is best effort (a task that moved meanwhile is left as it is).
+ */
+export async function askForSyncAgain(deps: TaskFlowDeps, taskId: string, at: number): Promise<boolean> {
+  const prior = (await deps.store.get(recoveryRowKey(taskId)).catch(() => undefined))?.["syncAskedAt"];
+  const repeat = typeof prior === "number" && at - prior >= 0 && at - prior < SAME_ASK_MS;
+  const asked = await askForSync(deps.store, taskId, at);
+  if (!asked || repeat) return asked;
+  const task = await readTask(deps, taskId);
+  if (task === undefined || task.closedAt !== undefined || task.closeOperationId !== undefined || task.workflow === undefined) return asked;
+  try {
+    const again = oneMoreSyncTry(task.workflow, new Date(at).toISOString());
+    if (again !== undefined) await commitWorkflow(deps, task, again, []);
+  } catch (error) {
+    if (!(error instanceof WorkflowTransitionError)) throw error;
+  }
+  return asked;
 }
 
 /** A block that says Rovara stopped fixing a conflict at the check step is not offered another paid try. */

@@ -82,7 +82,7 @@ export async function startRePrepare(deps: TaskFlowDeps, task: Pick<TaskRecord, 
   const payload = { ...(JSON.parse(JSON.stringify(first.dispatch.payload)) as typeof first.dispatch.payload), pins: base.map((entry) => ({ repository: entry.repositoryId, commit: entry.baseCommitSha })), resumeAt: [{ ...resumeAt }] };
   const built = buildOperation(deps, {
     workspace: { pk: workspace.pk, id: workspace.id, ownerKey: workspace.ownerKey, fence: workspace.fence + 1 },
-    kind: "prepare", requestId, now, firstEvent: RE_PREPARE_STARTED_EVENT, marks: { rePrepare: true },
+    kind: "prepare", requestId, now, firstEvent: RE_PREPARE_STARTED_EVENT, marks: { rePrepare: true, ...(task.workflow === undefined ? {} : { rePrepareFor: task.workflow.revision }) },
     dispatch: { kind: "prepare", projectRevision: first.dispatch.projectRevision, payload, requires: [...new Set([...(first.dispatch.requires ?? []), PREPARE_PINS_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_RESUME_AT_FEATURE])] },
     requester: { personId: task.developerId, provider: task.provider },
   });
@@ -168,18 +168,16 @@ export const REPREPARE_FAILED_TASK = "Rovara couldn't set up this task's workspa
 export const rePrepareFailed = (workspace: Pick<WorkspaceRecord, "status" | "volumeReleasedAt">): boolean => workspace.status === "PREPARATION_FAILED" && workspace.volumeReleasedAt !== undefined;
 
 /**
- * Records, when a preparation made again fails, the workflow revision it failed at (so the step that was waiting for it is dropped as a failed preparation's steps are, while a step a person asks for later opens the workspace to try
- * again: `reopenFailedRePrepare`). Written once per failure: a repeated result of the same failure never moves it up (a later Retry reads it). Never throws.
+ * Records, when a preparation made again fails, the workflow revision of the step that waited for it (`rePrepareFor`; for a preparation that carries none, the revision the task is at), so the step that waited is dropped as a
+ * failed preparation's steps are, while a step written later, or a person's action, opens the workspace to try again: `reopenFailedRePrepare`. Written once per failure: a repeated result of the same failure never moves it. A write
+ * that fails is NOT swallowed: the stop of the waiting step needs the note, so the result is sent again, and the sweep that finds the step's row does it too (`stopForFailedRePrepare`, stage-machine.ts).
  */
-export async function noteRePrepareFailed(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId" | "workspaceId" | "workflow">, operation: Pick<OperationRecord, "rePrepare">): Promise<void> {
-  if (operation.rePrepare !== true || task.workflow === undefined) return;
-  try {
-    const location = await workspaceKeys(deps, task.workspaceId);
-    await deps.store.update({ key: location.workspaceKey, ops: [change.set("rePrepareFailedRevision", task.workflow.revision), change.set("updatedAt", iso(deps))], condition: when.and(when.eq("status", "PREPARATION_FAILED"), when.exists("volumeReleasedAt"), when.notExists("rePrepareFailedRevision")) });
-    log(deps, { event: "task_flow.re_prepare_failed", taskId: task.taskId, workspaceId: task.workspaceId });
-  } catch (error) {
-    log(deps, { event: "task_flow.re_prepare_failed_not_noted", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
-  }
+export async function noteRePrepareFailed(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId" | "workspaceId" | "workflow">, operation: Pick<OperationRecord, "rePrepare" | "rePrepareFor">): Promise<void> {
+  const revision = operation.rePrepareFor ?? task.workflow?.revision;
+  if (operation.rePrepare !== true || revision === undefined) return;
+  const location = await workspaceKeys(deps, task.workspaceId);
+  const written = await deps.store.update({ key: location.workspaceKey, ops: [change.set("rePrepareFailedRevision", revision), change.set("updatedAt", iso(deps))], condition: when.and(when.eq("status", "PREPARATION_FAILED"), when.exists("volumeReleasedAt"), when.notExists("rePrepareFailedRevision")) });
+  if (written.applied) log(deps, { event: "task_flow.re_prepare_failed", taskId: task.taskId, workspaceId: task.workspaceId });
 }
 
 /**

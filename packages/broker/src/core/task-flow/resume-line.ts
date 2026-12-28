@@ -19,6 +19,7 @@ import { readWorkspace } from "./stage-machine.js";
 import { listQueue, queueEntryKey, queuePersonKey, type QueueEntry } from "./task-queue-read.js";
 import { dispatchQueueName, iso, limitsOf, log } from "./support.js";
 import { workspaceKeys } from "./workspace-location.js";
+import { keepPrepareWatchWhileWaiting, restartPrepareWatch } from "./prepare-watch.js";
 import { waitsOnPerson } from "./waits-on-person.js";
 import type { OperationRecord, TaskRecord } from "./records.js";
 
@@ -47,7 +48,11 @@ async function joinLine(deps: TaskFlowDeps, task: TaskRecord, operation: Operati
       condition: when.and(when.exists("placeParkedAt"), when.notExists("placeWaiting"), when.notExists("closedAt"), when.notExists("closeOperationId"), when.eq(["workflow", "revision"], task.workflow!.revision)),
     },
   ]);
-  if (result.applied) log(deps, { event: "task_flow.resume_waiting", taskId: task.taskId });
+  if (result.applied) {
+    log(deps, { event: "task_flow.resume_waiting", taskId: task.taskId });
+    // A preparation waiting in the person's line is not running: its 50 minutes start at the grant (`grantResume`), not at its creation.
+    await keepPrepareWatchWhileWaiting(deps, operation);
+  }
   return result.applied;
 }
 
@@ -58,7 +63,10 @@ async function takeOverEntry(deps: TaskFlowDeps, task: TaskRecord, operation: Op
     { kind: "update", key: queueEntryKey(deps.companyId, task.developerId, waiting.at, task.taskId), ops: [change.set("resume", { workspaceId: operation.workspaceId, operationId: operation.id, kind: operation.kind })], condition: when.present() },
     { kind: "update", key: taskKey(task.taskId), ops: [change.set("placeWaiting", { at: waiting.at, operationId: operation.id }), change.set("updatedAt", iso(deps))], condition: when.and(when.eq(["placeWaiting", "operationId"], waiting.operationId), when.notExists("closedAt"), when.notExists("closeOperationId")) },
   ]);
-  if (result.applied) log(deps, { event: "task_flow.resume_line_run_replaced", taskId: task.taskId });
+  if (result.applied) {
+    log(deps, { event: "task_flow.resume_line_run_replaced", taskId: task.taskId });
+    await keepPrepareWatchWhileWaiting(deps, operation);
+  }
   return result.applied;
 }
 
@@ -135,6 +143,9 @@ export async function grantResume(deps: TaskFlowDeps, entry: QueueEntry, develop
   ]).catch((error: unknown) => { log(deps, { event: "task_flow.resume_grant_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }); return undefined; });
   if (result?.applied !== true) return false;
   log(deps, { event: "task_flow.resume_started", taskId: task.taskId });
+  // The run's own 50 minutes start now: the time it waited in line was not running (a run that is not a preparation has no watch).
+  const granted = await readOperation(deps, resume.workspaceId, resume.operationId);
+  if (granted !== undefined) await restartPrepareWatch(deps, granted);
   await deps.outbox.relay({ companyId: deps.companyId, ids: [outboxId] }).catch((error: unknown) => log(deps, { event: "task_flow.resume_relay_failed", error: error instanceof Error ? error.name : "unknown" }));
   return true;
 }

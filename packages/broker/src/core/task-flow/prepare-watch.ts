@@ -6,6 +6,8 @@ import { readOperation, recordOperationResult, isTerminalStatus } from "./result
 import { iso } from "./support.js";
 import { workspaceKeys } from "./workspace-location.js";
 import { isInstallPhase } from "./install-phase.js";
+import { MAX_WAIT_MS } from "../machine-queue/ledger.js";
+import type { OperationRecord } from "./records.js";
 
 /** The longest a preparation may run, task or setup check: the same 50 minutes the check's own status reads as failed at (`SETUP_CHECK_STUCK_MS`, setup-agent/check.ts), so the page and the watch agree. */
 export const PREPARATION_TIMEOUT_MS = 50 * 60_000;
@@ -92,4 +94,19 @@ async function failPreparation(deps: TaskFlowDeps, workspaceId: string, operatio
  */
 export async function extendPrepareWatch(deps: TaskFlowDeps, operation: { createdAt: string; workspaceId: string }, limitMs: number): Promise<void> {
   await deps.store.update({ key: prepareWatchKey(deps.companyId, operation.createdAt, operation.workspaceId), ops: [change.set("limitMs", Math.max(PREPARATION_TIMEOUT_MS + 1, Math.trunc(limitMs)))], condition: when.present() }).catch(() => undefined);
+}
+
+/**
+ * A preparation that waits in line (the machine queue's, or the person's line for a place, `resume-line.ts`) is not running: the watch that ends a stalled preparation (50 minutes from its start) must not count the wait. Its
+ * limit is lengthened to cover the longest wait; the grant sets it to 50 minutes from the grant (`restartPrepareWatch`).
+ */
+export async function keepPrepareWatchWhileWaiting(deps: TaskFlowDeps, operation: Pick<OperationRecord, "kind" | "createdAt" | "workspaceId">): Promise<void> {
+  if (operation.kind !== "prepare") return;
+  await extendPrepareWatch(deps, operation, PREPARATION_TIMEOUT_MS + MAX_WAIT_MS.background);
+}
+
+/** The grant of a preparation's slot or place starts its 50 minutes: the watch's limit is what it takes to reach 50 minutes from now. */
+export async function restartPrepareWatch(deps: TaskFlowDeps, operation: Pick<OperationRecord, "kind" | "createdAt" | "workspaceId">): Promise<void> {
+  if (operation.kind !== "prepare") return;
+  await extendPrepareWatch(deps, operation, Date.parse(iso(deps)) - Date.parse(operation.createdAt) + PREPARATION_TIMEOUT_MS);
 }

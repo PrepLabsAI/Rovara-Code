@@ -58,7 +58,7 @@ import { dispatchRowKey, taskKey } from "./keys.js"; import { quickSizeOps } fro
 import { commentsForPlanningStep } from "../plan/comments.js"; import { plannerAnswersKey } from "../plan/comment-answers.js";
 import { structuredPlanContextOf, structuredPlanDispatch } from "../plan/context.js";
 import { planUnreadablePrompt } from "../plan/process.js";
-import { readTask } from "./reads.js";
+import { readTask, workspaceOperations } from "./reads.js";
 import { baseOf, fromDocument, READING_DISPATCH_KINDS, toDocument, type DispatchRowRecord, type DispatchSpec, type MaintenanceExpectation, type OperationRecord, type PublicationExpectation, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { blockStoppedStep } from "./stopped-step.js";
 import { keepGoingStopOf } from "./keep-going.js";
@@ -870,30 +870,41 @@ async function keepPreparedCommits(deps: TaskFlowDeps, task: TaskRecord, operati
 async function stopAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord): Promise<void> {
   await noteRePrepareFailed(deps, task, operation);
   if (operation.rePrepare !== true) return;
-  await stopForFailedRePrepare(deps, task.taskId);
+  await stopForFailedRePrepare(deps, task.taskId, operation);
+}
+
+/** The preparation made again whose failure the workspace shows: its latest one, ended without success, at the workspace's own fence. Undefined when there is none. */
+async function failedRePreparationOf(deps: TaskFlowDeps, workspace: WorkspaceRecord): Promise<OperationRecord | undefined> {
+  const latest = (await workspaceOperations(deps, workspace.id)).filter((candidate) => candidate.kind === "prepare" && candidate.rePrepare === true).sort((a, b) => b.fence - a.fence)[0];
+  return latest !== undefined && latest.fence === workspace.fence && ["FAILED", "CANCELLED", "INTERRUPTED"].includes(latest.status) ? latest : undefined;
 }
 
 /**
- * Stops the step that waited for a preparation made again that failed, once. It acts only on the failure THIS step waited for: the workspace is still failed, still released and idle, and the revision it noted for the failure is the workflow's
- * own (an old result arriving again, or a step that came later and never tried to prepare, is not that step). So a repeated result, one after a Retry started again, after a close or merge, or for a newer step changes nothing. Three places stand
- * waiting for it and each is ended in the way that fits it:
+ * Stops the step that waited for a preparation made again that failed, once. It acts only on the failure THIS step waited for: the workspace still shows it (failed, released, idle), and the preparation that failed was started by
+ * the workflow's own revision (`rePrepareFor`; an old result arriving again, or a step written later that never tried to prepare, is not that step). So a repeated result, one after a Retry started again, after a close or merge, or
+ * for a newer step changes nothing. Three places stand waiting for it and each is ended in the way that fits it:
  *   - a step that was due (READY): BLOCKED in plain words, or, for a merge of the base branch, ended as a failed merge is (below);
  *   - a feedback review queued at the merge wait (WAITING, COLLECTING): failed in the words of its own failure, so the person's Retry review prepares again (`failQueuedReview`); left, its row is dropped as stale, the next
  *     tracking pass writes a new one, and its deadline never comes;
  *   - a task waiting on a person already (a block, the merge wait with nothing queued) needs nothing more.
- * Run by the failure's own result, and by the dispatch of the step's row (`runDispatchRow`), so a failure whose stop was lost (a store that failed once, a restart) is healed by the next pass and not only by a result sent again.
+ * Run by the failure's own result (`operation` given), and by the dispatch sweep for the step's row (found from the workspace), so a failure whose note or stop was lost (a store that failed once, a restart) is healed by the next
+ * pass and not only by a result sent again. The failure's revision is written first, so that a later step is the one that opens the workspace again. A failed write is the caller's: the result is sent again, or the row retried.
  */
-async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string): Promise<boolean> {
+async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string, given?: OperationRecord): Promise<boolean> {
   const fresh = await readTask(deps, taskId);
   const workflow = fresh?.workflow;
   if (fresh === undefined || workflow === undefined || fresh.closedAt !== undefined || fresh.closeOperationId !== undefined) return false;
   const workspace = await readWorkspace(deps, fresh.workspaceId);
-  if (workspace === undefined || !rePrepareFailed(workspace) || workspace.activeOperationId !== null || workspace.rePrepareFailedRevision !== workflow.revision) return false;
-  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING" && workflow.feedbackReview?.status === "COLLECTING") {
+  if (workspace === undefined || !rePrepareFailed(workspace) || workspace.activeOperationId !== null) return false;
+  const failed = given === undefined ? await failedRePreparationOf(deps, workspace) : given;
+  if (failed === undefined || failed.fence !== workspace.fence || failed.rePrepareFor !== workflow.revision) return false;
+  const waiting = workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING" && workflow.feedbackReview?.status === "COLLECTING";
+  if (!waiting && workflow.state !== "READY") return false;
+  if (given === undefined) await noteRePrepareFailed(deps, fresh, failed);
+  if (waiting) {
     const { failQueuedReview } = await import("../pr-feedback/recovery.js");
     return failQueuedReview(deps, fresh, REPREPARE_FAILED_TASK);
   }
-  if (workflow.state !== "READY") return false;
   if (workflow.stage === "WAIT_FOR_MERGE" && workflow.branchSync !== undefined) return endBranchSyncAfterFailedRePrepare(deps, fresh, workflow);
   const before = workflow.revision;
   await blockTaskWorkflow(deps, taskId, before, REPREPARE_FAILED_TASK);
@@ -901,14 +912,14 @@ async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string): Promi
 }
 
 /**
- * A merge of the base branch that was due when its preparation failed ends as a merge that failed does (`planBranchSyncOutcome`): the task waits for the merge again. The failure counts toward the stop the merge's own failures reach
- * (`SYNC_FAILURES_MAX` on the same head), so a preparation that never succeeds is not tried for ever with no one told: at the stop the task gives up in the merge's existing words ("Update it on GitHub", with the Update now press), as a
- * merge that did not go through does; a conflict round's merge blocks the task with them, as it does there.
+ * A merge of the base branch that was due when its preparation failed ends as a merge that did not run does: the task waits for the merge again, and the next try waits twice as long each time (5, 10, 20, 40 minutes). These
+ * failures are counted apart (`syncFailures.preparation`), neither as the merge's own failures nor as GitHub's outages (which never stop). At `PREPARATION_FAILURES_MAX` in a row the task gives up in the merge's existing words
+ * ("Update it on GitHub", with the Update now press, which lets it try once more): a merge that was only to bring the branch up to date stops quietly, a conflict round's merge blocks the task with them, as they do there.
  */
 async function endBranchSyncAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<boolean> {
   const now = iso(deps);
   const marker = workflow.branchSync!;
-  const ended = endWorkflowBranchSync(workflow, now, { failed: "real" });
+  const ended = endWorkflowBranchSync(workflow, now, { failed: "preparation" });
   if ((ended.syncFailures?.count ?? 0) < SYNC_FAILURES_MAX) return commitWorkflow(deps, task, ended);
   const message = branchSyncGiveUpMessage("other");
   const next = marker.reason === "conflict" ? blockWorkflowBranchSync(ended, { reason: message, now }) : ended;

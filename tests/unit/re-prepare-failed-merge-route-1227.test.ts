@@ -3,7 +3,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CODE_SETTINGS, MERGE_NOT_READY_MESSAGES as M, WORKER_INVOCATION_FEATURES, change, startWorkflowBranchSync, startWorkflowFix, type JsonValue, type Principal } from "@agentx/contracts";
+import { DEFAULT_CODE_SETTINGS, MERGE_NOT_READY_MESSAGES as M, PREPARATION_FAILURES_MAX, SYNC_FAILURES_MAX, WORKER_INVOCATION_FEATURES, WorkflowSnapshotSchema, change, startWorkflowBranchSync, startWorkflowFix, type JsonValue, type Principal } from "@agentx/contracts";
 import { hostedMergeDependencies } from "../../packages/broker/src/aws/hosted-merge-deps.js";
 import { routeHostedMerge } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
@@ -47,6 +47,7 @@ async function hostedRouteWorld() {
   } as never);
   const runtime = { companyId: ORG, flow: w.h.flow, ciReporting: { honest: true, ciMode: async () => "their_ci_fix" as const } } as never;
   const shown = { expectedHeads: w.world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })), risk: riskOfTask((await w.world.task()).workflow, []).level, acceptUnchecked: 1 };
+  const wiring = (audit: Parameters<typeof hostedMergeDependencies>[0]["audit"]) => hostedMergeDependencies({ runtime, registry: w.registry, settings, defaults: DEFAULT_CODE_SETTINGS, now: () => w.clock.ms, policyHook: true, audit, taskPeople: { documentClient: { send: async () => ({}) }, tableName: "state" } });
   const press = async () => {
     const path = `/v1/app/tasks/${TASK_ID}/merge`;
     const result = await routeHostedMerge({ path, request: { method: "POST", path, headers: {}, body: JSON.stringify({ requestId: randomUUID(), ...shown }) },
@@ -56,7 +57,7 @@ async function hostedRouteWorld() {
     });
     return { status: result.statusCode, body: JSON.parse(result.body) as Record<string, any> };
   };
-  return { ...w, merges, press };
+  return { ...w, merges, press, wiring };
 }
 
 /** The route's world with the task's workspace and pull request records the flow reads, then the task's volume released (the state parked-volumes.ts leaves). `w` is the world the task-flow reads take; `h` presses Merge. */
@@ -81,6 +82,32 @@ const syncDue = async (w: Released) => {
   await w.h.store.transact([dispatchRowItem(w.h.deps, TASK_ID, due.revision, "SYNC", new Date(w.clock.ms).toISOString())]);
   await startBranchSync(w.h.deps, { taskId: TASK_ID, workflowRevision: due.revision }).catch(() => undefined);
 };
+
+describe("Merge pressed on a branch that is behind after Rovara gave up on updating it", () => {
+  it("is a person's ask: the hosted merge wiring lets the merge of the base try once more, and the same press again within a minute does not reopen it", async () => {
+    const { h, w } = await releasedHostedTask();
+    const workflow = (await taskNow(w)).workflow!;
+    const head = workflow.pullRequests![0]!.headSha!;
+    await setWorkflow(w, WorkflowSnapshotSchema.parse({ ...workflow, syncFailures: { headSha: head, count: SYNC_FAILURES_MAX, preparation: PREPARATION_FAILURES_MAX }, revision: workflow.revision + 1 }));
+    const deps = h.wiring(w.h.deps.audit);
+    const task = (await deps.host.loadTask(TASK_ID))!;
+    await deps.host.requireSyncForMerge!(task);
+    const reopened = (await taskNow(w)).workflow!;
+    expect(reopened.syncFailures).toEqual({ headSha: head, count: SYNC_FAILURES_MAX - 1, preparation: PREPARATION_FAILURES_MAX - 1 });
+    await deps.host.requireSyncForMerge!(task);
+    expect((await taskNow(w)).workflow!.revision, "the same ask").toBe(reopened.revision);
+    // The try that was let go fails at once (the preparation is made again and fails): the same press repeated within the minute is still the same ask, so the stop stands...
+    const stopped = { ...reopened, revision: reopened.revision + 1, syncFailures: { headSha: head, count: SYNC_FAILURES_MAX, preparation: PREPARATION_FAILURES_MAX } };
+    await setWorkflow(w, WorkflowSnapshotSchema.parse(stopped));
+    await deps.host.requireSyncForMerge!(task);
+    expect((await taskNow(w)).workflow, "one ask, one try").toMatchObject({ revision: stopped.revision, syncFailures: { count: SYNC_FAILURES_MAX } });
+    // ...and the next ask, minutes later, is one more.
+    w.h.clock.advance(5 * 60);
+    h.clock.ms += 5 * 60_000;
+    await deps.host.requireSyncForMerge!(task);
+    expect((await taskNow(w)).workflow!.syncFailures).toMatchObject({ count: SYNC_FAILURES_MAX - 1 });
+  });
+});
 
 describe("Merge pressed through the hosted route after a failed preparation made again", () => {
   it("is held while the preparation is under way, and merges once after it failed and after the next one succeeded; it is never refused as a closed task", async () => {

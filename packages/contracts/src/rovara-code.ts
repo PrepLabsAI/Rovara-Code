@@ -421,6 +421,12 @@ export function baseBranchFailingMessage(base: string): string {
 }
 /** How many times a merge of the base may fail on the same head before Rovara stops and tells the owner (instead of trying again every day). */
 export const SYNC_FAILURES_MAX = 2;
+/**
+ * How many times in a row the preparation of a workspace made again may fail for a merge of the base before Rovara stops and tells the owner. Counted apart from the merge's own failures and from GitHub's outages (neither
+ * counts toward it). Each failure delays the next try by twice as long (`SYNC_BACKOFF_MINUTES`: 5, 10, 20, 40 minutes), so the tries are made at about 0, 5, 15, 35 and 75 minutes and a machine outage of up to about an hour and
+ * a quarter is outlived; the fifth failure in a row stops. A try that gets through, or a new head, starts the count again.
+ */
+export const PREPARATION_FAILURES_MAX = 5;
 /** What the owner reads when a merge of the base keeps failing: in fixed words, never the worker's own text. */
 export const BRANCH_SYNC_GIVE_UP_PREFIX = "Rovara couldn't bring the branch up to date: ";
 export function branchSyncGiveUpMessage(kind: "checks" | "other"): string {
