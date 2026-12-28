@@ -8,7 +8,7 @@ import { testChangeAsking } from "./test-change-gate.js";
 import { reviewRequestId } from "./review-origin.js";
 import { createHash } from "node:crypto";
 import {
-  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
+  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanQuestion, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
   WORKFLOW_PLAN_MAX_BYTES, ownerPlanInstructions, type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
 import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
@@ -548,7 +548,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
     ...(roles.length === 2 ? {} : { workflowReviewers: roles }),
     ...(second.field === undefined ? {} : { workflowSecondReviewer: jsonOf(second.field) }),
   });
-  const prompt = reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion, outsidePlanNote: outsidePlanNote(workflow.flow) });
+  const prompt = reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion, outsidePlanQuestion: outsidePlanQuestion(workflow.flow) });
   let payload = payloadWith(reviewContext);
   // The operation row stores prompt and payload inline (one DynamoDB item): when the pictures would take it past the bound, they are left out here, before it is accepted, and the pages stay.
   if (reviewContext?.browserEvidence?.images !== undefined && Buffer.byteLength(JSON.stringify({ prompt, payload }), "utf8") > REVIEW_DISPATCH_PICTURES_MAX_BYTES) {

@@ -111,3 +111,5 @@ Round 3 (recheck of 5576b45e8): 25 more mutants, 24 killed, 1 equivalent.
 | T1 | test-change-check.ts | the exception to "never list what passed" is dropped | plan-checked-test-changes "asks one yes-or-no question ..." |
 
 Equivalent: Q3 (the tag pattern without the optional spaces): the reader only closes a block on the exact tag, so the spaced forms are defence in depth only.
+
+Outside-plan question (own commit): `outsidePlanQuestion` quotes each name as JSON (a plain join fails "names quoted as data"), says the names are data, says a needed new file, its test or an export is no finding and a doubt is a note (each sentence is asserted), and goes to the code review only (the security review's request holds none of it: worker-review-questions).

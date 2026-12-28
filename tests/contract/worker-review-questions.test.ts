@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { LOGIN_BYPASS_REVIEW_QUESTION } from "@agentx/contracts";
+import { LOGIN_BYPASS_REVIEW_QUESTION, outsidePlanQuestion } from "@agentx/contracts";
 import { reviewPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
 import { reviewerQuestion } from "../../packages/broker/src/core/proof/test-change-check.js";
 import { describe, expect, it } from "vitest";
@@ -52,7 +52,7 @@ describe("the questions Rovara writes for a review reach the reviewer they are f
         },
       };
       const dispatched = { provider: "anthropic", modelId: "claude-opus-4-6" };
-      const payload = { conversationId: randomUUID(), prompt: reviewPrompt({ candidateDigest: "a".repeat(64), roles: ["CRITIC", "SECURITY"], testChangeQuestion: reviewerQuestion({ basis: "plan", asked: [{ test: "test/notes.test.js", change: "update" }], request: "Add recordNote" }), outsidePlanNote: "Changed 1 file the plan did not name: src/extra.ts." }), workflowMode: "REVIEW" as const, model: dispatched,
+      const payload = { conversationId: randomUUID(), prompt: reviewPrompt({ candidateDigest: "a".repeat(64), roles: ["CRITIC", "SECURITY"], testChangeQuestion: reviewerQuestion({ basis: "plan", asked: [{ test: "test/notes.test.js", change: "update" }], request: "Add recordNote" }), outsidePlanQuestion: outsidePlanQuestion({ outsidePlanFiles: ["src/extra.ts"] }) }), workflowMode: "REVIEW" as const, model: dispatched,
         workflowBase: [{ repositoryId: "payments", baseCommitSha }] };
       // What the worker's entry point does with the invocation's model before the task runs.
       const session = await resolveTaskSessionModel(payload, undefined, { AGENTX_MODEL_PROVIDER: "install", AGENTX_MODEL_ID: "install-default" });
@@ -68,10 +68,10 @@ describe("the questions Rovara writes for a review reach the reviewer they are f
       const security = prompts.find((text) => text.startsWith("AgentX security review"));
       expect(critic, "the code review session was prompted").toBeDefined();
       expect(security, "the security review session was prompted").toBeDefined();
-      // The code review is asked about the changed test, by number, and is told how to answer; it is asked the sign-in question too. (The note about files outside the plan stays with the operation's own prompt.)
+      // The code review is asked about the changed test, by number, and is told how to answer; it is asked the sign-in question too. The same goes for the question about files outside the plan.
       expect(critic).toContain("TEST-CHANGE-YES: <number> :: <why>");
       expect(critic).toContain('1. changed "test/notes.test.js"');
-      expect(critic).not.toContain("src/extra.ts");
+      expect(critic).toContain('The change touched 1 file the approved plan did not name: "src/extra.ts".');
       expect(critic).toContain(LOGIN_BYPASS_REVIEW_QUESTION);
       // The security review is asked the sign-in question and nothing about tests or the plan's files.
       expect(security).toContain(LOGIN_BYPASS_REVIEW_QUESTION);
