@@ -666,6 +666,9 @@ function notProvenReasonOf(madeByRovara: boolean, doubtedPass: boolean, replyRea
   return doubtedPass ? "doubted_by_plan_check" : replyReason;
 }
 
+/** Why a check's scripted replies keep it from Proven: none when it has none, or they count. */
+const replyReasonOf = (replies: AgentRepliesStatus | undefined): ProofEvidence["notProvenReason"] => (replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined);
+
 /** Owner decision 12-13: how a passing check's Rovara-made fakes read. `docsFake` (the service) only when EVERY fake that answered it is an approved one drafted from public API docs; `madeByRovara` for any other. */
 function fakeReadingOf(dependencies: ProofTableInput["checkDependencies"] extends ReadonlyMap<string, infer Value> | undefined ? Value | undefined : never, passed: boolean): { madeByRovara: boolean; docsFake: string | undefined; field: { docsFake?: string } } {
   const made = (dependencies ?? []).filter((dependency) => dependency.trust === "made_by_rovara");
@@ -1849,6 +1852,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
     const checksUsed: string[] = [];
     const notes: string[] = [];
     const passes: RowPass[] = [];
+    const doubtHolds = doubtHoldsFor(claim.id, ancestors, covered);
     const setAsideChecks: Array<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }> = [];
     const ruled = verdictFromParts(claim);
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
@@ -1866,13 +1870,18 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
       const state = stateOfCheck(checkId);
       // The caveat model: the check's caveats are notes on this requirement; one that could not run (or a fake answered and failed) is set aside, never lowering what other evidence proved (owner 2026-12-13).
       const caveat = caveatReadingOf(input, checkId, state);
-      if (caveat.setAside) { setAsideChecks.push({ evidence: { kind: "check", label: labelOfCheck.get(checkId) ?? checkId, state }, notes: caveat.notes, countedNotes: caveat.countedNotes }); continue; }
+      if (caveat.setAside) {
+        const left: ProofEvidence = { kind: "check", label: labelOfCheck.get(checkId) ?? checkId, state };
+        setAsideChecks.push({ evidence: left, notes: caveat.notes, countedNotes: caveat.countedNotes });
+        passes.push({ checkId, item: left, doubted: doubtHolds(checkId), replyReason: undefined });
+        continue;
+      }
       notes.push(...caveat.notes);
       // Owner decision 12-13: when EVERY Rovara-made fake that answered the check is an approved one drafted from public API docs, it is added evidence (it can be Proven, labelled); any other keeps the old rule.
       const { madeByRovara, docsFake, field: docsField } = fakeReadingOf(input.checkDependencies?.get(checkId), state === "passed");
       const replies = state === "passed" && provesChange.has(checkId) ? replyStatus(checkId, input, replyStatuses) : undefined;
-      const replyReason = replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined;
-      const doubtedPass = isDoubtedPass(state, doubtHoldsFor(claim.id, ancestors, covered), checkId);
+      const replyReason = replyReasonOf(replies);
+      const doubtedPass = isDoubtedPass(state, doubtHolds, checkId);
       const reason = notProvenReasonOf(madeByRovara, doubtedPass, replyReason);
       const label = labelOfCheck.get(checkId) ?? checkId;
       if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
@@ -1886,7 +1895,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
         ...noteOfResult(resultOf.get(checkId)),
       };
       evidence.push(item);
-      passes.push({ checkId, item, doubted: doubtedPass, replyReason });
+      passes.push({ checkId, item, doubted: doubtHolds(checkId), replyReason, repliesOpen: replyReasonOf(replyStatus(checkId, input, replyStatuses)) !== undefined, notes: caveat.notes });
     }
     // The runs of the whole suite are this requirement's evidence even when the plan did not name them for it (they are the process it asks for).
     addProcessEvidence({ processClaim, claim, wholeSuiteRuns, checksUsed, evidence, notes, leftOutTest, labelOf: (checkId) => labelOfCheck.get(checkId) ?? checkId, stateOf: stateOfCheck });
@@ -1928,11 +1937,19 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
     // A part left out that is not proven (and did not fail: a failure decides the parent) says it does not decide it.
     markDetails(leftOutNotProven(childResults, deciding));
     const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), partVerdictsOf(result !== underRule, heldBack.map((entry) => ({ claimId: entry.child.id, verdict: weakenedClaims.get(entry.child.id) }))));
+    noteReviewedProof(reviewedOwn, input, claim.id, ruleVerdicts.get(claim.id), passes);
+    const settledRow = settleDoubts(input, passes, { claimId: claim.id, proven: result === "proven", covered, planned: [claim.id, ...ancestors], proves, evidence, reason: ruled?.reason, resultOf: (id) => rows.find((row) => row.claimId === id)?.result }, settledDoubts, tableWithout);
+    // Only its weak doubted checks kept the row from Proven: it reads as the table without them does, and so do the parts that table left out of its decision.
+    if (settledRow.instead !== undefined) {
+      const { row, leftOut } = settledRow.instead;
+      markDetails(leftOutNotProven(childResults, childResults.filter(({ child }) => !leftOut.has(child.id))));
+      rows.push(row);
+      return row.result;
+    }
+    notes.push(...settledRow.notes);
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
-    noteReviewedProof(reviewedOwn, input, claim.id, ruleVerdicts.get(claim.id), passes);
-    notes.push(...settleDoubts(passes, { claimId: claim.id, proven: result === "proven", covered, planned: [claim.id, ...ancestors], proves }, settledDoubts, tableWithout));
     const rowNotes = rowNotesOf(notes, ruled);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).

@@ -8,8 +8,8 @@ import { settleDoubts, type RowPass, type SettledDoubts } from "../../../package
 
 const DIGEST = "d".repeat(64);
 
-/** `count` requirements, each measured in the browser and reviewed, each with a doubted test of its own beside it. */
-function doubtedEverywhere(count: number): ProofTableInput {
+/** `count` requirements, each measured in the browser and reviewed, each with a doubted test of its own beside it (`weak`: which also passed on the old code, so the row does not read proven beside it). */
+function doubtedEverywhere(count: number, weak = false): ProofTableInput {
   const ids = Array.from({ length: count }, (_, index) => String(index + 1));
   const check = (id: string) => `proposed-${id}`;
   const test = (id: string) => `test/t${id}.test.js::t${id}`;
@@ -24,7 +24,7 @@ function doubtedEverywhere(count: number): ProofTableInput {
     checkBaseRuns: Object.fromEntries(ids.map((id) => [check(id), "failed"])), doubtedCheckIds: ids.map(check),
     testProof: {
       schemaVersion: 1, candidateDigest: DIGEST, status: "checked", note: "completed", changedTests: { added: count, changed: 0, deleted: 0 }, durationMs: 1, proofRules: PROOF_RULES_VERSION,
-      items: ids.map((id, index) => ({ checkId: `readiness:${String(index)}`, label: `test ${id}`, granularity: "test", test: test(id), verdict: "proves_change", reason: "assertion_failed_on_old" })),
+      items: ids.map((id, index) => ({ checkId: `readiness:${String(index)}`, label: `test ${id}`, granularity: "test", test: test(id), ...(weak ? { verdict: "does_not_prove", reason: "passed_on_old" } : { verdict: "proves_change", reason: "assertion_failed_on_old" }) })),
     } as never,
     pageMeasures: ids.map((id) => ({ claimId: id, result: "proven", reason: "measured_failed_before_passes_now", checkIds: [`pm${id}`], policyId: DEFAULT_PAGE_MEASURE_POLICY.id })) as never,
     testRules: {
@@ -35,8 +35,8 @@ function doubtedEverywhere(count: number): ProofTableInput {
 }
 
 describe("deciding many doubts", () => {
-  it("eight doubted checks on eight requirements are decided at once, each requirement by its own proof", () => {
-    const input = doubtedEverywhere(8);
+  for (const weak of [false, true]) it(`eight doubted checks${weak ? ", each weak itself," : ""} on eight requirements are decided at once, each requirement by its own proof`, () => {
+    const input = doubtedEverywhere(8, weak);
     // Counted, not timed: the plan's claims are read once per table built.
     let tables = 0;
     const claims = input.plan.claims;
@@ -46,30 +46,31 @@ describe("deciding many doubts", () => {
     expect(rows.map((row) => [row.claimId, rowCountsAsProven(row)])).toEqual(claims.map((claim) => [claim.id, true]));
     expect(tables).toBeLessThan(200);
     const started = performance.now();
-    buildProofTable(doubtedEverywhere(8));
+    buildProofTable(doubtedEverywhere(8, weak));
     expect(performance.now() - started).toBeLessThan(5_000);
   }, 120_000);
 });
 
 describe("a doubt that still holds a part", () => {
   const passes = (): RowPass[] => [{ checkId: "proposed-1", doubted: true, replyReason: undefined, item: { kind: "check", label: "t", state: "passed", notProvenReason: "doubted_by_plan_check" } }];
-  const row = { claimId: "1", proven: true, covered: new Set(["1", "1.1"]), planned: ["1"], proves: { "proposed-1": ["1", "1.1"] } };
+  const row = { claimId: "1", proven: true, covered: new Set(["1", "1.1"]), planned: ["1"], proves: { "proposed-1": ["1", "1.1"] }, evidence: [], resultOf: () => undefined };
+  const input = doubtedEverywhere(1);
   const table = () => ({ rows: [{ claimId: "1", requirement: "r", evidence: [], result: "proven" as const }], reviewedOwn: new Set(["1"]) });
   const settled = (held: readonly string[]): SettledDoubts => ({ held: new Map([["1.1", new Set(held)]]), aside: new Map() });
   it("holds its parent, whatever proof the parent has of its own", () => {
     const held = passes();
-    expect(settleDoubts(held, row, settled(["proposed-1"]), table)).toEqual([]);
+    expect(settleDoubts(input, held, row, settled(["proposed-1"]), table)).toEqual({ notes: [] });
     expect(held[0]!.item.notProvenReason).toBe("doubted_by_plan_check");
   });
   it("and lets it go when the part's own doubt was set aside", () => {
     const free = passes();
-    expect(settleDoubts(free, row, settled([]), table)).toHaveLength(1);
+    expect(settleDoubts(input, free, row, settled([]), table).notes).toHaveLength(1);
     expect(free[0]!.item).toMatchObject({ doubtSetAside: true });
   });
   it("the row the table without the check does not prove keeps its doubt, and so does one with another open reason there", () => {
     for (const other of [{ result: "passed" as const, evidence: [] }, { result: "proven" as const, evidence: [{ kind: "check" as const, label: "o", state: "passed" as const, notProvenReason: "made_by_rovara" as const }] }]) {
       const kept = passes();
-      expect(settleDoubts(kept, row, settled([]), () => ({ rows: [{ claimId: "1", requirement: "r", ...other }], reviewedOwn: new Set(["1"]) }))).toEqual([]);
+      expect(settleDoubts(input, kept, row, settled([]), () => ({ rows: [{ claimId: "1", requirement: "r", ...other }], reviewedOwn: new Set(["1"]) }))).toEqual({ notes: [] });
       expect(kept[0]!.item.doubtSetAside).toBeUndefined();
     }
   });

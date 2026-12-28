@@ -23,6 +23,9 @@ const DOUBTED = { id: "proposed-1", label: "the heading text test", command: { c
 const TEST = { id: "proposed-2", label: "the order tests", command: { cwd: "app", executable: "vitest", args: ["run", "test/orders.test.js", "--reporter=json", "--outputFile=b.json"], timeoutSeconds: 60 } };
 const DOUBTED_TEST = "test/text.test.js::summary";
 const GOOD_TEST = "test/orders.test.js::summary";
+/** A third check, for the cases that need one: another requirement's, or a second doubted one. */
+const THIRD = { id: "proposed-3", label: "the third test", command: { cwd: "app", executable: "vitest", args: ["run", "test/third.test.js", "--reporter=json", "--outputFile=c.json"], timeoutSeconds: 60 } };
+const THIRD_TEST = "test/third.test.js::summary";
 const policy = DEFAULT_PAGE_MEASURE_POLICY;
 const answer = (pass: boolean) => ({ pass, reason: pass ? "ok" : "no good" });
 const review = (pass: boolean, doubt?: boolean, kind?: RequirementKind): TestReviewOutcome => ({ ran: true, verdict: { checks: answer(pass), failsForRightReason: answer(true), real: answer(true), ...(kind === undefined ? {} : { kind }), ...(doubt === undefined ? {} : { doubt: answer(doubt) }) } });
@@ -35,7 +38,16 @@ interface Case {
   doubtedProves?: readonly string[] | null;
   /** The doubt itself (default: a cannot_prove on every requirement); null: nothing doubted it. */
   doubt?: Partial<Doubt> | null;
-  doubtedReview?: boolean;
+  /** Its own review: passed (default), failed, never asked (`missing`) or never ran (`not_run`). */
+  doubtedReview?: boolean | "missing" | "not_run";
+  /** The third check: what it proves, whether the plan check doubted it too, and whether the test proof has an item for it (without one the whole proof names other checks than the recorded ones). */
+  third?: { proves: readonly string[]; doubted?: boolean; unmeasured?: boolean };
+  /** The doubted check reports the separate test itself, not a test of its own. */
+  sameTest?: boolean;
+  /** The doubted check runs one script, so the requirements under the one it is planned for are not given it (a run of the suite is). */
+  doubtedScript?: boolean;
+  /** More parts of the test proof (weakening, control runs), under the worker's ids (`readiness:0` is the doubted check). */
+  proofParts?: Record<string, unknown>;
   /** The separate test: what it proves; absent, there is none. Its review per requirement: true, false or none kept. */
   testProves?: readonly string[];
   testReview?: Readonly<Record<string, boolean | undefined>> | boolean;
@@ -48,7 +60,7 @@ interface Case {
   links?: Readonly<Record<string, readonly ("doubted" | "test")[]>>;
   /** What the plan predicted on the old code (default: fails), per check. `none`: the plan said nothing. */
   predicts?: { doubted?: "pass" | "fail"; test?: "pass" | "fail" | "none" };
-  doubtedMeasured?: "failed_on_old" | "passed_on_old";
+  doubtedMeasured?: "failed_on_old" | "passed_on_old" | "not_loaded" | "new_code_missing";
   /** The kind each check's reviewer read. */
   kinds?: { doubted?: RequirementKind; test?: RequirementKind };
   /** A requirement with a signed-out page check (which has no independent review). */
@@ -61,19 +73,21 @@ function partsOf(o: Case) {
   const claims = o.claims ?? [{ id: "1", text: "GET /orders/:id/summary returns the order's total." }];
   const ids = flat(claims).map((claim) => claim.id);
   const hasDoubted = o.doubtedProves !== null;
-  const proposed = [...(hasDoubted ? [DOUBTED] : []), ...(o.testProves === undefined ? [] : [TEST])];
+  const proposed = [...(hasDoubted ? [o.doubtedScript === true ? { ...DOUBTED, command: { ...DOUBTED.command, executable: "node", args: ["scripts/check-text.js"] } } : DOUBTED] : []), ...(o.testProves === undefined ? [] : [TEST]), ...(o.third === undefined ? [] : [THIRD])];
+  const doubtedTest = o.sameTest === true ? GOOD_TEST : DOUBTED_TEST;
   const measures = (o.measured ?? []).map((id, index) => PageMeasureCheckSchema.parse({ id: `pm${index + 1}`, proves: [id], route: "/", expect: [{ kind: "visible", by: { role: "heading", name: "Orders" } }] }));
   const plan = {
     schemaVersion: 1, title: "Orders", why: [{ text: "Callers need it.", author: "Priya" }], notChanging: [], risks: [], decisions: [], claims,
     checks: {
-      proposed, proves: { ...(hasDoubted ? { "proposed-1": [...(o.doubtedProves ?? ids)] } : {}), ...(o.testProves === undefined ? {} : { "proposed-2": [...o.testProves] }) },
+      proposed, proves: { ...(hasDoubted ? { "proposed-1": [...(o.doubtedProves ?? ids)] } : {}), ...(o.testProves === undefined ? {} : { "proposed-2": [...o.testProves] }), ...(o.third === undefined ? {} : { "proposed-3": [...o.third.proves] }) },
       expectOnBase: Object.fromEntries(proposed.flatMap((check) => { const said = check.id === "proposed-1" ? o.predicts?.doubted ?? "fail" : o.predicts?.test ?? "fail"; return said === "none" ? [] : [[check.id, said]]; })),
     },
-    provesTests: Object.fromEntries(ids.map((id) => [id, o.links?.[id] !== undefined ? o.links[id].flatMap((from) => (from === "doubted" ? (hasDoubted ? [DOUBTED_TEST] : []) : [GOOD_TEST])) : [...(hasDoubted && (o.doubtedProves ?? ids).includes(id) ? [DOUBTED_TEST] : []), ...(o.testProves?.includes(id) === true ? [GOOD_TEST] : [])]])),
+    provesTests: Object.fromEntries(ids.map((id) => [id, o.links?.[id] !== undefined ? o.links[id].flatMap((from) => (from === "doubted" ? (hasDoubted ? [DOUBTED_TEST] : []) : [GOOD_TEST])) : [...(hasDoubted && (o.doubtedProves ?? ids).includes(id) ? [doubtedTest] : []), ...(o.testProves?.includes(id) === true ? [GOOD_TEST] : []), ...(o.third?.proves.includes(id) === true ? [THIRD_TEST] : [])]])),
     ...(measures.length === 0 ? {} : { pageMeasures: measures }),
     ...(o.pageCheckOf === undefined ? {} : { pageChecks: [{ id: "pc1", route: "/", proves: [o.pageCheckOf], expect: [{ kind: "visible", by: { text: "Orders" } }] }] }),
   } as PlanDocument;
   const doubted: Doubt[] = o.doubt === null || !hasDoubted ? [] : [{ checkId: "proposed-1", label: DOUBTED.label, text: "It reads the page's text only.", type: "cannot_prove", claimIds: ids.slice(0, 20), ...o.doubt }];
+  if (o.third?.doubted === true) doubted.push({ checkId: "proposed-3", label: THIRD.label, text: "It cannot show it.", type: "cannot_prove", claimIds: [...o.third.proves] });
   const reviewed = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
   const workflow = WorkflowSnapshotSchema.parse({
     ...createWorkflowSnapshot({ taskId: randomUUID(), ownerId: "a".repeat(64), now, definitionVersion: "1.1.0" }), ...(Object.values(o.results ?? {}).includes("FAILED") ? { stage: "VERIFY", state: "RUNNING" } : { stage: "PULL_REQUEST", state: "READY" }), candidate: CODE,
@@ -81,22 +95,26 @@ function partsOf(o: Case) {
     verification: { candidateDigest: CODE.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: now, results: proposed.length === 0 ? [{ checkId: "lint", status: "PASS" }] : proposed.map((check) => ({ checkId: check.id, status: o.results?.[check.id] ?? "PASS" })) },
     reviews: [reviewed("CRITIC"), reviewed("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: now } },
   });
-  const items = proposed.map((check, index) => {
-    const failedOnOld = check.id === "proposed-1" ? o.doubtedMeasured !== "passed_on_old" : (o.testMeasured ?? "failed_on_old") === "failed_on_old";
-    return { checkId: `readiness:${index}`, label: check.label, granularity: "test", test: check.id === "proposed-1" ? DOUBTED_TEST : GOOD_TEST, verdict: failedOnOld ? "proves_change" : "does_not_prove", reason: failedOnOld ? "assertion_failed_on_old" : "passed_on_old" };
+  const items = proposed.flatMap((check, index) => {
+    if (check.id === "proposed-3" && o.third?.unmeasured === true) return [];
+    if (check.id === "proposed-1" && o.doubtedMeasured === "not_loaded") return [{ checkId: `readiness:${index}`, label: check.label, granularity: "test", test: doubtedTest, verdict: "could_not_run_on_old", reason: "load_failure_on_old" }];
+    if (check.id === "proposed-1" && o.doubtedMeasured === "new_code_missing") return [{ checkId: `readiness:${index}`, label: check.label, granularity: "test", test: doubtedTest, verdict: "proves_change", reason: "new_code_missing_on_old" }];
+    const failedOnOld = check.id === "proposed-1" ? o.doubtedMeasured !== "passed_on_old" : check.id === "proposed-3" || (o.testMeasured ?? "failed_on_old") === "failed_on_old";
+    return [{ checkId: `readiness:${index}`, label: check.label, granularity: "test", test: check.id === "proposed-1" ? doubtedTest : check.id === "proposed-2" ? GOOD_TEST : THIRD_TEST, verdict: failedOnOld ? "proves_change" : "does_not_prove", reason: failedOnOld ? "assertion_failed_on_old" : "passed_on_old" }];
   });
+  const doubtedReview = o.doubtedReview === "missing" ? undefined : o.doubtedReview === "not_run" ? { ran: false as const, failure: "no_reviewer" } : review(o.doubtedReview ?? true, false, o.kinds?.doubted);
   const testReviewOf = (id: string) => (typeof o.testReview === "object" ? o.testReview[id] : o.testReview ?? true);
   const reviews = Object.fromEntries(ids.flatMap((id) => {
     const own = o.testProves === undefined ? undefined : testReviewOf(id);
-    return [...(hasDoubted ? [[testReviewKeyForRequirement("proposed-1", id), review(o.doubtedReview ?? true, false, o.kinds?.doubted)]] : []), ...(own === undefined ? [] : [[testReviewKeyForRequirement("proposed-2", id), review(own, undefined, o.kinds?.test)]])];
+    return [...(hasDoubted && doubtedReview !== undefined ? [[testReviewKeyForRequirement("proposed-1", id), doubtedReview]] : []), ...(o.third?.proves.includes(id) === true ? [[testReviewKeyForRequirement("proposed-3", id), review(true)]] : []), ...(own === undefined ? [] : [[testReviewKeyForRequirement("proposed-2", id), review(own, undefined, o.kinds?.test)]])];
   })) as Record<string, TestReviewOutcome>;
-  const patched = [DOUBTED_TEST, GOOD_TEST].map((name) => ({ path: name.split("::")[0]!, status: "modified", patch: "@@ -1 +1,2 @@\n+test(\"summary\", () => { assert.equal(summary(1).total, 30); });" }));
+  const patched = [DOUBTED_TEST, GOOD_TEST, ...(o.third === undefined ? [] : [THIRD_TEST])].map((name) => ({ path: name.split("::")[0]!, status: "modified", patch: "@@ -1 +1,2 @@\n+test(\"summary\", () => { assert.equal(summary(1).total, 30); });" }));
   const flag = (value: boolean) => ({ type: "flag" as const, value });
   const shown = (value: boolean) => ({ result: value ? "pass" as const : "fail" as const, reads: [flag(value), flag(value)] as const });
   const measureReviews: PageMeasureReviewVerdict[] = o.measureReview === "none" ? [] : measures.map((check, index) => ({ status: "reviewed" as const, claimId: o.measured![index]!, reviewerId: "page-check-review:x/y", policyId: policy.id, verdict: o.measureReview === "disagrees" ? "disagrees" : "agrees", checkIds: [check.id] }));
   const proof = {
     plan, planOnly: true, checkBaseRuns: Object.fromEntries(proposed.map((check) => [check.id, (check.id === "proposed-1" ? o.doubtedMeasured : o.testMeasured) === "passed_on_old" ? "passed" : "failed"])),
-    testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 2, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items },
+    testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 2, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items, ...o.proofParts },
     testRules: { reviews, testSources: testSourcesOf(patched) },
     ...(measures.length === 0 ? {} : {
       pageMeasureRun: { schemaVersion: "page-measure-run/v1", policyId: policy.id, outcomes: measures.map((check) => ({ id: `${check.id}.1`, viewport: { width: 1280, height: 720 }, before: shown(o.measureCanFail === false), after: shown(true) })) },
@@ -210,6 +228,171 @@ describe("the doubted check never helps set its own doubt aside (review of the f
   });
 });
 
+// Review 2 of the rule: `settleDoubts` acted only where the row already read proven, and the one rule reads the WEAKEST linked check, so a doubted check that was itself weak still cancelled the separate proof.
+describe("a doubted check that is itself weak does not cancel a separate reviewed proof", () => {
+  const WEAK: Readonly<Record<string, Case>> = {
+    "it passed on the old code too": { doubtedMeasured: "passed_on_old" },
+    "its own review failed": { doubtedReview: false },
+    "its own review is missing": { doubtedReview: "missing" },
+    "its own review never ran": { doubtedReview: "not_run" },
+    "its test could not be loaded on the old code": { doubtedMeasured: "not_loaded" },
+  };
+  const SEPARATE: Readonly<Record<string, Case>> = { "a measured page change": { measured: ["1"] }, "a separate test": { testProves: ["1"] } };
+  for (const [weak, shape] of Object.entries(WEAK)) {
+    for (const [name, separate] of Object.entries(SEPARATE)) {
+      it(`${weak}, beside ${name}: Proven, and every reader says the same`, () => {
+        const o: Case = { ...shape, ...separate };
+        const parts = partsOf(o);
+        const row = parts.table.rows[0]!;
+        expect(row.result).toBe("proven");
+        expect(rowCountsAsProven(row)).toBe(true);
+        expect(row.ruleVerdict).toMatchObject({ result: "proven" });
+        // The doubted check is still shown, in its place, as one that passed and is not counted.
+        expect(row.evidence[0]).toMatchObject({ state: "passed", doubtSetAside: true });
+        expect(row.evidence[0]!.label).toContain(DOUBTED.label);
+        expect(row.evidence[0]!.notProvenReason).toBeUndefined();
+        expect(row.evidence).toHaveLength(2);
+        expect(row.notes).toEqual([NOTE]);
+        expect(requirementSummaryOf(parts)).toMatchObject({ total: 1, proven: 1 });
+        const record = buildProofSummary({ table: parts.table, checkResults: [], pictures: [] });
+        expect(record.requirements[0]).toMatchObject({ status: "proven" });
+        expect(JSON.stringify(record.requirements[0]!.evidence)).not.toContain(DOUBTED.label);
+        expect(parts.render(0).requirements.join("\n")).toMatch(/✅ Proven/u);
+        expect(parts.table.notTested).toEqual([]);
+      });
+    }
+    it(`${weak}: strict with no separate proof, an unreviewed one, a mock, scripted replies or a failure`, () => {
+      const extra = (dependency: Record<string, unknown>) => ({ checkDependencies: new Map([["proposed-1", [dependency]]]) }) as unknown as Partial<ProofContext>;
+      const strict: Readonly<Record<string, Case>> = {
+        "no separate proof": {}, "an unreviewed measure": { measured: ["1"], measureReview: "none" }, "a measure the reviewer refused": { measured: ["1"], measureReview: "disagrees" },
+        "a separate test with a failed review": { testProves: ["1"], testReview: false }, "a separate test with no review": { testProves: ["1"], testReview: { "1": undefined } }, "a separate test that passed before too": { testProves: ["1"], testMeasured: "passed_on_old" },
+        "an unreviewed page check": { pageCheckOf: "1", extra: { pageAssertions: [{ id: "pc1.1", before: "fail", after: "pass" }] } as unknown as Partial<ProofContext> },
+        "a mock": { measured: ["1"], extra: extra({ dependencyId: "stripe", trust: "made_by_rovara" }) }, "scripted replies": { measured: ["1"], extra: extra({ dependencyId: "model", trust: "scripted", replies: "task_made" }) },
+        "it failed on the new code": { measured: ["1"], results: { "proposed-1": "FAILED" } },
+      };
+      for (const [name, o] of Object.entries(strict)) {
+        const row = rowOf({ ...shape, ...o });
+        expect(rowCountsAsProven(row), name).toBe(false);
+        expect(doubtedItem(row)?.doubtSetAside, name).toBeUndefined();
+        expect(row.notes ?? [], name).not.toContain(NOTE);
+      }
+      expect(rowOf({ ...shape, measured: ["1"], results: { "proposed-1": "FAILED" } }).result).toBe("failed");
+    });
+  }
+
+  const TWO: PlanClaim[] = [{ id: "1", text: "GET /orders/:id/summary returns the order's total." }, { id: "2", text: "GET /orders/999 returns 404 with error not_found." }];
+  it("a third check's missing before-and-after result changes nothing", () => {
+    for (const unmeasured of [false, true]) expect(counts({ claims: TWO, doubtedProves: ["1"], doubt: { claimIds: ["1"] }, doubtedReview: "missing", measured: ["1"], third: { proves: ["2"], unmeasured } }), String(unmeasured)).toBe(true);
+  });
+  it("two doubted checks: both weak are set aside, and one that failed keeps both", () => {
+    const o: Case = { doubtedMeasured: "passed_on_old", measured: ["1"], third: { proves: ["1"], doubted: true } };
+    expect(rowOf(o).evidence.filter((item) => item.doubtSetAside === true)).toHaveLength(2);
+    expect(counts(o)).toBe(true);
+    const failed = rowOf({ ...o, results: { "proposed-3": "FAILED" } });
+    expect(failed.result).toBe("failed");
+    expect(failed.evidence.some((item) => item.doubtSetAside === true)).toBe(false);
+  });
+  it("beside a second doubted check that rests on a mock, neither is set aside", () => {
+    const row = rowOf({ doubtedMeasured: "passed_on_old", measured: ["1"], third: { proves: ["1"], doubted: true }, extra: { checkDependencies: new Map([["proposed-3", [{ dependencyId: "stripe", trust: "made_by_rovara" }]]]) } as unknown as Partial<ProofContext> });
+    expect(rowCountsAsProven(row)).toBe(false);
+    expect(row.evidence.some((item) => item.doubtSetAside === true)).toBe(false);
+  });
+  it("the caveats of every check stay on the row, and the doubt's own note is never the one cut", () => {
+    const caveats = (checkId: string, details: readonly string[]) => ({ checkCaveats: new Map([[checkId, details.map((detail) => ({ kind: "not_clean", detail }))]]) }) as unknown as Partial<ProofContext>;
+    const o: Case = { doubtedMeasured: "passed_on_old", testProves: ["1"] };
+    expect(rowOf({ ...o, extra: caveats("proposed-1", ["a"]) }).notes).toEqual(["the clean proof run could not be used: a", NOTE]);
+    const full = rowOf({ ...o, extra: caveats("proposed-2", ["a", "b", "c", "d", "e"]) }).notes!;
+    expect(full).toHaveLength(5);
+    expect(full).toContain(NOTE);
+  });
+  it("one that did not pass on the new code keeps the other's doubt, also where its failure is set aside for its caveat", () => {
+    const o: Case = { measured: ["1"], third: { proves: ["1"], doubted: true, unmeasured: true }, results: { "proposed-3": "FAILED" }, extra: { checkCaveats: new Map([["proposed-3", [{ kind: "fake", failed: true }]]]) } as unknown as Partial<ProofContext> };
+    const row = rowOf(o);
+    expect(row.evidence.some((item) => item.doubtSetAside === true)).toBe(false);
+    expect(rowCountsAsProven(row)).toBe(false);
+  });
+
+  describe("what it says of the change, or of the requirement, still holds the row", () => {
+    const weak: Case = { doubtedMeasured: "passed_on_old", testProves: ["1"] };
+    const KEEP: PlanClaim[] = [{ id: "1", text: "The order summary keeps working as it does now.", kind: "keep" }];
+    const keep: Case = { claims: KEEP, testProves: ["1"], predicts: { doubted: "pass", test: "pass" }, doubtedMeasured: "passed_on_old", testMeasured: "passed_on_old", kinds: { test: "keep" }, doubtedReview: false };
+    const run = (more: Record<string, unknown>) => ({ controlRuns: [{ checkId: "readiness:0", command: "check", after: "passed", exitCode: 0, tests: "read", keptPassed: [], keptPassedCount: 0, controlPassedCount: 1, headPassedCount: 1, controlFailed: [], controlFailedCount: 0, regressedCount: 0, ...more }] });
+    it("not empty: the same cases with nothing said are Proven", () => {
+      expect(counts(weak)).toBe(true);
+      expect(counts({ ...weak, proofParts: run({}) })).toBe(true);
+      expect(counts(keep)).toBe(true);
+      expect(counts({ ...keep, proofParts: run({}) })).toBe(true);
+    });
+    it("the change weakened its existing tests", () => {
+      for (const lost of [{ skippedBefore: 0, skippedAfter: 1, absentOnNew: [], absentOnNewCount: 0 }, { skippedBefore: 0, skippedAfter: 0, absentOnNew: ["test/text.test.js::old"], absentOnNewCount: 1 }]) {
+        expect(counts({ ...weak, proofParts: { weakening: [{ checkId: "readiness:0", ...lost }] } })).toBe(false);
+      }
+      expect(counts({ ...weak, proofParts: { weakening: [{ checkId: "readiness:0", skippedBefore: 1, skippedAfter: 1, absentOnNew: [], absentOnNewCount: 0 }] } })).toBe(true);
+    });
+    it("a test of it that passed on the old code fails now", () => { expect(counts({ ...weak, proofParts: run({ regressedCount: 1 }) })).toBe(false); });
+    it("a requirement to keep: predicted to fail, failing on the old code, or the old code's own tests failing there", () => {
+      expect(counts({ ...keep, predicts: { doubted: "fail", test: "pass" } })).toBe(false);
+      expect(counts({ ...keep, doubtedMeasured: "failed_on_old" })).toBe(false);
+      // Its test stopped at code the change added, so it never reached the old behaviour: it says nothing of it.
+      expect(counts({ ...keep, doubtedMeasured: "new_code_missing" })).toBe(true);
+      // An untagged one: the failure on the old code makes it a requirement of new behaviour, which a test that passed there does not show.
+      const untagged: Case = { testProves: ["1"], testMeasured: "passed_on_old", predicts: { doubted: "pass", test: "pass" } };
+      expect(counts({ ...untagged, doubtedMeasured: "passed_on_old" })).toBe(true);
+      expect(counts({ ...untagged, doubtedMeasured: "failed_on_old" })).toBe(false);
+      expect(counts({ ...keep, proofParts: run({ after: "failed", exitCode: 1, controlFailed: ["test/text.test.js::old"], controlFailedCount: 1 }) })).toBe(false);
+      // A new requirement the measure proves, where the tag says keep and the doubted check failed on the old code.
+      expect(counts({ claims: KEEP, predicts: { doubted: "pass" }, measured: ["1"], doubtedMeasured: "failed_on_old", doubtedReview: false })).toBe(false);
+    });
+    it("an untagged requirement the plan expected it to fail for is not shown unchanged by another test", () => {
+      const o: Case = { testProves: ["1"], testMeasured: "passed_on_old", doubtedMeasured: "not_loaded", predicts: { doubted: "fail", test: "pass" } };
+      expect(counts({ ...o, doubtedProves: null })).toBe(true);
+      expect(counts(o)).toBe(false);
+    });
+    it("one test with two answers is no separate proof", () => {
+      expect(counts({ ...weak, sameTest: true })).toBe(false);
+      expect(counts({ testProves: ["1"], sameTest: true, doubtedReview: false })).toBe(false);
+      // The same test, measured the same, whose review was only never asked on the doubted check: nothing disagrees.
+      expect(counts({ testProves: ["1"], sameTest: true, doubtedReview: "missing" })).toBe(true);
+    });
+    it("its reviewer read the requirement as another kind than its tag", () => {
+      expect(counts({ ...keep, kinds: { doubted: "keep", test: "keep" } })).toBe(true);
+      expect(counts({ ...keep, kinds: { doubted: "behaviour", test: "keep" } })).toBe(false);
+    });
+    it("the test proof does not name it: the proof is about other checks than the recorded ones, and proves nothing", () => {
+      expect(counts({ testProves: ["1"], third: { proves: ["1"], doubted: true, unmeasured: true }, doubtedProves: null })).toBe(false);
+      expect(counts({ testProves: ["1"], third: { proves: ["1"], doubted: true }, doubtedProves: null })).toBe(true);
+    });
+  });
+
+  describe("with parts", () => {
+    const claims: PlanClaim[] = [{ id: "1", text: "GET /orders/:id/summary returns the order's item count and total.", children: [{ id: "1.1", text: "The summary's itemCount is the sum of the item quantities." }, { id: "1.2", text: "The summary's total is the sum of quantity times price." }] }];
+    for (const [weak, shape] of Object.entries(WEAK)) {
+      it(`${weak}: a parent it reaches only through its parts follows them`, () => {
+        const o: Case = { claims, ...shape, doubtedProves: ["1.1"], doubt: { claimIds: ["1.1"] }, testProves: ["1.1", "1.2"] };
+        expect(["1.1", "1.2", "1"].map((id) => counts(o, id))).toEqual([true, true, true]);
+      });
+      it(`${weak}: a part it still holds keeps the parent from Proven, also one with a reviewed proof of its own`, () => {
+        const o: Case = { claims, ...shape, doubtedProves: ["1.1", "1.2"], doubt: { claimIds: ["1.1", "1.2"] }, testProves: ["1.1"], measured: ["1"] };
+        expect(["1.1", "1.2", "1"].map((id) => counts(o, id))).toEqual([true, false, false]);
+      });
+    }
+    it("a part held by something else than the doubt keeps the parent, also where the table without the check would not", () => {
+      // The check is doubted for 1.1 only; on 1.2 it is an ordinary weak check, and a weak check holds its row.
+      const o: Case = { claims, doubtedMeasured: "passed_on_old", doubtedProves: ["1.1", "1.2"], doubt: { claimIds: ["1.1"] }, testProves: ["1", "1.1", "1.2"] };
+      expect(["1.1", "1.2", "1"].map((id) => counts({ ...o, doubtedProves: null }, id))).toEqual([true, true, true]);
+      expect(["1.1", "1.2", "1"].map((id) => counts(o, id))).toEqual([true, false, false]);
+    });
+    it("a detail left out of the parent's decision says so on its row, as it does without the check", () => {
+      const detail: PlanClaim[] = [{ id: "1", text: "GET /orders/:id/summary returns the order's total.", children: [{ id: "1.1", text: "sumLines is defined in src/orders.js and exported next to total." }] }];
+      const o: Case = { claims: detail, doubtedMeasured: "passed_on_old", doubtedScript: true, doubtedProves: ["1"], doubt: { claimIds: ["1"] }, measured: ["1"] };
+      const plain = rowOf({ ...o, doubtedProves: null }, "1.1");
+      expect(plain.implementationDetail).toBe(true);
+      expect(counts(o)).toBe(true);
+      expect(rowOf(o, "1.1")).toEqual(plain);
+    });
+  });
+});
+
 describe("the input without a check", () => {
   it("drops every trace of it and numbers the worker's ids again, so no answer is read for another check", () => {
     const input = {
@@ -263,8 +446,24 @@ describe("property: the doubted check never makes a requirement Proven that is n
   ];
   const IDS = flat(TREE).map((claim) => claim.id);
   const KINDS: readonly (RequirementKind | undefined)[] = [undefined, undefined, "keep", "behaviour", "detail"];
-  it("over 4,000 random mixes of proofs, links, predictions, kinds, reviews, doubts and parts", () => {
+  /** The strict reasons, read from the case alone: the only test linked to the requirement is the doubted check's own, another reading of the requirement's kind, a part the doubt still holds, or that is Proven only without the check, and a requirement shown UNCHANGED that the doubted check says changed. */
+  const mustCount = (o: Case, rows: readonly ProofRow[], plain: readonly ProofRow[], id: string): boolean => {
+    const row = plain.find((other) => other.claimId === id)!;
+    const reviewed = (o.measured?.includes(id) === true && o.measureReview === "agrees") || (o.testProves?.includes(id) === true && typeof o.testReview === "object" && o.testReview[id] === true && row.evidence.some((item) => item.kind === "check" && item.state === "proven"));
+    if (!rowCountsAsProven(row) || !reviewed) return false;
+    if (o.testProves?.includes(id) === true && o.links?.[id]?.includes("test") === false) return false;
+    const covered = flat(o.claims!).filter((claim) => claim.id === id || claim.id.startsWith(`${id}.`));
+    const said = typeof o.doubtedReview === "boolean" ? o.kinds?.doubted : undefined;
+    if (covered.some((claim) => claim.kind !== undefined && said !== undefined && said !== claim.kind)) return false;
+    const worse = (part: ProofRow): boolean => part.evidence.some((item) => item.notProvenReason === "doubted_by_plan_check") || (rowCountsAsProven(plain.find((other) => other.claimId === part.claimId)!) && !rowCountsAsProven(part));
+    if (rows.some((part) => part.claimId.startsWith(`${id}.`) && worse(part))) return false;
+    const keeps = row.ruleVerdict?.reason.startsWith("test_unchanged") === true || covered[0]!.kind === "keep" || covered[0]!.text.includes("keeps working");
+    return !(keeps && (o.predicts?.doubted === "fail" || o.doubtedMeasured === "failed_on_old"));
+  };
+  it("over 4,000 random mixes of proofs, links, predictions, kinds, reviews, doubts and parts, the doubted check weak or not", () => {
     let proven = 0;
+    let weakProven = 0;
+    let owed = 0;
     let aside = 0;
     let seed = 20_261_227;
     const random = () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed / 2_147_483_648; };
@@ -278,7 +477,7 @@ describe("property: the doubted check never makes a requirement Proven that is n
       const [doubtedKind, testKind] = [pick(KINDS), pick(KINDS)];
       const common: Case = {
         claims: tagged(TREE), measureReview: pick(["agrees", "agrees", "none"] as const), testReview: Object.fromEntries(IDS.map((id) => [id, pick([true, true, true, false, undefined])])),
-        testMeasured: pick(["failed_on_old", "passed_on_old"] as const), doubtedMeasured: pick(["failed_on_old", "passed_on_old"] as const), predicts: { doubted: pick(["pass", "fail"] as const), test: pick(["pass", "fail", "none"] as const) },
+        testMeasured: pick(["failed_on_old", "passed_on_old"] as const), doubtedMeasured: pick(["failed_on_old", "passed_on_old", "not_loaded"] as const), doubtedReview: pick([true, true, false, "missing", "not_run"] as const), predicts: { doubted: pick(["pass", "fail"] as const), test: pick(["pass", "fail", "none"] as const) },
         kinds: { ...(doubtedKind === undefined ? {} : { doubted: doubtedKind }), ...(testKind === undefined ? {} : { test: testKind }) },
         ...(testProves === undefined ? {} : { testProves }), ...(measured.length === 0 ? {} : { measured }),
         ...(random() < 0.5 ? {} : { links: Object.fromEntries(IDS.map((id) => [id, [...(doubtedProves.includes(id) && random() < 0.8 ? ["doubted" as const] : []), ...(testProves?.includes(id) === true && random() < 0.6 ? ["test" as const] : [])]])) }),
@@ -286,12 +485,16 @@ describe("property: the doubted check never makes a requirement Proven that is n
       const doubt = random() < 0.6 && doubtedProves.length > 0 ? { claimIds: doubtedProves } : { claimIds: undefined, type: undefined };
       const plain = rowsOf({ ...common, doubtedProves: null });
       const rows = rowsOf({ ...common, doubtedProves, doubt });
+      const weak = common.doubtedMeasured !== "failed_on_old" || common.doubtedReview !== true;
       for (const row of rows) {
         if (!row.evidence.some((item) => item.label.includes(DOUBTED.label))) continue;
         if (row.evidence.some((item) => item.doubtSetAside === true)) aside += 1;
+        const about = JSON.stringify({ round, row: row.claimId, doubtedProves, doubt, common });
+        // The other way round: where the plan without the doubted check proves the row by a reviewed proof of its own, and no strict reason holds it, the row IS Proven.
+        if (mustCount(common, rows, plain, row.claimId)) { owed += 1; expect(rowCountsAsProven(row), about).toBe(true); }
         if (!rowCountsAsProven(row)) continue;
         proven += 1;
-        const about = JSON.stringify({ round, row: row.claimId, doubtedProves, doubt, common });
+        if (weak) weakProven += 1;
         expect(rowCountsAsProven(plain.find((other) => other.claimId === row.claimId)!), about).toBe(true);
         // Never better than a part the doubt still holds.
         expect(rows.some((part) => part.claimId.startsWith(`${row.claimId}.`) && part.evidence.some((item) => item.notProvenReason === "doubted_by_plan_check")), about).toBe(false);
@@ -299,5 +502,7 @@ describe("property: the doubted check never makes a requirement Proven that is n
     }
     expect(proven).toBeGreaterThan(50);
     expect(aside).toBeGreaterThan(50);
+    expect(weakProven).toBeGreaterThan(50);
+    expect(owed).toBeGreaterThan(50);
   }, 240_000);
 });
