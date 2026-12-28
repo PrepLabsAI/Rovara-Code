@@ -2449,3 +2449,47 @@ describe("TE-C1: the baseline claim of a verification run", () => {
     expect(rawOf(both)?.baseline).toBeUndefined();
   }, 60_000);
 });
+
+// On a hosted worker nobody but the coder writes the workspace's index, so what it staged is not a person's work to protect. These follow one task: Rovara's snapshot commit, then the coder's ordinary Git commands.
+describe("a coder's own staging does not stop the next snapshot", () => {
+  const git = (repository: string, ...args: string[]) => execFileSync("git", ["-C", repository, "-c", "user.name=AgentX Test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
+  const TEST_FILE = "test/notes.test.js";
+
+  /** A workspace whose base commit has an existing test, as prepared. */
+  async function withExistingTest(prepared: ProjectCommand[] = []) {
+    const rootPath = await gitWorkspaceRoot(prepared);
+    const repository = join(rootPath, "app");
+    await mkdir(join(repository, "test"));
+    await writeFile(join(repository, TEST_FILE), "original\n");
+    git(repository, "add", "--all");
+    git(repository, "commit", "-qm", "existing test");
+    const base = git(repository, "rev-parse", "HEAD");
+    const manifestPath = join(rootPath, ".agentx/preparation-manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { repositories: Array<{ resolvedCommit: string }> };
+    manifest.repositories[0]!.resolvedCommit = base;
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    return { rootPath, repository, base };
+  }
+
+  it("checks the send-back run that restores an existing test with `git checkout <base> -- <test>` and edits it", async () => {
+    const { rootPath, repository, base } = await withExistingTest([lint]);
+    const build = await runTask({
+      steps: [write(`app/${TEST_FILE}`, "weakened\n", "w1"), fauxAssistantMessage(`Built.\n${DONE}`)],
+      workflowMode: "IMPLEMENT", readiness: [lint], rootPath, runners: fakeRunners().runners,
+    });
+    expect(build.failure).toBeUndefined();
+    expect(build.result?.checks).toMatchObject({ status: "verified" });
+    expect(git(repository, "log", "-1", "--format=%s")).toBe("AgentX IMPLEMENT candidate snapshot");
+
+    const restore = `git -C app checkout ${base} -- ${TEST_FILE}`;
+    const edit = `echo added >> app/${TEST_FILE}`;
+    const shell = scriptedShell({}, (command) => { if (command === restore || command === edit) execFileSync("sh", ["-c", command], { cwd: rootPath }); });
+    const sendBack = await runTask({
+      steps: [bash(restore, "b1"), bash(edit, "b2"), fauxAssistantMessage(`Restored the test.\n${DONE}`)],
+      workflowMode: "IMPLEMENT", readiness: [lint], rootPath, shell, runners: fakeRunners().runners,
+    });
+
+    expect(await readFile(join(repository, TEST_FILE), "utf8")).toBe("original\nadded\n");
+    expect(sendBack.result?.checks).toMatchObject({ status: "verified" });
+  });
+});
