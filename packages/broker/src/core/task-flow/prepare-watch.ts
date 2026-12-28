@@ -15,9 +15,13 @@ const DEAD_MESSAGE = "Rovara couldn't start this task: the start request couldn'
 const MESSAGE = "setup did not finish within 50 minutes; close this task and start a new one";
 /** What a preparation made again reads when the watch ends it without it ever having started (it waited in the person's line or for a machine the whole time): it did not run, so it cannot have "not finished". */
 const NEVER_STARTED_MESSAGE = "the workspace could not be set up again: it waited for a place for more than a day and never started. Press Retry to try again";
+/** The same, when it did not wait the whole of its line (its start message was lost, or it was granted and never reached a machine): no duration is claimed. */
+const NOT_STARTED_MESSAGE = "the workspace could not be set up again: it never started. Press Retry to try again";
 /** What a setup check's preparation reads when the watch ends it (a check has no task, so the words are the check's own). */
 export const CHECK_STALLED_MESSAGE = "the setup check didn't finish within 50 minutes, so Rovara stopped it";
 const CHECK_DEAD_MESSAGE = "Rovara couldn't start this setup check: the start request couldn't be queued. Check again.";
+/** The limit `keepPrepareWatchWhileWaiting` gives a preparation that waits in line: a row that still has it was never granted, so its run waited the whole time. */
+const WAITING_LIMIT_MS = PREPARATION_TIMEOUT_MS + MAX_WAIT_MS.background;
 export const prepareWatchKey = (companyId: string, createdAt: string, workspaceId: string) => ({ pk: companyScoped(companyId, "SETUP_WATCH"), sk: `${createdAt}#${workspaceId}` });
 
 /** What a long-limit preparation (the eval health run) reads when the watch ends it. */
@@ -50,7 +54,7 @@ export async function sweepPreparations(deps: TaskFlowDeps, options: { limit?: n
     const dead = outbox?.status === "DEAD";
     // The row's key starts with the preparation's creation time; it is overdue only once strictly older than its limit.
     if (!dead && !(Date.parse(row.sk.split("#")[0]!) < nowMs - limitOf(row))) continue;
-    if (!await failPreparation(deps, row["workspaceId"], row["operationId"], endWords(row, dead))) {
+    if (!await failPreparation(deps, row["workspaceId"], row["operationId"], endWords(row, dead), row["limitMs"] === WAITING_LIMIT_MS)) {
       await deps.store.delete({ key: { pk: row.pk, sk: row.sk } });
     }
   }
@@ -78,14 +82,14 @@ export async function expireStalledCheck(deps: TaskFlowDeps, workspaceId: string
   return failPreparation(deps, workspaceId, operationId, CHECK_STALLED_MESSAGE);
 }
 
-async function failPreparation(deps: TaskFlowDeps, workspaceId: string, operationId: string, error: string): Promise<boolean> {
+async function failPreparation(deps: TaskFlowDeps, workspaceId: string, operationId: string, error: string, lengthenedForLine = false): Promise<boolean> {
   const workspace = await readWorkspace(deps, workspaceId);
   const operation = await readOperation(deps, workspaceId, operationId);
   // The install phase of a two-phase preparation holds the workspace BUSY (the task is already past its start), and so does a preparation made again (`startRePrepare` writes this row for it); the first operation holds it PREPARING.
   const holding = workspace?.status === "PREPARING" || (workspace?.status === "BUSY" && operation !== undefined && (isInstallPhase(operation) || operation.rePrepare === true));
   if (holding && workspace?.activeOperationId === operationId && operation?.kind === "prepare" && operation.fence === workspace.fence && !isTerminalStatus(operation.status)) {
     const never = error === MESSAGE && operation.rePrepare === true && operation.status === "ACCEPTED";
-    await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "FAILED", error: never ? NEVER_STARTED_MESSAGE : error });
+    await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "FAILED", error: never ? (lengthenedForLine ? NEVER_STARTED_MESSAGE : NOT_STARTED_MESSAGE) : error });
     return true;
   }
   return false;
@@ -105,7 +109,7 @@ export async function extendPrepareWatch(deps: TaskFlowDeps, operation: { create
  */
 export async function keepPrepareWatchWhileWaiting(deps: TaskFlowDeps, operation: Pick<OperationRecord, "kind" | "createdAt" | "workspaceId">): Promise<void> {
   if (operation.kind !== "prepare") return;
-  await extendPrepareWatch(deps, operation, PREPARATION_TIMEOUT_MS + MAX_WAIT_MS.background);
+  await extendPrepareWatch(deps, operation, WAITING_LIMIT_MS);
 }
 
 /** The grant of a preparation's slot or place starts its 50 minutes: the watch's limit is what it takes to reach 50 minutes from now. */

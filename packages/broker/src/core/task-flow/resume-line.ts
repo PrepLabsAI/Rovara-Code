@@ -185,6 +185,17 @@ export async function waitsInPlaceLine(deps: TaskFlowDeps, taskId: string): Prom
   return (await watchedRePreparation(deps, workspace)) !== undefined;
 }
 
+/**
+ * What an overdue due row (older than the longest wait) finds when it asks whether to block its task: "waits" (the run waits in the line, or a preparation made again is under way), "free" (the workspace is no longer busy:
+ * the preparation ended between the row's two reads, so the step can be asked again at the next pass), or "stuck" (nothing is going to free it).
+ */
+export async function overdueRowVerdict(deps: TaskFlowDeps, taskId: string): Promise<"waits" | "free" | "stuck"> {
+  if (await waitsInPlaceLine(deps, taskId)) return "waits";
+  const task = await readTask(deps, taskId);
+  const workspace = task === undefined ? undefined : await readWorkspace(deps, task.workspaceId);
+  return workspace !== undefined && (workspace.status === "READY" || workspace.status === "PREPARATION_FAILED") ? "free" : "stuck";
+}
+
 /** The workspace's run when it is a preparation made again that is not over and still has its watch row (so something will end it if it hangs). */
 async function watchedRePreparation(deps: TaskFlowDeps, workspace: WorkspaceRecord): Promise<OperationRecord | undefined> {
   const active = workspace.activeOperationId === null ? undefined : await readOperation(deps, workspace.id, workspace.activeOperationId);

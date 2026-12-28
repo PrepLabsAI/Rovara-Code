@@ -31,7 +31,7 @@ import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { workspaceAfterPrepare } from "../../packages/broker/src/core/task-flow/install-phase.js";
 import { dispatchRowKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { blockTaskWorkflow, runDueDispatches } from "../../packages/broker/src/core/task-flow/stage-machine.js";
+import { DISPATCH_ROW_ATTEMPTS_MAX, blockTaskWorkflow, runDueDispatches } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { sweepPreparations, prepareWatchKey, PREPARATION_TIMEOUT_MS } from "../../packages/broker/src/core/task-flow/prepare-watch.js";
 
 describe("a failed preparation made again for an approved fix (the reviewer's path, end to end)", () => {
@@ -956,6 +956,97 @@ describe("round 7: the place line, every actor on one entry", () => {
     expect((await taskNow(again.w)).workflow!.state, "a run that is over is not waited for").toBe("BLOCKED");
   });
 
+  it.each(["stop", "close", "retry", "retry, then a pump grants it"] as const)("3 (the real %s): it comes in after the pump decided to drop the entry and before its end", async (how) => {
+    const { w, operation } = await waitingForPlace();
+    await blocked(w);
+    await w.h.store.update({ key: MEMBER_KEY(w), ops: [change.add("count", -50)] });
+    const step = beforeEnd(w, async () => {
+      if (how === "stop") await cancelTask(w.h.deps, TASK_ID);
+      else if (how === "close") await closeTask(w.h.deps, w.h.owner, TASK_ID);
+      else {
+        await retryBlockedStep(w.h.deps, TASK_ID);
+        if (how !== "retry") { const [head] = await lineOf(w); await grantResume(w.h.deps, head!, w.task.developerId); }
+      }
+    });
+    await w.h.deps.afterPlaceFreed?.(w.task.charge);
+    step.restore();
+    for (let round = 0; round < 3; round += 1) { await w.h.deps.afterPlaceFreed?.(w.task.charge); await driveRounds(w, async () => false); }
+    expect(await lineOf(w), how).toHaveLength(0);
+    const status = await statusOf(w, operation.id);
+    if (how === "stop") { expect(status).toBe("CANCELLED"); expect(await countOf(w)).toBe(0); expect(await live(w)).toEqual([]); }
+    else if (how === "close") { expect(status).toBe("INTERRUPTED"); expect(await countOf(w)).toBe(0); expect(await live(w)).toEqual([]); expect(((await taskNow(w)) as { closedAt?: string }).closedAt).toBeDefined(); }
+    else {
+      // Retry made the task wait for a place again (or granted it): exactly one run is alive for it, holding one place, and it is the one Retry asked for.
+      expect(await live(w), how).toHaveLength(1);
+      expect(await countOf(w), "one place").toBe(1);
+      expect((await taskNow(w)).workflow, how).toMatchObject({ state: "READY" });
+    }
+  });
+
+  it("3b: the entry of a task that no longer names the run is dropped only while the task still shows that (a newer run's mark in between withdraws the drop)", async () => {
+    const { w, operation } = await waitingForPlace();
+    // A Stop took the task's mark away: the pump decides to drop (the task does not name this run), and ends the run.
+    await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.remove("placeWaiting")] });
+    const [entry] = await lineOf(w);
+    const step = beforeEnd(w, async () => { await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("placeWaiting", { at: new Date(w.h.clock.now).toISOString(), operationId: "99999999-4444-4444-8444-444444444444" })] }); });
+    expect(await grantResume(w.h.deps, entry!, w.task.developerId)).toBe(false);
+    step.restore();
+    expect(await statusOf(w, operation.id), "not ended on a task that now names another run").toBe("ACCEPTED");
+    expect(await lineOf(w)).toHaveLength(1);
+  });
+
+  it("11: the preparation ends between an overdue row's two looks (its result is recorded, its step not yet started): the row asks again and the task is not blocked; a row that keeps finding this still ends", async () => {
+    for (const bounded of [false, true]) {
+      const { w, operation } = await waitingForPlace();
+      const revision = (await taskNow(w)).workflow!.revision;
+      for (let step = 0; step < 5; step += 1) { minutes(w, 15); await runDueDispatches(w.h.deps); await sweepPreparations(w.h.deps, {}); }
+      await free(w);
+      await driveRounds(w, async () => await onMachine(w, operation.id));
+      if (bounded) await w.h.store.update({ key: dispatchRowKey(ORG, TASK_ID, revision), ops: [change.set("attempts", DISPATCH_ROW_ATTEMPTS_MAX - 1)] });
+      const get = w.h.store.get.bind(w.h.store);
+      let armed = true;
+      let held: Promise<unknown> | undefined;
+      (w.h.store as { get: unknown }).get = async (key: never, ...rest: never[]) => {
+        if (armed && (new Error().stack ?? "").includes("waitsInPlaceLine")) {
+          armed = false;
+          // The preparation's result is recorded (the workspace is released) and what follows it (the step's start) has not run yet.
+          let release!: () => void;
+          const recorded = new Promise<void>((resolve) => { release = resolve; });
+          (w.h.deps as { secondReview?: unknown }).secondReview = { operationEnded: async () => { release(); await new Promise((resolve) => setTimeout(resolve, 100)); } };
+          const running = (await rePreparations(w)).find((candidate) => candidate.id === operation.id)!;
+          held = recordOperationResult(w.h.deps, { workspaceId: running.workspaceId, operationId: running.id, fence: running.fence, status: "SUCCEEDED", outcome: prepared as never });
+          await recorded;
+        }
+        return (get as (...arguments_: unknown[]) => Promise<unknown>)(key, ...rest);
+      };
+      minutes(w, 2);
+      await runDueDispatches(w.h.deps);
+      (w.h.store as { get: unknown }).get = get;
+      expect(armed, "the preparation ended between the row's looks").toBe(false);
+      const during = (await taskNow(w)).workflow!;
+      const row = await w.h.store.get(dispatchRowKey(ORG, TASK_ID, revision));
+      await held;
+      if (bounded) { expect(during, "a row that has used its tries ends").toMatchObject({ state: "BLOCKED" }); continue; }
+      expect(during.state, "asked again, not blocked").toBe("READY");
+      expect(row?.["attempts"], "the row was put off once").toBe(DISPATCH_ROW_ATTEMPTS_MAX > 1 ? 1 : 0);
+      for (let step = 0; step < 4; step += 1) { await runDueDispatches(w.h.deps); await w.h.flow.relayOnce(); await w.h.flow.dispatchOnce({ maxMessages: 10 }); minutes(w, 1); }
+      expect((await taskNow(w)).workflow, "the step runs").toMatchObject({ stage: "IMPLEMENT", state: "RUNNING" });
+    }
+  });
+
+  it("12: a run that was granted and whose start message was lost is ended by the watch in words that claim no duration; a run that waited its whole time in line says so", async () => {
+    const { w, operation } = await waitingForPlace();
+    const [entry] = await lineOf(w);
+    await w.h.store.update({ key: MEMBER_KEY(w), ops: [change.add("count", -50)] });
+    expect(await grantResume(w.h.deps, entry!, w.task.developerId)).toBe(true);
+    // The message the grant staged is never delivered.
+    for (let step = 0; step < 12; step += 1) { minutes(w, 5); await sweepPreparations(w.h.deps, {}); }
+    const ended = (await rePreparations(w)).find((candidate) => candidate.id === operation.id)!;
+    expect(ended.status).toBe("FAILED");
+    expect(ended.error).toMatch(/never started/);
+    expect(ended.error, "it did not wait a day").not.toMatch(/day/);
+  });
+
   it("5: Stop, then Retry, then the place frees: the new run is granted once and the old run's entry ends nothing of it", async () => {
     const { w, operation } = await waitingForPlace();
     await cancelTask(w.h.deps, TASK_ID);
@@ -987,7 +1078,7 @@ describe("round 7: the place line, every actor on one entry", () => {
     for (let step = 0; step < 55; step += 1) { minutes(w, 30); await runDueDispatches(w.h.deps); await sweepPreparations(w.h.deps, {}); }
     const ended = (await rePreparations(w)).find((candidate) => candidate.id === operation.id)!;
     expect(ended.status).toBe("FAILED");
-    expect(ended.error, "it never ran").toMatch(/never started/);
+    expect(ended.error, "it never ran, and waited its whole time in line").toMatch(/waited for a place for more than a day and never started/);
     expect(ended.error).not.toMatch(/did not finish within 50 minutes/);
     expect((await taskNow(w)).workflow).toMatchObject({ state: "BLOCKED", blockReason: REPREPARE_FAILED_TASK });
     await free(w);
@@ -1032,6 +1123,7 @@ describe("round 7: the place line, every actor on one entry", () => {
     expect((await taskNow(w)).workflow, "two hours on: the row waits, the watch can still end the run").toMatchObject({ state: "READY" });
     for (let step = 0; step < 52; step += 1) { minutes(w, 30); await runDueDispatches(w.h.deps); await sweepPreparations(w.h.deps, {}); }
     expect(await statusOf(w, operation.id)).toBe("FAILED");
+    expect((await rePreparations(w)).find((candidate) => candidate.id === operation.id)?.error).toMatch(/more than a day and never started/);
     expect((await taskNow(w)).workflow).toMatchObject({ state: "BLOCKED", blockReason: REPREPARE_FAILED_TASK });
     await retryBlockedStep(w.h.deps, TASK_ID);
     await driveRounds(w, async () => (await rePreparations(w)).length >= 2);
