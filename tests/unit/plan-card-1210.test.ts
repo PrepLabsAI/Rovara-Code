@@ -381,6 +381,9 @@ describe("the permission split on the card", () => {
   });
 });
 
+/** An input as it is served in `approval.fields`: without the limit a text takes (that is in the form's own `max`). */
+const servedOf = (input: { maxChars?: number | undefined } & Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(input).filter(([key]) => key !== "maxChars"));
+
 describe("the fields the approve door will require, listed on the card", () => {
   const facts = { risk: "high" as const, riskReasons: ["Touches the schema."], reasonRequired: false, next: "Rovara writes the code.", runLimit: { currentUsd: 5, proposedUsd: 20 }, notInPlan: ["Bulk export, out of scope for now"] };
   const hostFor = (shown: typeof facts | Record<string, unknown>) => ({ facts: async () => shown, decide: vi.fn(async () => ({ status: "decided" as const })), decidesHighRisk: true as const });
@@ -398,7 +401,7 @@ describe("the fields the approve door will require, listed on the card", () => {
     ]);
     const view = planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), core, inputs);
     // The limit a text takes goes in the form's own `max`; the served fields never carry it (a reader that holds the older contract drops the whole card on a key it does not know).
-    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs.map(({ maxChars: _limit, ...served }) => served), form: inputs.map(approvalFieldAsInputField), canApprove: DECIDERS });
+    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs.map(servedOf), form: inputs.map(approvalFieldAsInputField), canApprove: DECIDERS });
     expect(view?.approval.form?.[0]).toMatchObject({ id: "reason", max: 500 });
     expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
     // A reader who only waits on someone else is told no fields; a plan that needs nothing lists none.

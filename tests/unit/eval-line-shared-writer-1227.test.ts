@@ -50,12 +50,12 @@ async function setup(options: Options = {}) {
       return (found as (...a: unknown[]) => unknown).apply(target, args);
     };
   } });
-  const sink: DescriptionSink = { host: host as never, store, companyId: ORG, workspaceId: "ws-1", repositoryId: "app", number: 1, scope: { orgId: ORG }, now: () => clock, ref: { repository: { url: "https://github.com/acme/app" }, id: "1", url: "" } };
+  const sink: DescriptionSink = { host: host, store, companyId: ORG, workspaceId: "ws-1", repositoryId: "app", number: 1, scope: { orgId: ORG }, now: () => clock, ref: { repository: { url: "https://github.com/acme/app" }, id: "1", url: "" } };
   const record = async () => (await pullRequestRecordOf(at, "ws-1", "app", 1))!;
   /** A rewrite of the whole description (the proof's text is NEWER), as `writeDescription` makes it: the lines the record keeps are put back. */
   const rewrite = async () => { await changeDescription(sink, (now) => { const next = bodyWithKeptLines(NEWER, now); return next === now.body ? undefined : { body: next }; }); await pushDescription(sink); };
   /** The merge passes that follow, minutes apart: each brings the description in step with any text still owed. */
-  const later = async (said: boolean, passes = 3) => { for (let pass = 0; pass < passes; pass += 1) { clock += 5 * 60_000; await syncNoCiLine({ ...sink, ...{} } as never, said).catch(() => undefined); } };
+  const later = async (said: boolean, passes = 3) => { for (let pass = 0; pass < passes; pass += 1) { clock += 5 * 60_000; await syncNoCiLine({ ...sink, ...{} }, said).catch(() => undefined); } };
   return { memory, key, sink, state, record, rewrite, later, advance: (ms: number) => { clock += ms; } };
 }
 
@@ -193,14 +193,14 @@ describe("a text a person edited is brought in step on BOTH of Rovara's own line
   });
   it("C2 the 'No CI ran' pass pushes while the eval line is owed: it finishes that line too", async () => {
     const t = await setup({ record: { body: both(BODY), noCiLine: true, evalCiLine: PASSED, textOwedAt: "2026-12-27T20:00:00.000Z" }, host: edited() });
-    await syncNoCiLine(t.sink as never, true);
+    await syncNoCiLine(t.sink, true);
     expect(t.state.host).toContain("A person's words.");
     expect(count(t.state.host, PASSED)).toBe(1);
     expect(count(t.state.host, NO_CI)).toBe(1);
   });
   it("C3 both lines taken out and owed: one push takes both out of the person's text", async () => {
     const t = await setup({ record: { body: BODY, noCiLine: false, evalCiLine: "", textOwedAt: "2026-12-27T20:00:00.000Z" }, host: edited().replace("**Proven** 1 of 1 proven.", `**Proven** 1 of 1 proven.\n  - ${NO_CI}\n  - ${PASSED}`) });
-    await syncNoCiLine(t.sink as never, false);
+    await syncNoCiLine(t.sink, false);
     expect(t.state.host).toContain("A person's words.");
     expect(count(t.state.host, PASSED)).toBe(0);
     expect(count(t.state.host, NO_CI)).toBe(0);
