@@ -424,7 +424,7 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     const row = await answersOfWholeChange(guarded, task, workflow, known, await readKeptRow(guarded, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
     const reviewed = withTestRules(served, row?.rules);
     // BV (wiring item 5): the independent reviews of the plan's measure checks kept for this code, with the models that may never be their reviewer.
-    const withMeasures = await withKeptPageMeasureReviews(guarded, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id, promptDigest: PAGE_REVIEW_PROMPT_DIGEST });
+    const withMeasures = await withKeptPageMeasureReviews(guarded, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id, ...(ended ? {} : { promptDigest: PAGE_REVIEW_PROMPT_DIGEST }) });
     // BV9: the picture check of this code rides on the same context (its kept reads, and the rows whose read is still owed), so every read of the proof sees it; it can only flag, hold or lower a row.
     const seen = await proofWithVisionAt(guarded.store, location.workspaceKey, digest, withMeasures);
     // OP-HOLD 1225: the reviews still owed, read from the context every surface reads (the asker reads the same one), on every read. A read that FAILS holds every requirement (fail closed): it is never "nothing is owed".

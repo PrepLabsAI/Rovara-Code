@@ -59,7 +59,7 @@ export function signedInMeasureReviewDigestOf(plan: Pick<PlanDocument, "claims">
 export const measureReviewDigestOf = (family: MeasureReviewFamily, plan: Pick<PlanDocument, "claims">): string | undefined => (family === "sm" ? signedInMeasureReviewDigestOf(plan) : pageMeasureReviewDigestOf(plan));
 
 /** What a kept row holds: the verdicts, how many times they were asked, and what they were asked for. */
-export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number; /** BV9W: when the review was first noted as owed (ISO), from which its own time runs; absent on a row an earlier build wrote. */ owedSince?: string | undefined }
+export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number; /** The digest of the prompt that asked the row; absent on a row written before the prompt was keyed (read as it always was). */ promptDigest?: string | undefined; /** BV9W: when the review was first noted as owed (ISO), from which its own time runs; absent on a row an earlier build wrote. */ owedSince?: string | undefined }
 
 const RowSchema = z.object({
   candidateDigest: z.string(), measuresDigest: z.string(), policyId: z.string(), promptDigest: z.string().max(100).optional(), attempts: z.number().int().min(0).max(100), verdicts: z.array(PageMeasureReviewVerdictSchema).max(200),
@@ -68,7 +68,8 @@ const RowSchema = z.object({
 
 /**
  * OP-FIX-PROOFWORDS 1227: whether a kept row was asked under the prompt in force. A row carries the digest of the prompt that asked it (`promptDigest`); one that carries none was written before the prompt was keyed and is kept as it was (no
- * review already kept is paid for again because of this key: a row is asked again only when its own digest says another prompt asked it). A reader that names no prompt reads every row.
+ * review already kept is paid for again because of this key: a row is asked again only when its own digest says another prompt asked it). A reader that names no prompt reads every row: the proof of a task that has ENDED names none
+ * (what an ended task kept is never asked again and never turned from Proven to "couldn't check" by a later change of the prompt).
  */
 const promptMatches = (kept: string | undefined, wanted: string | undefined): boolean => kept === undefined || wanted === undefined || kept === wanted;
 
@@ -78,7 +79,7 @@ export async function readKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store
     const parsed = RowSchema.safeParse(await deps.store.get(measureReviewsKeyOf(family, workspace, at.candidateDigest)));
     if (!parsed.success) return undefined;
     const row = parsed.data;
-    return row.candidateDigest === at.candidateDigest && row.measuresDigest === at.measuresDigest && row.policyId === at.policyId && promptMatches(row.promptDigest, at.promptDigest) ? { verdicts: row.verdicts, attempts: row.attempts, ...(row.owedSince === undefined ? {} : { owedSince: row.owedSince }) } : undefined;
+    return row.candidateDigest === at.candidateDigest && row.measuresDigest === at.measuresDigest && row.policyId === at.policyId && promptMatches(row.promptDigest, at.promptDigest) ? { verdicts: row.verdicts, attempts: row.attempts, ...(row.promptDigest === undefined ? {} : { promptDigest: row.promptDigest }), ...(row.owedSince === undefined ? {} : { owedSince: row.owedSince }) } : undefined;
   } catch {
     return undefined;
   }

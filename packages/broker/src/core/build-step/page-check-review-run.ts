@@ -201,8 +201,11 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, ask: { inpu
   if (time === undefined) { input.onNeedsTime?.(); log(paying, { event: "page_measure_review.waiting", taskId: task.taskId, family, owed: owed.length }); return "waiting"; }
   const asked = ending ? gaveUp(owed) : await pageMeasureVerdictsOf(paying, task, owed, at.candidateDigest, time.timeoutMs);
   const now = new Date(nowOf(paying)).toISOString();
+  // The prompt is stamped on a row whose every verdict this prompt asked. A row an earlier build wrote (no digest) that keeps verdicts of its own stays as it was: stamping it would make verdicts the earlier prompt asked read as this one's.
+  const { promptDigest, ...atRest } = at;
+  const stamped = kept.length === 0 || fresh?.promptDigest !== undefined ? { promptDigest } : {};
   await paying.store.put({ item: keptRowItem(family, ask.location, at.candidateDigest, {
-    ...at, attempts: ending ? attempts : attempts + 1, verdicts: JSON.parse(JSON.stringify([...kept, ...asked])) as unknown, owedSince: fresh?.owedSince ?? now, reviewedAt: now,
+    ...atRest, ...stamped, attempts: ending ? attempts : attempts + 1, verdicts: JSON.parse(JSON.stringify([...kept, ...asked])) as unknown, owedSince: fresh?.owedSince ?? now, reviewedAt: now,
   }) as never });
   return "reviewed";
 }
