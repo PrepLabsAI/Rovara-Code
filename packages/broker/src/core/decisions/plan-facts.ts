@@ -81,11 +81,14 @@ const changingPathsIn = (text: string): string[] => sentences(text).flatMap((sen
  */
 const changedPathsIn = (text: string): string[] => sentences(text).flatMap((sentence) => (STAYS.test(sentence) ? changingPathsIn(sentence) : sentence.match(PATH_TOKEN) ?? []));
 
-/** One path form, once each: no `./`, no folders nobody edits, no website addresses; one repository's `repo/<name>/` folder dropped when it is the only one named; a path another one ends with (the same file named without its folders) dropped. */
-export function tidyFilePaths(values: readonly string[]): string[] {
+/**
+ * One path form, once each: no `./`, no folders nobody edits, no website addresses; one repository's `repo/<name>/` folder dropped when it is the only one named; a path another one ends with (the same file named without its folders) dropped.
+ * `keepRepository`: the `repo/<name>/` folder is kept on every path that has one (the comparison of a finished change with the plan reads each file in its own repository; the card shows the tidied form).
+ */
+export function tidyFilePaths(values: readonly string[], keepRepository = false): string[] {
   const clean = cleaned(values).filter((path) => !NOT_EDITED.test(path) && !WEB_ADDRESS.test(path));
   const names = new Set(clean.flatMap((path) => REPO_FOLDER.exec(path)?.[1] ?? []));
-  const plain = clean.map((path) => (names.size === 1 ? REPO_FOLDER.exec(path)?.[2] ?? path : path));
+  const plain = clean.map((path) => (names.size === 1 && !keepRepository ? REPO_FOLDER.exec(path)?.[2] ?? path : path));
   const unique = [...new Set(plain)];
   return unique.filter((path) => !unique.some((other) => other !== path && other.endsWith(`/${path}`)));
 }
@@ -94,13 +97,13 @@ export function tidyFilePaths(values: readonly string[]): string[] {
  * The files a plan changes, for the card to list and the tier to count. When the planner named them (`filesChanged`) those are the list, tidied. A plan with none (written before the member, or that left it empty) is read:
  * where the plan says it works (claims, work items, the code it cites on a claim), without what its `notChanging` list names and without anything a sentence says stays as it is.
  */
-export function planChangedFiles(plan: PlanDocument): string[] {
-  const named = tidyFilePaths(plan.filesChanged ?? []);
+export function planChangedFiles(plan: PlanDocument, keepRepository = false): string[] {
+  const named = tidyFilePaths(plan.filesChanged ?? [], keepRepository);
   if (named.length > 0) return named;
-  return derivedChangedFiles(plan);
+  return derivedChangedFiles(plan, keepRepository);
 }
 
-function derivedChangedFiles(plan: PlanDocument): string[] {
+function derivedChangedFiles(plan: PlanDocument, keepRepository: boolean): string[] {
   // A notChanging entry that keeps only PART of a file ("the rest of README.md stays as is") gives way to a clause that changes it; any other entry keeps its file off the list whatever a clause says.
   const partly = (entry: string): boolean => PARTLY.test(entry);
   const staying = cleaned(plan.notChanging.filter((entry) => !partly(entry)).flatMap((entry) => entry.match(PATH_TOKEN) ?? []));
@@ -115,7 +118,7 @@ function derivedChangedFiles(plan: PlanDocument): string[] {
   // A file a clause of the plan says it changes stays on the list when `notChanging` keeps only the rest of it ("the rest of README.md stays as is" beside "append the line to README.md").
   const changing = cleaned([...claimTexts(plan.claims), ...(plan.workBreakdown?.items ?? []).map((item) => `${item.title}. ${item.description}`)].flatMap(changingPathsIn));
   const stays = (path: string): boolean => staying.some((kept) => same(path, kept)) || (stayingRest.some((kept) => same(path, kept)) && !changing.some((now) => same(path, now)));
-  return tidyFilePaths(cleaned(named).filter((path) => !stays(path)));
+  return tidyFilePaths(cleaned(named).filter((path) => !stays(path)), keepRepository);
 }
 
 /** Every bit of a plan's own text that may name a path: claims (and their children), risks, decisions and their options, and work items. */

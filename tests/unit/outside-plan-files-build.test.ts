@@ -10,7 +10,7 @@ import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { toDocument, type OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 
-const answers = vi.hoisted(() => ({ planned: undefined as string[] | undefined, files: undefined as undefined | { files: Array<{ path: string }>; complete: boolean } }));
+const answers = vi.hoisted(() => ({ planned: undefined as string[] | undefined, files: undefined as undefined | { files: Array<{ path: string; repository?: string }>; complete: boolean } }));
 // The plan document is answered by hand: a Markdown plan naming the files it changes (`undefined`: a plan that cannot be read).
 vi.mock("../../packages/broker/src/developer/plan-document-reader.js", async (original) => ({
   ...(await original<Record<string, unknown>>()),
@@ -58,6 +58,14 @@ describe("recordBuilt writes the note about unplanned files", () => {
     answers.files = { complete: true, files: [{ path: "src/orders.ts" }, { path: "src/orders.test.ts" }] };
     await recordBuilt(h.deps, h.task, h.operation, h.ended);
     expect((await readTask(h.deps, h.task.taskId))!.workflow!.flow?.outsidePlanFiles).toBeUndefined();
+  });
+
+  it("OP-ROWS 1228: a plan that names its files with the repository's workspace folder covers the repository's own paths (the diff does not carry the folder)", async () => {
+    const h = await fixture();
+    answers.planned = ["repo/demo/src/orders.ts"];
+    answers.files = { complete: true, files: [{ path: "src/orders.ts", repository: "demo" }, { path: "src/extra.ts", repository: "demo" }] };
+    await recordBuilt(h.deps, h.task, h.operation, h.ended);
+    expect((await readTask(h.deps, h.task.taskId))!.workflow!.flow?.outsidePlanFiles).toEqual(["src/extra.ts"]);
   });
 
   it("a plan or a diff that cannot be read is never guessed at", async () => {
