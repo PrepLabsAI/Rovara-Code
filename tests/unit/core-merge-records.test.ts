@@ -1,3 +1,4 @@
+import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 // Port lane L7a: the merge core's records on the document store: the reverse link from a change request to its task, the merge-commit index (what revert detection reads), and the
 // state a merge leaves behind (tracking row, pull request record, timeline, merged milestone).
@@ -35,7 +36,8 @@ describe("what a merge leaves behind", () => {
     const pr = world.prs[0]!;
     await world.seedTracking(over);
     const item = (await readMergeTracking(world.store, TASK_ID, ORG))[0]!;
-    await world.store.put({ item: { pk: workspacePartition(ORG, "ws-1"), sk: `PULL_REQUEST#app#${String(pr.number).padStart(12, "0")}`, state: "open" } });
+    // The record is stored under the key the build step writes it under (`pullRequestRecordKey`), never a key this test spells out itself.
+    await world.store.put({ item: { ...pullRequestRecordKey({ pk: workspacePartition(ORG, "ws-1") }, "app", pr.number), state: "open" } });
     return { world, pr, item };
   }
 
@@ -47,6 +49,18 @@ describe("what a merge leaves behind", () => {
     await mergedStateItems(deps, { taskId: TASK_ID, orgId: ORG, sessionId: SESSION_ID }, make(pr.number), merged(pr.number), NOW, [{ repositoryId: "app", number: pr.number, mergedBy: "ana-dev" }]);
     await mergedStateItems(deps, { taskId: TASK_ID, orgId: ORG, sessionId: SESSION_ID }, make(pr.number), merged(pr.number), NOW, [{ repositoryId: "app", number: pr.number, mergedBy: "ana @everyone" }]);
     expect(world.timeline.lines).toEqual(["Merged on the code host by ana-dev; no approval was recorded.", "Merged on the code host; no approval was recorded."]);
+  });
+
+  it("moves the pull request record the build step wrote to merged (the one key both sides spell the same way)", async () => {
+    const { world, pr } = await arranged();
+    const at = (state: "OPEN" | "MERGED") => ({ ...workflow(state), pullRequests: [{ ...workflow(state).pullRequests![0]!, number: pr.number, url: `https://github.com/acme/app/pull/${String(pr.number)}` }] }) as WorkflowSnapshot;
+    const deps = { store: world.store, timeline: world.timeline, audit: world.audit };
+    const items = await mergedStateItems(deps, { taskId: TASK_ID, orgId: ORG, workspaceId: "ws-1" }, at("OPEN"), at("MERGED"), NOW);
+    expect((await world.store.transact(items)).applied).toBe(true);
+    const key = pullRequestRecordKey({ pk: workspacePartition(ORG, "ws-1") }, "app", pr.number);
+    expect(await world.store.get(key)).toMatchObject({ state: "merged", updatedAt: NOW });
+    // Only that one record exists for the pull request: no second row under another spelling of its number.
+    expect((await world.store.query({ pk: workspacePartition(ORG, "ws-1"), sk: { op: "beginsWith", prefix: "PULL_REQUEST#" } })).items).toHaveLength(1);
   });
 
   describe("the pull_request.merged audit event", () => {
