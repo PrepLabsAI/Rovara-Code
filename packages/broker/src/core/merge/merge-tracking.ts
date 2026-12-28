@@ -583,15 +583,17 @@ function pushRecordedLateAt(prior: MergeTrackingItem | undefined, head: string, 
 }
 
 /**
- * A pull request that was closed and is open again on the SAME head (a person reopened it): its checks may only start now (a reopening starts them again where the workflow runs on it), so every wait for them starts over
- * from this read, never from its first life. Without this the clocks of that life (Rovara's push, or a person's head's first sighting) carried over, and a reopened pull request whose checks had not started yet read "No CI ran"
- * at once. Only the clocks are dropped (the push clock of a head Rovara pushed is set to this read), and not for a head whose row already settled "no CI" (`settledNoCiOf`: that answer stands until a check shows, with no flip back to waiting); everything else on the row is kept, and a later start can only make an
- * answer come later, never earlier. The stored item is not touched: it is what the write is conditioned on.
+ * A pull request that was closed and is open again on the SAME head (a person reopened it; reopening is a common way to start CI that never ran): its checks may only start now, so every wait for them starts over from this
+ * read, never from its first life. The clocks of that life (Rovara's push, or a person's head's first sighting) are dropped (the push clock of a head Rovara pushed is set to this read), and so is a "no CI" answer the head had
+ * settled: it reads "waiting on CI" again until a whole wait after the reopening has passed with nothing reported, so it is never ready or mergeable as "no CI" before that (owner review 2026-12-27). Everything else on the row
+ * is kept, and a later start can only make an answer come later, never earlier. The stored item is not touched: it is what the write is conditioned on.
  */
 export function afterReopening(prior: MergeTrackingItem | undefined, status: Pick<ChangeRequestStatus, "state" | "headRevision">, now: number): MergeTrackingItem | undefined {
-  if (prior === undefined || prior.state !== "closed" || status.state !== "open" || prior.headSha !== status.headRevision || settledNoCiOf(prior, status.headRevision)) return prior;
-  const { ciMissingSince: _missing, ciMarkedSince: _marked, ciEvalSince: _eval, ciUnreadableSince: _unreadable, ...rest } = prior; // eslint-disable-line @typescript-eslint/no-unused-vars -- the clocks start over on purpose
-  return { ...rest, ...(prior.headByRovara ? { lastRovaraPushAt: new Date(now).toISOString() } : {}) };
+  if (prior === undefined || prior.state !== "closed" || status.state !== "open" || prior.headSha !== status.headRevision) return prior;
+  const { ciMissingSince: _missing, ciMarkedSince: _marked, ciEvalSince: _eval, ciUnreadableSince: _unreadable, ciNoneReason: reason, ...rest } = prior; // eslint-disable-line @typescript-eslint/no-unused-vars -- the clocks start over on purpose
+  // The settled "no CI" answer (and the reason it kept) goes back to waiting; any other answer keeps the reason it had.
+  const answer: Partial<MergeTrackingItem> = settledNoCiOf(prior, status.headRevision) ? { ci: "pending" } : reason === undefined ? {} : { ciNoneReason: reason };
+  return { ...rest, ...answer, ...(prior.headByRovara ? { lastRovaraPushAt: new Date(now).toISOString() } : {}) };
 }
 
 /** The push clock the row holds, when it holds one. */
