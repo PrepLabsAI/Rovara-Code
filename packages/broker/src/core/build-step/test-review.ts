@@ -16,6 +16,7 @@ import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../
 import { kindLetsRowCount, reviewedKindsOf } from "../proof/row-kind.js";
 import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
+import { unreadableAskOf, type UnreadableNote } from "./unreadable-ask.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
 import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
@@ -104,6 +105,8 @@ export interface TestReviewInput {
   codeHasStartup?: boolean | undefined;
   /** EMULATOR 1213: the AWS services (keys: `s3`, `dynamodb`, `sqs`) Rovara local AWS provided to the checks. The reviewer is told, and a condition that only says one of them is there is Rovara's, not the test's (`providedConditionOf`). */
   providedServices?: readonly string[] | undefined;
+  /** OP-RULES 1227 (H2): told when a complete reply did not read (its length, how it ended, the kind of misread, how many requirements are asked again or stopped; never its text). Not kept anywhere. */
+  onUnreadable?: ((note: UnreadableNote) => void) | undefined;
   /** The task's own meter for a `code_review` call (`test-review-run.ts` `meterOf`, the same price and call-count rules as `tier-checks.ts` `meterFor("code_review")`). REQUIRED: a review is never made unmetered. */
   meter: (prompt: string) => Promise<TierMeterAnswer>;
 }
@@ -577,7 +580,23 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
   // A quoted condition line, and the startup coverage, are read from the test DIFF only (as before fix 4): never a line of the whole test file outside the hunks, which may be another, older test's setup (review of #2184: a
   // `delenv` in an existing test would read as the setup of a new test that never unsets anything), and never a line of a file the test only reads.
   // B1: a member line of a requirement to keep may come from the kept test files the reviewer was shown, and only in a review that was shown kept tests.
-  return outcomesOfReply(jsonIn(text), requirements, input.testDiff, input.codeHasStartup === true, input.providedServices, (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles);
+  const read = outcomesOfReply(jsonIn(text), requirements, input.testDiff, input.codeHasStartup === true, input.providedServices, (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles);
+  return withUnreadableReasked(read, text, requirements, entryCountsOf(requirements, input), input.onUnreadable);
+}
+
+/**
+ * OP-RULES 1227 (H2): a complete reply that did not read was final ("malformed", never asked again). For each requirement it read as malformed, it is now kept as `ANSWER_CUT` (asked once more: the one extra ask a cut answer has) where
+ * `unreadableAskOf` finds no "no" and none possible in what can be seen, and the final "malformed" otherwise (`outcomeAfterCut` keeps it as `ANSWER_CUT_AGAIN`: a distinct word, so only a `malformed` kept before this rule is read as asked once). Every readable answer is untouched. The note given to `onUnreadable` holds numbers and a word, never the text.
+ */
+export function withUnreadableReasked(answers: TestReviewAnswers, text: string, requirements: ReadonlyArray<{ id: string; plannedKind?: string | undefined }>, counts: (id: string, entry: unknown) => boolean, onUnreadable?: (note: UnreadableNote) => void): TestReviewAnswers {
+  const unreadable = requirements.filter((requirement) => { const outcome = answers[requirement.id]; return outcome?.ran === false && outcome.failure === "malformed"; });
+  if (unreadable.length === 0) return answers;
+  const { ask, misread } = unreadableAskOf(text, jsonIn(text), requirements.map((requirement) => requirement.id), unreadable, counts);
+  const kept = { ...answers };
+  for (const requirement of unreadable) if (ask[requirement.id] === "ask_again") kept[requirement.id] = { ran: false, failure: ANSWER_CUT };
+  const askAgain = unreadable.filter((requirement) => ask[requirement.id] === "ask_again").length;
+  onUnreadable?.({ length: text.length, stopReason: "complete", misread, askAgain, stopped: unreadable.length - askAgain });
+  return kept;
 }
 
 /**
@@ -589,17 +608,19 @@ export function reviewCountsFor(requirement: ReviewedRequirement, outcome: TestR
   return kindLetsRowCount({ id: requirement.id, kind: requirement.plannedKind }, reviewedKindsOf(Object.fromEntries([[testReviewKeyForRequirement("check", requirement.id), outcome]])));
 }
 
+/** Whether one complete entry of a reply, read on its own by the normal reader, would let its requirement count (`reviewCountsFor`): the one reading a cut answer (`cutAskOf`) and an unreadable one (`unreadableAskOf`) are both held to. */
+const entryCountsOf = (requirements: readonly ReviewedRequirement[], input: TestReviewInput) => (id: string, entry: unknown): boolean => {
+  const requirement = requirements.find((candidate) => candidate.id === id)!;
+  const keptFiles = (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles;
+  return reviewCountsFor(requirement, outcomesOfReply({ answers: [entry] }, [requirement], input.testDiff, input.codeHasStartup === true, input.providedServices, keptFiles)[id]);
+};
+
 /**
  * OP-CUT 1225: what a CUT answer keeps for each requirement of the call: `ANSWER_CUT` (asked once more) only for a requirement whose complete entry the normal reader reads, whole, as one that would count (`cutAskOf`), or that has
  * no entry yet; otherwise `ANSWER_CUT_AGAIN`, the final "couldn't check". Never a verdict, and never read by words.
  */
 function cutOutcomesOf(text: string, requirements: readonly ReviewedRequirement[], input: TestReviewInput): TestReviewAnswers {
-  const keptFiles = (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles;
-  const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), (id, entry) => {
-    const requirement = requirements.find((candidate) => candidate.id === id)!;
-    const outcome = outcomesOfReply({ answers: [entry] }, [requirement], input.testDiff, input.codeHasStartup === true, input.providedServices, keptFiles)[id];
-    return reviewCountsFor(requirement, outcome);
-  });
+  const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), entryCountsOf(requirements, input));
   return Object.fromEntries(requirements.map((requirement): [string, TestReviewOutcome] => [requirement.id, { ran: false, failure: ask[requirement.id] === "ask_again" ? ANSWER_CUT : ANSWER_CUT_AGAIN }]));
 }
 

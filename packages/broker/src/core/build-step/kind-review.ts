@@ -13,7 +13,8 @@
 import { oneLineReason, redactText, requirementKindOf, type PlanClaim, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, SENT_UNANSWERED, requirementChunksOf, type TestReviewAnswers } from "./test-review.js";
+import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, SENT_UNANSWERED, requirementChunksOf, withUnreadableReasked, type TestReviewAnswers } from "./test-review.js";
+import type { UnreadableNote } from "./unreadable-ask.js";
 import { cutAskOf } from "./test-review-cut-start.js";
 import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
@@ -45,6 +46,8 @@ export interface KindReviewInput {
   addedText: string;
   meter: (prompt: string) => Promise<TierMeterAnswer>;
   timeoutMs?: number | undefined;
+  /** OP-RULES 1227 (H2): told when a complete reply did not read (numbers and a word, never its text). */
+  onUnreadable?: ((note: UnreadableNote) => void) | undefined;
 }
 
 /** The fixed reason kept on the two questions this review does not ask (its answers are read only for `kind` and `checks`). */
@@ -86,7 +89,8 @@ export async function reviewKinds(input: KindReviewInput): Promise<TestReviewAns
   const answered = await Promise.all(requirementChunksOf(requirements).map(async (chunk): Promise<TestReviewAnswers> => {
     try {
       const text = await callWithDeadline(input.call, { model: input.model.model, prompt: kindReviewPrompt({ requirements: chunk, addedText: input.addedText }), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
-      return kindOutcomesOfReply(jsonIn(text), chunk);
+      // OP-RULES 1227 (H2): a complete reply that does not read is asked once more, unless it shows (or may hide) a "no" (`withUnreadableReasked`).
+      return withUnreadableReasked(kindOutcomesOfReply(jsonIn(text), chunk), text, chunk, kindEntryCountsOf(chunk), input.onUnreadable);
     } catch (error) {
       // OP-RULES 1227 (H1): a cut answer is handled as the test review and the page review handle it (`cutAskOf`, one mechanism): never read as a malformed reply, asked once more only where what is visible could still confirm the kind.
       if (error instanceof TierReviewAnswerCut) return kindCutOutcomesOf(error.text, chunk);
@@ -100,15 +104,18 @@ export async function reviewKinds(input: KindReviewInput): Promise<TestReviewAns
 const kindEntryCounts = (requirement: KindReviewedRequirement, outcome: TestReviewOutcome | undefined): boolean =>
   outcome?.ran === true && outcome.verdict.kind === requirement.plannedKind && (requirement.plannedKind !== "file-text" || outcome.verdict.checks.pass);
 
+/** One complete entry of a reply, read on its own by the normal reader: whether it would confirm its row's kind (the one reading a cut and an unreadable reply are both held to). */
+const kindEntryCountsOf = (requirements: readonly KindReviewedRequirement[]) => (id: string, entry: unknown): boolean => {
+  const requirement = requirements.find((candidate) => candidate.id === id)!;
+  return kindEntryCounts(requirement, kindOutcomesOfReply({ answers: [entry] }, [requirement])[id]);
+};
+
 /**
  * OP-RULES 1227 (H1): what a CUT answer keeps for each requirement of the call: `ANSWER_CUT` (asked once more) only where `cutAskOf` allows it (the start is the format, and every complete entry the normal reader reads, whole, would confirm
  * its row's kind), otherwise `ANSWER_CUT_AGAIN`, the final "couldn't check". Never a verdict.
  */
 export function kindCutOutcomesOf(text: string, requirements: readonly KindReviewedRequirement[]): TestReviewAnswers {
-  const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), (id, entry) => {
-    const requirement = requirements.find((candidate) => candidate.id === id)!;
-    return kindEntryCounts(requirement, kindOutcomesOfReply({ answers: [entry] }, [requirement])[id]);
-  });
+  const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), kindEntryCountsOf(requirements));
   return allOfEach(requirements, (requirement) => ({ ran: false, failure: ask[requirement.id] === "ask_again" ? ANSWER_CUT : ANSWER_CUT_AGAIN }));
 }
 

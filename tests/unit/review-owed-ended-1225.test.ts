@@ -82,7 +82,7 @@ describe("a finished task whose test review was never asked", () => {
     expect(s.summary.requirements.some((requirement) => requirement.reviewPending === true)).toBe(false);
   });
 
-  it.each([["an outage whose attempts are used", { ran: false as const, failure: "cap" }, 3, "review_not_checked"], ["a final malformed answer", { ran: false as const, failure: "malformed" }, 1, "review_not_checked"], ["a review that failed", ran("behaviour", false), 1, "review_failed"]] as const)("%s keeps its reason on a finished task", async (_label, outcome, attempts, reason) => {
+  it.each([["an outage whose attempts are used", { ran: false as const, failure: "cap" }, 3, "review_not_checked"], ["a final malformed answer", { ran: false as const, failure: "malformed" }, 2, "review_not_checked"], ["a review that failed", ran("behaviour", false), 1, "review_failed"]] as const)("%s keeps its reason on a finished task", async (_label, outcome, attempts, reason) => {
     const w = await world(answersFine, { shape: { checks: 1, tree: "flat", tag: "behaviour", page: false }, prState: "MERGED" });
     for (const id of ["1", "1.1", "1.2"]) await w.keep(keyOf(id, "proposed-1"), id, outcome, attempts);
     const open = await world(answersFine, { shape: { checks: 1, tree: "flat", tag: "behaviour", page: false } });

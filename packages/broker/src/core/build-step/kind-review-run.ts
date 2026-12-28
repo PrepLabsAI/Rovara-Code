@@ -156,5 +156,5 @@ async function kindAnswersOf(paying: TaskFlowDeps, task: TaskRecord, at: { askin
   if (call === undefined) return all("no_reviewer");
   if (paying.tierReviewMeter === undefined) return all("no_meter");
   if (checking === undefined) return all("no_model");
-  return reviewKinds({ call, model: checking, requirements: at.asking, addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length) }).catch(() => all("review_error"));
+  return reviewKinds({ call, model: checking, requirements: at.asking, addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length), onUnreadable: (note) => { log(paying, { event: "kind_review.unreadable", taskId: task.taskId, ...note }); } }).catch(() => all("review_error"));
 }
