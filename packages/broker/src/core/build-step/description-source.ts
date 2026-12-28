@@ -16,13 +16,13 @@ import type { WorkflowSnapshot } from "@agentx/contracts";
 /** The digest the pull request's record keeps of a text (the texts Rovara wrote, and the text a source says it is of). */
 export const bodyDigestOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
-/** What the proof reads, as far as a text can be greener or less green than it: `reading` is the digest of every requirement's reading, `proven` the ids of those the proof counts as proven. */
-export type ProofReading = { reading: string; proven: string[] };
+/** What the proof reads, as far as a text can be greener or less green than it: `reading` is the digest of every requirement's reading, `ids` every requirement it reads, `proven` the ids of those the proof counts as proven. */
+export type ProofReading = { reading: string; ids: string[]; proven: string[] };
 
 /** What a text was written from: the reading, and `of`, the digest of the text itself (a text changed by a writer that kept no source reads as having none). */
 export type TextSource = ProofReading & { of: string };
 
-export const textSourceOf = (reading: ProofReading, body: string): TextSource => ({ of: bodyDigestOf(body), reading: reading.reading, proven: [...reading.proven] });
+export const textSourceOf = (reading: ProofReading, body: string): TextSource => ({ of: bodyDigestOf(body), reading: reading.reading, ids: [...reading.ids], proven: [...reading.proven] });
 
 /**
  * What the proof reads of the task's requirements for the description, from the same call the description's own Proof table is made by (`proofParts`): the state of each requirement (proven, or the state the record shows for it, its result and the reason code the rule gave),
@@ -32,7 +32,7 @@ export function proofReadingOf(workflow: WorkflowSnapshot, proof: ProofContext |
   const parts = proofParts(workflow, proof, files);
   if (parts?.stale === true) return undefined;
   const rows = (parts?.table.rows ?? []).map((row): [string, string] => [row.claimId, parts?.provenIds?.has(row.claimId) === true ? "proven" : `${parts?.reading?.get(row.claimId)?.state ?? "unread"}:${row.result}:${row.ruleVerdict?.reason ?? ""}`]);
-  return { reading: createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 32), proven: rows.filter(([, state]) => state === "proven").map(([id]) => id) };
+  return { reading: createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 32), ids: rows.map(([id]) => id), proven: rows.filter(([, state]) => state === "proven").map(([id]) => id) };
 }
 
 /** What was marked for one pull request's text, kept on the verified row (`descriptionFollow`, by pull request number): the reading it was marked for, and when the last marks that are not a correction were made. */
@@ -53,14 +53,21 @@ export const FOLLOW_WINDOW_MS = 60 * 60_000;
  * text must never stay greener than the proof), and it is followed only after a text that was made greener, which is itself slowed; so the turns are at most `FOLLOW_GREENER_MAX` an hour, and end when the older release does. A text with no
  * source (written before this release, or by a release that keeps none) is marked once for each reading: it is not slowed, for the rewrite gives it one, and a release that keeps none never marks.
  */
-export function followDecision(record: { body: string; textFrom?: TextSource | undefined }, reading: ProofReading, marked: FollowMark | undefined, nowMs: number): { mark: true; greener: boolean } | { mark: false; why: "same" | "marked" | "slowed" } {
+export function followDecision(record: { body: string; textFrom?: TextSource | undefined }, reading: ProofReading, marked: FollowMark | undefined, nowMs: number, pending: boolean): { mark: true; greener: boolean } | { mark: false; why: "same" | "marked" | "slowed" } {
   const source = record.textFrom?.of === bodyDigestOf(record.body) ? record.textFrom : undefined;
   if (source?.reading === reading.reading) return { mark: false, why: "same" };
-  // A source that is there (this release wrote the text) and a mark for this very reading: the retry is on it, or gave up on it. No source (an older release changed the text since) is owed a look, whatever was marked.
-  if (source !== undefined && marked?.for === reading.reading) return { mark: false, why: "marked" };
-  if (source === undefined || source.proven.some((id) => !reading.proven.includes(id))) return { mark: true, greener: false };
+  // A source that is there (this release wrote the text), a mark for this very reading, and the text still owed (its number is in the row's `descriptionPending`, the retry is on it or gave up on it). A mark whose number was cleared since
+  // (a pass that was cut, a settle that wrote nothing) says nothing of this text: it is looked at again. No source (an older release changed the text since) is owed a look, whatever was marked.
+  if (source !== undefined && pending && marked?.for === reading.reading) return { mark: false, why: "marked" };
+  if (source === undefined || claimsMoreThanProven(source, reading)) return { mark: true, greener: false };
   const recent = (marked?.at ?? []).filter((at) => nowMs - at < FOLLOW_WINDOW_MS);
   return recent.length >= FOLLOW_GREENER_MAX ? { mark: false, why: "slowed" } : { mark: true, greener: true };
+}
+
+/** Whether the text says more is proven than the proof reads now: a requirement it counted as proven that is not, or one it never counted (added since) that is not proven. A source that does not say which requirements it read says so too. */
+function claimsMoreThanProven(source: TextSource, reading: ProofReading): boolean {
+  const known = new Set<string>(source.ids ?? []);
+  return source.ids === undefined || reading.ids.some((id) => !reading.proven.includes(id) && (source.proven.includes(id) || !known.has(id)));
 }
 
 /** The marks of a pull request after one more: the reading it is marked for, and (for a text made greener) the times of the last marks of that kind. */

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { change, when } from "@agentx/contracts";
 import { answersFine, CODE, FILES, HEAD, world, type Shape, type World } from "../support/review-owed-world-1225.js";
 import { twoRepos } from "../support/review-owed-repos-1225.js";
-import { DESCRIPTION_TRIES_MAX, verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { DESCRIPTION_TRIES_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { followDecision, followMarkAfter, FOLLOW_GREENER_MAX, FOLLOW_WINDOW_MS, bodyDigestOf, textSourceOf } from "../../packages/broker/src/core/build-step/description-source.js";
 import { proofReadingOf } from "../../packages/broker/src/core/build-step/description-source.js";
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
@@ -218,6 +218,145 @@ describe("one repository: the text follows the proof in both directions, with no
   });
 });
 
+describe("a mark is only as good as its text is still owed, and a source only as good as the text it was stamped on", () => {
+  /** The retry is cut for as long as `cut` says (the project cannot be read), as a pass that ran out of time would be. */
+  const cutting = (w: World) => {
+    const projects = (w.deps as unknown as { projects: { revision: () => Promise<unknown> } }).projects;
+    const good = projects.revision;
+    return { cut: () => { projects.revision = async () => { throw new Error("the pass was cut"); }; }, mend: () => { projects.revision = good; } };
+  };
+  it("a pass cut after the mark, and a later pass that cleared the owed number, do not leave the text on its old reading for good", async () => {
+    const w = await settledWorld();
+    const host = await oneRepo(w);
+    await ticks(w, 3);
+    const retry = cutting(w);
+    retry.cut();
+    w.setPage("fail");
+    await ticks(w, 1);
+    // The mark is kept (the number is owed), and nothing was written.
+    expect((await rowOf(w))["descriptionPending"]).toEqual([1]);
+    expect(proven(host.body)).toBe(true);
+    // While it stays cut, the same reading is not marked again: no write to the row, no fresh tries each pass.
+    expect(await w.writesDuring(() => ticks(w, 3))).toBe(0);
+    retry.mend();
+    // Something cleared the number without writing the text (the mark still names this reading).
+    await w.store.update({ key: verifiedFilesKey(w.workspace, CODE.digest), ops: [change.set("descriptionPending", [])], condition: when.present() });
+    await ticks(w, 2);
+    expect(lessProven(host.body)).toBe(true);
+  });
+  it("a mark resets the tries to none (a text whose tries were used up gets a fresh round for a new reading)", async () => {
+    const w = await settledWorld();
+    const host = await oneRepo(w);
+    await ticks(w, 3);
+    host.failWrites = true;
+    w.setPage("fail");
+    await ticks(w, DESCRIPTION_TRIES_MAX + 2);
+    expect(Number((await rowOf(w))["descriptionTries"])).toBe(DESCRIPTION_TRIES_MAX);
+    // The retry is cut, so only the mark's own write to the row can have changed the count.
+    cutting(w).cut();
+    w.setPage("pass");
+    await ticks(w, 1);
+    expect(Number((await rowOf(w))["descriptionTries"])).toBe(0);
+    expect((await rowOf(w))["descriptionPending"]).toEqual([1]);
+  });
+  /** Runs `act` once, right after the store took an update whose operations say `what`: another server's write in between. */
+  const afterUpdateSaying = (w: World, what: string, act: () => Promise<unknown>) => {
+    const store = w.store as unknown as { update: (input: { ops: unknown[] }) => Promise<unknown> };
+    const original = store.update.bind(store);
+    let done = false;
+    store.update = async (input) => {
+      const text = JSON.stringify(input.ops);
+      if (done || !text.includes(what)) return await original(input);
+      done = true;
+      const result = await original(input);
+      await act();
+      return result;
+    };
+  };
+  const OTHER = "Another server's text.";
+  const recordOf = async (w: World) => (await w.store.get(pullRequestRecordKey(w.workspace, "fx-web", 1)))!;
+  it("another server's write between our change of the text and our look at it is not stamped with our reading", async () => {
+    const w = await settledWorld();
+    await oneRepo(w);
+    await ticks(w, 3);
+    afterUpdateSaying(w, "textOwedAt", () => w.store.update({ key: pullRequestRecordKey(w.workspace, "fx-web", 1), ops: [change.set("body", OTHER)], condition: when.present() }));
+    w.setPage("fail");
+    await ticks(w, 1);
+    const record = await recordOf(w);
+    expect(record["body"]).toBe(OTHER);
+    expect((record["textFrom"] as { of?: string } | undefined)?.of === bodyDigestOf(OTHER)).toBe(false);
+  });
+  it("another server's source, stamped between our check and our stamp, is not overwritten by ours", async () => {
+    const w = await settledWorld();
+    await oneRepo(w);
+    await ticks(w, 3);
+    // The look at the record, our check of it and our stamp come one after the other; the other server's change of the text AND its source lands just before the stamp.
+    const theirs = { of: bodyDigestOf(OTHER), reading: "theirs", ids: ["1"], proven: [] as string[] };
+    const store = w.store as unknown as { update: (input: { ops: unknown[] }) => Promise<unknown> };
+    const original = store.update.bind(store);
+    store.update = async (input) => {
+      if (!JSON.stringify(input.ops).includes("textFrom")) return await original(input);
+      await original({ key: pullRequestRecordKey(w.workspace, "fx-web", 1), ops: [change.set("body", OTHER), change.set("textFrom", theirs)], condition: when.present() } as never);
+      return await original(input);
+    };
+    w.setPage("fail");
+    await ticks(w, 1);
+    const record = await recordOf(w);
+    expect(record["body"]).toBe(OTHER);
+    expect(record["textFrom"]).toEqual(theirs);
+  });
+});
+
+describe("the proof is gathered once a pass", () => {
+  const gatherings = (w: World) => {
+    const designReview = (w.deps as unknown as { designReview: { proofContext: () => Promise<unknown> } }).designReview;
+    const original = designReview.proofContext;
+    const count = { n: 0 };
+    designReview.proofContext = async () => { count.n += 1; return await original(); };
+    return count;
+  };
+  it("a pass that finds nothing new, a pass that marks and writes, and a pass that retries each read it once", async () => {
+    const w = await settledWorld();
+    await oneRepo(w);
+    await ticks(w, 3);
+    const count = gatherings(w);
+    await ticks(w, 1);
+    expect(count.n).toBe(1);
+    w.setPage("fail");
+    count.n = 0;
+    await ticks(w, 1);
+    expect(count.n).toBe(1);
+    // A text still owed from an earlier pass (the host refused): the retry reads the same gathering.
+    const refusing = await oneRepo(w);
+    refusing.failWrites = true;
+    w.setPage("pass");
+    await ticks(w, 1);
+    count.n = 0;
+    await ticks(w, 1);
+    expect(count.n).toBe(1);
+  });
+  it("a gathering that failed is not kept: the next read in the same pass makes it again", async () => {
+    const w = await settledWorld();
+    const host = await oneRepo(w);
+    await ticks(w, 3);
+    const deps = w.deps as unknown as { secondReview?: { prLines: () => string[] } };
+    let calls = 0;
+    deps.secondReview = { prLines: () => { calls += 1; if (calls === 1) throw new Error("a record of the proof could not be read"); return []; } };
+    w.setPage("fail");
+    await w.mergeJob();
+    expect(calls).toBeGreaterThan(1);
+    expect(lessProven(host.body)).toBe(true);
+  });
+  it("the publication's pass asks an owed review and writes the text from the proof as it reads after it", async () => {
+    const w = await world(answersFine, { shape: PAGE });
+    const host = await oneRepo(w);
+    await verifyPublishedChanges(w.deps, w.task as never, undefined, {});
+    await verifyPublishedChanges(w.deps, w.task as never, undefined, {});
+    expect(w.calls.review).toBeGreaterThan(0);
+    expect(proven(host.body)).toBe(true);
+  });
+});
+
 describe("several repositories: each open pull request's text follows the proof; one that ended is left", () => {
   it("both directions, in both repositories, and a merged one is not written", async () => {
     const w = await world(answersFine, { shape: PAGE });
@@ -271,47 +410,54 @@ describe("the reading of the proof", () => {
 });
 
 describe("two servers of different releases side by side do not take turns for ever", () => {
-  const source = (reading: string, proven: string[], body: string) => ({ body, textFrom: textSourceOf({ reading, proven }, body) });
+  const IDS = ["1", "2"];
+  const read = (reading: string, proven: string[], ids = IDS) => ({ reading, ids, proven });
+  const source = (reading: string, proven: string[], body: string, ids = IDS) => ({ body, textFrom: textSourceOf(read(reading, proven, ids), body) });
   it("a text that claims what the proof no longer proves is always followed", () => {
     const record = source("a", ["1", "2"], "text");
-    for (let round = 0; round < 10; round += 1) expect(followDecision(record, { reading: "b", proven: ["1"] }, undefined, round)).toEqual({ mark: true, greener: false });
+    for (let round = 0; round < 10; round += 1) expect(followDecision(record, read("b", ["1"]), { for: "x", at: [0, 1, 2] }, round, true)).toEqual({ mark: true, greener: false });
+  });
+  it("a requirement added since that is not proven is a text greener than the proof: followed at once, never slowed", () => {
+    const record = source("a", ["1", "2"], "text");
+    const busy = { for: "x", at: [10, 20, 30] };
+    expect(followDecision(record, read("b", ["1", "2"], ["1", "2", "3"]), busy, 40, true)).toEqual({ mark: true, greener: false });
+    // The same reading with the new requirement proven, or with nothing added, is a text that falls short of the proof: slowed.
+    expect(followDecision(record, read("b", ["1", "2", "3"], ["1", "2", "3"]), busy, 40, true)).toEqual({ mark: false, why: "slowed" });
+    expect(followDecision(source("a", ["1"], "text"), read("b", ["1", "2"]), busy, 40, true)).toEqual({ mark: false, why: "slowed" });
+    // A requirement the text already counted as not proven, still not proven: nothing it claims is more than the proof reads.
+    expect(followDecision(source("a", ["1"], "text"), read("b", ["1"]), busy, 40, true)).toEqual({ mark: false, why: "slowed" });
+    // A source that does not say which requirements it read is not trusted to be short of the proof.
+    expect(followDecision({ body: "text", textFrom: { of: bodyDigestOf("text"), reading: "a", proven: ["1", "2"] } as never }, read("b", ["1", "2"]), busy, 40, true)).toEqual({ mark: true, greener: false });
   });
   it("a text that would become greener is marked at most FOLLOW_GREENER_MAX times an hour, and the same reading is not marked twice", () => {
     const record = source("a", ["1"], "text");
-    const greener = { reading: "b", proven: ["1", "2"] };
+    const greener = read("b", ["1", "2"]);
     let marked = undefined as ReturnType<typeof followMarkAfter> | undefined;
     let count = 0;
     for (let round = 0; round < 10; round += 1) {
       // The two releases alternate their readings: each one's rewrite reads as a difference to the other.
-      const reading = { reading: `r${String(round)}`, proven: ["1", "2"] };
-      const decision = followDecision(record, reading, marked, round * 1000);
+      const reading = read(`r${String(round)}`, ["1", "2"]);
+      const decision = followDecision(record, reading, marked, round * 1000, true);
       if (decision.mark) { count += 1; marked = followMarkAfter(marked, reading, decision, round * 1000); }
     }
     expect(count).toBe(3);
     expect(FOLLOW_GREENER_MAX).toBe(3);
-    expect(followDecision(record, greener, { for: "b", at: [] }, 0)).toEqual({ mark: false, why: "marked" });
+    expect(followDecision(record, greener, { for: "b", at: [] }, 0, true)).toEqual({ mark: false, why: "marked" });
     // A text another writer changed since (no source that is of it) is owed a look, whatever was marked.
-    expect(followDecision({ body: "other", textFrom: record.textFrom }, greener, { for: "b", at: [] }, 0)).toEqual({ mark: true, greener: false });
+    expect(followDecision({ body: "other", textFrom: record.textFrom }, greener, { for: "b", at: [] }, 0, true)).toEqual({ mark: true, greener: false });
     // An hour later it may be followed again.
-    expect(followDecision(record, { reading: "late", proven: ["1", "2"] }, marked, FOLLOW_WINDOW_MS + 10_000)).toMatchObject({ mark: true });
+    expect(followDecision(record, read("late", ["1", "2"]), marked, FOLLOW_WINDOW_MS + 10_000, true)).toMatchObject({ mark: true });
+  });
+  it("a mark counts only while its text is still owed: once the number left the row's list without the text written, the reading is looked at again", () => {
+    const record = source("a", ["1"], "text");
+    const reading = read("b", ["1", "2"]);
+    expect(followDecision(record, reading, { for: "b", at: [] }, 0, true)).toEqual({ mark: false, why: "marked" });
+    expect(followDecision(record, reading, { for: "b", at: [] }, 0, false)).toEqual({ mark: true, greener: true });
   });
   it("a text with no recorded source, or whose source is of other words, is marked; one written from this very reading is not", () => {
-    const reading = { reading: "a", proven: ["1"] };
-    expect(followDecision({ body: "text" }, reading, undefined, 0)).toEqual({ mark: true, greener: false });
-    expect(followDecision({ body: "changed", textFrom: textSourceOf(reading, "text") }, reading, undefined, 0)).toEqual({ mark: true, greener: false });
-    expect(followDecision({ body: "text", textFrom: textSourceOf(reading, "text") }, reading, undefined, 0)).toEqual({ mark: false, why: "same" });
-  });
-});
-
-describe("no new field in a stored schema", () => {
-  it("the source rides on the loose pull request record, and the marks on the loose verified row", async () => {
-    const w = await settledWorld();
-    await oneRepo(w);
-    await ticks(w, 3);
-    w.setPage("fail");
-    await ticks(w, 3);
-    const record = await w.store.get(pullRequestRecordKey(w.workspace, "fx-web", 1));
-    expect(Object.keys(record?.["textFrom"] as object).sort()).toEqual(["of", "proven", "reading"]);
-    expect(Object.keys((await rowOf(w))["descriptionFollow"] as object)).toEqual(["1"]);
+    const reading = read("a", ["1"]);
+    expect(followDecision({ body: "text" }, reading, undefined, 0, false)).toEqual({ mark: true, greener: false });
+    expect(followDecision({ body: "changed", textFrom: textSourceOf(reading, "text") }, reading, undefined, 0, false)).toEqual({ mark: true, greener: false });
+    expect(followDecision({ body: "text", textFrom: textSourceOf(reading, "text") }, reading, undefined, 0, false)).toEqual({ mark: false, why: "same" });
   });
 });
