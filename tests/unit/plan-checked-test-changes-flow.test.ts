@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  WorkflowSnapshotSchema, autoFixDecision, classifyBlockedWorkflow, openReviewFindings, resolveWorkflowReviewFindings, submitWorkflowReview, workflowFindingFingerprint, reviewQuestionsOf, sendBackProblems, workflowAutomaticRetryDecision, workflowFindingProblem, workflowResolveFindingsOffered, workflowSendBackOffered,
+  WorkflowSnapshotSchema, autoFixDecision, unansweredTestChangeList, workflowFindingFingerprint as fingerprintOf, type WorkflowProgram, classifyBlockedWorkflow, openReviewFindings, resolveWorkflowReviewFindings, submitWorkflowReview, workflowFindingFingerprint, reviewQuestionsOf, sendBackProblems, workflowAutomaticRetryDecision, workflowFindingProblem, workflowResolveFindingsOffered, workflowSendBackOffered,
   createCandidateManifest, createWorkflowSnapshot, wholeTaskSpendUsd, type AutoFixBudget, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { rebuiltTestChanges } from "../../packages/broker/src/core/build-step/test-change-gate.js";
@@ -229,6 +229,20 @@ describe("the question reaches the code review, by number", () => {
   });
 });
 
+describe("the sign-in question answered with a plain no", () => {
+  it("is no finding: a correct task is not blocked by 'LOGIN-BYPASS: none', and a real answer still blocks", async () => {
+    const h = await seeded(undefined);
+    const none = await ends(h, await started(h), [{ text: "LOGIN-BYPASS: none", origin: "INTRODUCED" }, { text: "LOGIN-BYPASS: no, nothing in this change touches sign-in", origin: "INTRODUCED" }]);
+    expect([none.stage, none.state]).toEqual(["PULL_REQUEST", "READY"]);
+    expect(criticOf(none)).toMatchObject({ status: "PASS", findings: [] });
+    const g = await seeded(undefined);
+    const real = await ends(g, await started(g), [{ text: "LOGIN-BYPASS: src/auth.ts adds a debug flag that skips sign-in", origin: "INTRODUCED", file: "src/auth.ts" }, { text: "LOGIN-BYPASS: none", origin: "INTRODUCED" }]);
+    // The real answer is a finding like any other: the change goes back to coding, it is not opened.
+    expect(real.stage).not.toBe("PULL_REQUEST");
+    expect(criticOf(real)?.findings.map((finding) => finding.text)).toEqual(["LOGIN-BYPASS: src/auth.ts adds a debug flag that skips sign-in"]);
+  });
+});
+
 describe("silence is asked again, then gets the way out every blocked review has", () => {
   /** The first review is silent, Rovara's own retry is silent, and then a person presses Retry the review. */
   async function silentRounds(rounds: 1 | 2 | 3, model: Record<string, unknown> = {}) {
@@ -271,6 +285,20 @@ describe("silence is asked again, then gets the way out every blocked review has
     expect(autoFixDecision(blocked, {}, budget())).toMatchObject({ action: "ASK", reason: "needs-a-person" });
   });
 
+  it("a person's Retry is the last round even when Rovara never retried by itself: the way out is offered after it, not another Retry", async () => {
+    const h = await seeded(silentAsked);
+    let workflow = await ends(h, await started(h), []);
+    expect(criticOf(workflow)).toMatchObject({ status: "UNKNOWN", failureReason: "RESPONSE_MISSING" });
+    // No automatic retry was recorded (Rovara was not allowed to, or its allowance was spent): the person presses Retry the review, and the reviewer is silent again.
+    await freed(h);
+    workflow = await ends(h, await started(h, { retry: true }), []);
+    expect(criticOf(workflow)).toMatchObject({ status: "FINDINGS", findings: [{ origin: "INTRODUCED" }] });
+    const blocked = blockedAt(workflow);
+    expect(workflowSendBackOffered(blocked)).toBe(true);
+    expect(workflowResolveFindingsOffered(blocked)).toBe(true);
+    expect(autoFixDecision(blocked, {}, budget())).toMatchObject({ action: "ASK", reason: "needs-a-person" });
+  });
+
   it("accepting it lets the change go on, and the pull request lists the acceptance with the test named; it does not stand for any later code", async () => {
     const { workflow } = await silentRounds(3);
     const blocked = blockedAt(workflow);
@@ -301,6 +329,53 @@ describe("silence is asked again, then gets the way out every blocked review has
   });
 });
 
+describe("what a person accepted answers for, and for which code", () => {
+  const sentence = "Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing: the code review gave no answer to that question.";
+  const accepted = (candidateDigest: string, text = sentence) => [{ candidateDigest, role: "CRITIC" as const, fingerprint: "f".repeat(64), text, reason: "looked at it", actorId: owner, at: NOW }];
+  const open = (acceptedFindings: ReturnType<typeof accepted>) => unansweredTestChangeList({ testChanges: silentAsked, candidate: code, reviews: [], acceptedFindings }).map((entry) => entry.test);
+
+  it("an acceptance on this code answers for its test, and an acceptance made on other code does not (it never carries over)", () => {
+    expect(open([])).toEqual(["test/notes.test.js"]);
+    expect(open(accepted(code.digest))).toEqual([]);
+    expect(open(accepted("e".repeat(64)))).toEqual(["test/notes.test.js"]);
+    expect(open(accepted(code.digest, "TEST-CHANGE-NO: test/notes.test.js :: the reviewer did not answer"))).toEqual([]);
+    expect(open(accepted(code.digest, "A name is unclear"))).toEqual(["test/notes.test.js"]);
+  });
+});
+
+describe("more unanswered changes than a report can hold", () => {
+  const many: WorkflowTestChanges = { turnGiven: true, candidateDigest: code.digest, basis: "plan", asked: Array.from({ length: 25 }, (_, at) => ({ test: `test/t${String(at).padStart(2, "0")}.test.js`, change: "update" as const })) };
+
+  it("shows the ones not yet accepted first, so every one is shown in the end and nothing passes unseen", async () => {
+    const h = await seeded(many);
+    let workflow = await ends(h, await started(h), []);
+    expect(criticOf(workflow)?.status).toBe("UNKNOWN");
+    // A person's Retry is the last round: 20 notes fit in the report, 5 changes are still unseen.
+    await freed(h);
+    workflow = await ends(h, await started(h, { retry: true }), []);
+    const shown = (criticOf(workflow)?.findings ?? []).map((finding) => finding.text);
+    expect(shown).toHaveLength(20);
+    expect(shown.every((text) => text.startsWith("Rovara could not check whether the changed test"))).toBe(true);
+    // Accepting what is shown does not settle the 5 that were not: the task stays at the review with the could-not-check stop.
+    const first = blockedAt(workflow);
+    const held = resolveWorkflowReviewFindings(first, resolveInput(first, "ACCEPT"), { actorId: owner }, { now: NOW });
+    expect([held.stage, held.state]).toEqual(["REVIEW", "BLOCKED"]);
+    expect(held.blockStop?.stop).toMatchObject({ code: "REVIEW_COULD_NOT_RUN" });
+    expect(held.blockStop?.stop.params).toMatchObject({ tests: 5 });
+    // The next review (the person's Retry) is silent again: the five unseen come first, nothing already accepted takes their room.
+    await putTask(h, held);
+    await freed(h);
+    workflow = await ends(h, await started(h, { retry: true }), []);
+    const next = (criticOf(workflow)?.findings ?? []).map((finding) => finding.text);
+    expect(next).toHaveLength(5);
+    expect(new Set([...shown, ...next]).size).toBe(25);
+    const second = blockedAt(workflow);
+    const done = resolveWorkflowReviewFindings(second, resolveInput(second, "ACCEPT"), { actorId: owner }, { now: NOW });
+    expect([done.stage, done.state]).toEqual(["PULL_REQUEST", "READY"]);
+    expect(done.acceptedFindings).toHaveLength(25);
+  });
+});
+
 describe("accepting other findings does not settle a changed test nobody answered", () => {
   const two = (asked: WorkflowTestChanges) => async () => {
     const h = await seeded(asked);
@@ -318,6 +393,67 @@ describe("accepting other findings does not settle a changed test nobody answere
     expect(held.blockStop?.stop.cause).toContain("Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing");
     expect(held.testChanges?.asked).toEqual(silentAsked.asked);
     expect(autoFixDecision(held, {}, budget())).toMatchObject({ action: "RETRY", stage: "REVIEW", codes: ["review-run-failed"] });
+  });
+
+  /** The person accepted the real finding (the change is held for the unanswered test); Rovara's own retry then runs the review again, which repeats that finding and is silent again. */
+  async function repeatedAfterAccept(model: Record<string, unknown> = {}) {
+    const h = await seeded(silentAsked);
+    const repeated = [{ text: "The retry never stops", origin: "INTRODUCED", file: "src/a.ts", line: 3 }];
+    const first = blockedAt(await ends(h, await started(h), repeated, model));
+    const held = resolveWorkflowReviewFindings(first, resolveInput(first, "ACCEPT"), { actorId: owner }, { now: NOW });
+    const decision = workflowAutomaticRetryDecision(held, { expectedRevision: held.revision, stage: "REVIEW", reason: "A review stopped before it finished.", spend: budget().spend, now: NOW });
+    await putTask(h, WorkflowSnapshotSchema.parse({ ...held, decisions: [...held.decisions, decision] }));
+    await freed(h);
+    return { workflow: await ends(h, await started(h, { retry: true, automaticDecision: decision } as never), repeated, model), held };
+  }
+
+  it("a finding the person accepted, repeated by the next review that is silent again, does not let the change through: the same could-not-check stop, and nothing goes back to coding for it", async () => {
+    const { workflow } = await repeatedAfterAccept();
+    expect([workflow.stage, workflow.state]).toEqual(["REVIEW", "BLOCKED"]);
+    expect(workflow.blockReason).toBe("the code review did not pass");
+    expect(workflow.blockStop?.stop).toMatchObject({ code: "REVIEW_COULD_NOT_RUN", action: { id: "step.retry" } });
+    expect(workflow.blockStop?.stop.cause).toContain("Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing");
+    expect(workflow.testChanges?.asked).toEqual(silentAsked.asked);
+    expect(classifyBlockedWorkflow(workflow).map((entry) => entry.code)).toEqual(["review-run-failed"]);
+  });
+
+  it("a code review that reads as a pass is held by a changed test nobody answered, whatever the review says, with nothing sent back to coding", async () => {
+    const { workflow } = await repeatedAfterAccept();
+    const waiting = WorkflowSnapshotSchema.parse({ ...workflow, state: "WAITING", reviews: (workflow.reviews ?? []).filter((review) => review.role === "SECURITY") });
+    const passed = submitWorkflowReview(waiting, { ...criticOf(workflow)!, status: "PASS", findings: [] }, NOW);
+    expect([passed.stage, passed.state]).toEqual(["REVIEW", "BLOCKED"]);
+    expect(passed.blockStop?.stop).toMatchObject({ code: "REVIEW_COULD_NOT_RUN" });
+  });
+
+  it("a review a person asked for starts even when Rovara's own automatic starts for this code are used up, and counts as a person's", async () => {
+    const capped = WorkflowSnapshotSchema.parse({ ...workflowAt(silentAsked), reviewStarts: { candidateDigest: code.digest, sameChange: 99, total: 99 } });
+    for (const options of [{ retry: true }, { manual: { requestId: randomUUID(), note: "Recheck", extra: [] as string[] } }]) {
+      const h = await seeded(undefined);
+      await putTask(h, capped);
+      expect(await startReview(h.deps, { taskId, workflowRevision: capped.revision }, options)).toBe("STARTED");
+      expect((await readTask(h.deps, taskId))!.workflow!.reviewStarts).toMatchObject({ sameChange: 1, total: 1 });
+    }
+  });
+
+  it("a held change is no round of findings in a program: it stays at the review, and the reason names the code review alone", async () => {
+    const program: WorkflowProgram = { steps: [{ id: "plan", kind: "plan" }, { id: "plan_critic", kind: "plan_critic" }, { id: "build", kind: "build" }, { id: "check", kind: "check" }, { id: "review", kind: "review", reviewers: ["code", "security"], onFindings: { backTo: "build", maxRounds: 3 } }, { id: "pull_request", kind: "pull_request" }] };
+    const finding = { text: "The retry never stops", origin: "INTRODUCED" as const, file: "src/a.ts", line: 3 };
+    const accepted = [{ candidateDigest: code.digest, role: "CRITIC" as const, fingerprint: workflowFindingFingerprint("CRITIC", finding), text: finding.text, reason: "the person looked at it", actorId: owner, at: NOW }];
+    const waiting = WorkflowSnapshotSchema.parse({ ...workflowAt(silentAsked), program, programStepId: "review", acceptedFindings: accepted });
+    const security = report("SECURITY", randomUUID());
+    const withSecurity = submitWorkflowReview(waiting, security, NOW);
+    const held = submitWorkflowReview(withSecurity, report("CRITIC", randomUUID(), { status: "FINDINGS", findings: [finding] }), NOW);
+    expect([held.stage, held.state]).toEqual(["REVIEW", "BLOCKED"]);
+    expect(held.blockReason).toBe("the code review did not pass");
+    expect(held.programRounds).toBeUndefined();
+    expect(held.blockStop?.stop).toMatchObject({ code: "REVIEW_COULD_NOT_RUN" });
+  });
+
+  it("a code review by a model whose findings are notes only is not held by it", async () => {
+    const { workflow } = await repeatedAfterAccept();
+    const waiting = WorkflowSnapshotSchema.parse({ ...workflow, state: "WAITING", reviews: (workflow.reviews ?? []).filter((review) => review.role === "SECURITY") });
+    const notes = submitWorkflowReview(waiting, { ...criticOf(workflow)!, version: "an-unrated-model-9", status: "PASS", findings: [], reviewGate: "v1" }, NOW);
+    expect([notes.stage, notes.state]).toEqual(["PULL_REQUEST", "READY"]);
   });
 
   it("a no the person accepts is a change they decided about: it does not hold the task, and an unaccepted one is still theirs to decide", async () => {

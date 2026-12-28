@@ -5,6 +5,7 @@ import { reviewStartDecision, workflowCheckResultCleared } from "@agentx/contrac
 // the candidate, so a recovered or repeated row is the first one's duplicate.
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
 import { testChangeAsking } from "./test-change-gate.js";
+import { reviewRequestId } from "./review-origin.js";
 import { createHash } from "node:crypto";
 import {
   AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
@@ -478,9 +479,11 @@ export function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks
  * the row's revision with that candidate's passing checks (or blocked, for a retry). A repeat is the first one's duplicate.
  */
 type ReviewStartOptions = { retry?: boolean; automaticDecision?: WorkflowSnapshot["decisions"][number] | undefined; manual?: { requestId: string; note: string; extra: readonly TransactItem[] } };
+/** A review Rovara starts by itself: not a person's start (a manual review), and not a person's Retry (a retry with no automatic decision). */
+const reviewIsAutomatic = (options: ReviewStartOptions): boolean => options.manual === undefined && !(options.retry === true && options.automaticDecision === undefined);
 function reviewRequest(task: TaskRecord, workflow: WorkflowSnapshot, options: ReviewStartOptions) {
   return {
-    requestId: options.manual?.requestId ?? workflowRequestId("agentx-auto-review", task.taskId, workflow.revision, workflow.candidate!.digest),
+    requestId: reviewRequestId({ manualRequestId: options.manual?.requestId, automatic: reviewIsAutomatic(options), taskId: task.taskId, revisionAtStart: workflow.revision, candidateDigest: workflow.candidate!.digest }),
     note: options.manual?.note ?? (workflow.verification?.reviewOnly === true ? AUTOMATIC_REVIEW_ONLY_NOTE : AUTOMATIC_REVIEW_NOTE),
     extra: options.manual?.extra ?? [],
   };
@@ -505,7 +508,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   }
   // The review loop guard (plan 9.5): a review Rovara asks for by itself runs at most twice for the same change, and at most REVIEW_AUTOMATIC_PER_TASK_MAX times for the task. The request after that is a typed stop with a "Retry the review"
   // action; a person's own start (the Retry button, a review they ask for) always runs and starts the count again. The stop leaves no AUTOFIX row, so nothing starts the review again behind it.
-  const automatic = options.manual === undefined && !(options.retry === true && options.automaticDecision === undefined);
+  const automatic = reviewIsAutomatic(options);
   const guard = reviewStartDecision(workflow.reviewStarts, candidate.digest, automatic);
   if (!guard.allowed) {
     await commitWorkflow(deps, task, blockWorkflow(workflow, guard.stop.cause, iso(deps), { typedStop: guard.stop }), [resolveRowItem(deps, task.taskId, row.workflowRevision)]);

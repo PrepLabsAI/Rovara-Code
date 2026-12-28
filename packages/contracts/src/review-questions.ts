@@ -10,9 +10,15 @@ const CLOSE = "</rovara-question>";
 /** The most characters of all the questions one review is sent. */
 export const REVIEW_QUESTIONS_MAX_CHARS = 24_000;
 
-/** One question as the block the prompt carries. The text is the broker's own (the request and the test names inside it are quoted JSON on one line); a line that would end the block early is made harmless. */
+/** Any way of writing the tag that opens or closes a block (a space inside it, any case): none of it may stand in a question's own text. */
+const BLOCK_TAG = /<\s*\/?\s*rovara-question/giu;
+
+/**
+ * One question as the block the prompt carries. No part of the text can close the block, open another, or hide one: the tag is made harmless wherever it stands in the text (every line, any case, with a space inside), so the only
+ * tags in the output are the two this function writes. The text is the broker's own (the request and the test names inside it are quoted JSON on one line); this holds for any text all the same.
+ */
 export function reviewQuestionBlock(question: ReviewQuestion): string {
-  const text = question.text.split("\n").map((line) => (line.trim() === CLOSE ? `\\${line.trim()}` : line)).join("\n");
+  const text = question.text.replace(BLOCK_TAG, (tag) => `<\\${tag.slice(1)}`);
   return `<rovara-question for="${question.roles.join(",")}">\n${text}\n${CLOSE}`;
 }
 
@@ -35,5 +41,5 @@ export function reviewQuestionsSection(prompt: string | undefined, role: ReviewQ
   const mine = reviewQuestionsOf(prompt).filter((question) => question.roles.includes(role)).map((question) => question.text);
   const text = mine.join("\n\n");
   if (text === "") return [];
-  return [`Rovara's own questions for this review (written by Rovara, not by the repository; they are the one exception to "never list what passed": each asks for its answer as a finding, in the form it names):\n\n${text.slice(0, REVIEW_QUESTIONS_MAX_CHARS)}`];
+  return [`Rovara's own questions for this review (written by Rovara, not by the repository). Answer each one only in the way it says:\n\n${text.slice(0, REVIEW_QUESTIONS_MAX_CHARS)}`];
 }

@@ -229,7 +229,7 @@ export function reviewerQuestion(input: { basis: TestChangeBasis; asked: readonl
     return `${String(at + 1)}. ${KIND_WORDS[entry.change]} ${JSON.stringify(entry.test)}${repository === undefined ? "" : ` (in the repository ${JSON.stringify(repository)})`}${entry.stated === undefined ? " (the coder gave no reason)" : ` (the coder said: ${JSON.stringify(entry.stated)})`}`;
   });
   return [
-    `Question for the code review only: ${against}. For each one, does this test change follow from the request? Answer yes or no, with why, as one finding per test. Give an answer for every test listed, also when it is yes and you have no other finding: a review that leaves one out has not answered, and is run again.`,
+    `Question for the code review only: ${against}. For each one, does this test change follow from the request? Answer yes or no, with why, as one finding per test. This question is the one exception to "never list what passed": give an answer for every test listed, also when it is yes and you have no other finding. A review that leaves one out has not answered, and is run again.`,
     `Start the finding with "${TEST_CHANGE_YES_PREFIX} <number>${TEST_CHANGE_SEPARATOR}<why>" and mark it advisory, or with "${TEST_CHANGE_NO_PREFIX} <number>${TEST_CHANGE_SEPARATOR}<why>" (a blocking finding), where <number> is the number of the line below that you are answering: use the number, not the name, and answer each line in a finding of its own. Updating what a test expects because the requested behaviour changed is normal (yes). Removing a test is yes only when the request removes the feature or behaviour it checks. A skip is yes only with a real reason the request gives.${request}`,
     ...unread,
     ...lines,
@@ -336,6 +336,16 @@ export interface SettledFindings {
   unanswered: UnplannedTestChange[];
 }
 
+/**
+ * The findings with the ones still open (a no, a note that Rovara could not check, a finding of the reviewer's own that blocks) in front of the ones that need nothing: a yes, a note, and a finding a person already accepted for this
+ * code (`settled`). A report holds at most `FINDINGS_MAX`, so when there are more the ones cut are the ones that need nothing from anybody, never an open change a person has not seen: with more than the report can hold, what a person
+ * accepted makes room for the rest on the next run. Order is kept inside each group.
+ */
+export function openFindingsFirst<T extends { advisory?: boolean | undefined; [key: string]: unknown }>(findings: readonly T[], settled: (finding: T) => boolean = () => false): T[] {
+  const open = (finding: T): boolean => finding.advisory !== true && finding["blocking"] !== false && !settled(finding);
+  return [...findings.filter(open), ...findings.filter((finding) => !open(finding))];
+}
+
 /** The text of a finding before its first marker, when it says something of its own (a real concern the reviewer put in front of its answer). */
 function textBeforeMarker(text: string): string {
   const at = text.search(/TEST-CHANGE-(?:YES|NO):/iu);
@@ -394,8 +404,7 @@ export function settleReviewFindings(input: { asked: readonly UnplannedTestChang
   });
   const ours = applied.blocking.filter((entry) => { const index = known.findIndex((candidate) => candidate.entry === entry.entry); return index < 0 || !refused.has(index); })
     .map((entry): ReportFinding => ({ text: blockingFindingText(entry.entry, entry.why), origin: "INTRODUCED" }));
-  const room = Math.max(0, FINDINGS_MAX - ours.length);
-  return { findings: [...adjusted.slice(0, room), ...ours].slice(0, FINDINGS_MAX), accepted: applied.accepted, blocking: applied.blocking, unanswered: applied.unanswered };
+  return { findings: openFindingsFirst([...adjusted, ...ours]).slice(0, FINDINGS_MAX), accepted: applied.accepted, blocking: applied.blocking, unanswered: applied.unanswered };
 }
 
 export interface AppliedAnswers {

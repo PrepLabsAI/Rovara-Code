@@ -88,3 +88,26 @@ for it, except those two.)
 Survivors, equivalent:
 - R15 (`afterName` keeps a closing quote after the name): the by-name fuzzy fallback reads the same answer, so no input gives a different result; the strip only saves the fallback.
 - W5 (`unansweredTestChanges({...current, reviews})` read with `current`): the stop is built only for a review that FAILED (no findings), and then both reads agree; for a review that has findings no stop is kept (asserted in the flow test of the third run).
+
+Round 3 (recheck of 5576b45e8): 25 more mutants, 24 killed, 1 equivalent.
+
+| id | where | mutation | killed by |
+|---|---|---|---|
+| H1 | task-workflow-node.ts submitWorkflowReview | `clears` ignores the hold (accepted findings alone clear) | plan-checked-test-changes-flow "a repeated accepted finding plus silence ..." |
+| H2 | same | `findingsOnly` ignores acceptance | flow "a held change is no round of findings in a program" |
+| H3 | same | the stop is built from the reviews as given, not as held | flow (REVIEW_COULD_NOT_RUN stop) |
+| H4 | same | a notes-only review is held | flow "a notes-only model is not held" |
+| H5 | same | a review by any role is held | flow "a held change is no round ..." |
+| H6 | review-questions.ts | heading says each question asks for its answer as a finding | answer-reading "heading" |
+| O1 | results.ts | a person's run is read as an automatic one | flow "a person's Retry is the last round" |
+| O2 | review-origin.ts | a person's run gets the automatic request id | flow (same) |
+| O3 | start.ts reviewIsAutomatic | a manual review counts as automatic | flow "a review a person asked for starts even when ..." |
+| L1, L2, L3 | login-bypass.ts | none/no read with a file, a doubt word, or a number | answer-reading sign-in tables |
+| L4, L5 | results.ts, login-bypass-gate.ts | the none is kept; the status stays FINDINGS | flow "LOGIN-BYPASS: none passes" |
+| Q1, Q2 | review-questions.ts | a tag in the text is not neutralised / not in any case | answer-reading "no part of a question's text ..." |
+| C1, C2 | test-change-gate.ts previousRecordFor | a yes carries to new code / the strengthening round loses it | plan-checked-test-changes-diff "a reviewer's yes is for the code it read" |
+| P1, P2 | test-change-check.ts openFindingsFirst | no reorder / accepted findings not put last | answer-reading "with more answers than a report can hold", "what a person already accepted ..." |
+| P3, P4, P5 | test-change-gate.ts, task-workflow-node.ts | an accepted could-not-check note is shown again / not read from acceptances / read from other code | flow "more unanswered changes ...", "what a person accepted answers for" |
+| T1 | test-change-check.ts | the exception to "never list what passed" is dropped | plan-checked-test-changes "asks one yes-or-no question ..." |
+
+Equivalent: Q3 (the tag pattern without the optional spaces): the reader only closes a block on the exact tag, so the spaced forms are defence in depth only.

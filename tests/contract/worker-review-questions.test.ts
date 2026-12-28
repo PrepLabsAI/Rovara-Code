@@ -16,7 +16,7 @@ import { resolveTaskSessionModel } from "../../packages/worker/src/task-model.js
 import { buildReviewerRequest } from "../../packages/worker/src/verification/review.js";
 
 describe("the questions Rovara writes for a review reach the reviewer they are for", () => {
-  it("gives the code review the question about the changed test, the sign-in question and the outside-plan note, and the security review only the sign-in question", async () => {
+  it("gives the code review the question about the changed test and the sign-in question, and the security review only the sign-in question", async () => {
     const rootPath = await mkdtemp(join(tmpdir(), "agentx-worker-review-model-"));
     try {
       const directory = join(rootPath, "repo/payments");
@@ -68,10 +68,10 @@ describe("the questions Rovara writes for a review reach the reviewer they are f
       const security = prompts.find((text) => text.startsWith("AgentX security review"));
       expect(critic, "the code review session was prompted").toBeDefined();
       expect(security, "the security review session was prompted").toBeDefined();
-      // The code review is asked about the changed test, by number, and about the file outside the plan, and is told how to answer; it is asked the sign-in question too.
+      // The code review is asked about the changed test, by number, and is told how to answer; it is asked the sign-in question too. (The note about files outside the plan stays with the operation's own prompt.)
       expect(critic).toContain("TEST-CHANGE-YES: <number> :: <why>");
       expect(critic).toContain('1. changed "test/notes.test.js"');
-      expect(critic).toContain("Changed 1 file the plan did not name: src/extra.ts.");
+      expect(critic).not.toContain("src/extra.ts");
       expect(critic).toContain(LOGIN_BYPASS_REVIEW_QUESTION);
       // The security review is asked the sign-in question and nothing about tests or the plan's files.
       expect(security).toContain(LOGIN_BYPASS_REVIEW_QUESTION);

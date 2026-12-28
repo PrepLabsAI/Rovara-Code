@@ -7,7 +7,7 @@
 // Facts: the files the worker's diff names (worker-reported and not believed for risk: here they only start a question, and the host-checked list still feeds the pull request's own flags), the test ids the evidence pack
 // compares before and after, the plan, and the reviewer. A seam that cannot be read leaves the change unchecked (logged), never held: a check that cannot run is not a reason to stop a task.
 import {
-  WORKFLOW_TEST_CHANGES_MAX, WorkflowSnapshotSchema, StatedTestChangeReasonsSchema, codeReviewRound, findingAccepted, findingBlocks, readTestChangeAnswer, reviewGateOfReport, testChangeSentenceOf,
+  WORKFLOW_TEST_CHANGES_MAX, WorkflowSnapshotSchema, StatedTestChangeReasonsSchema, acceptedTestChangeNames, codeReviewRound, findingAccepted, testChangeNamedAs, findingBlocks, readTestChangeAnswer, reviewGateOfReport, testChangeSentenceOf,
   type EvidencePack, type UnplannedTestChange, type WorkflowReviewFinding, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
@@ -16,7 +16,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { weakeningFactsOf } from "../proof/weakening-flags.js";
 import {
-  decideTestChanges, observedTestChanges, recordOfStep, reviewerQuestion, sameTest, settleReviewFindings, uncheckedFindingText,
+  decideTestChanges, observedTestChanges, openFindingsFirst, recordOfStep, reviewerQuestion, sameTest, settleReviewFindings, uncheckedFindingText,
   type ReportFinding, type TestChangeBasis, type TestChangeStep,
 } from "../proof/test-change-check.js";
 import type { ChangedFileEntry } from "../proof/verification-report.js";
@@ -45,6 +45,18 @@ const factsOf = (deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapsho
 });
 
 /**
+ * The record a build is judged against: the one kept, but without the reviewer's earlier yes answers when the code has changed since (a yes is for the code the reviewer read, so a change that follows from the request in one
+ * version is asked about again in the next). The extra turn already given (`turnGiven`) stays given. A test-strengthening round (`fixSource: "tests"`) keeps them: it may only add tests to what a reviewer already accepted.
+ */
+function previousRecordFor(workflow: WorkflowSnapshot, candidateDigest: string): WorkflowTestChanges | undefined {
+  const kept = workflow.testChanges;
+  if (kept === undefined || kept.candidateDigest === candidateDigest || workflow.fixSource === "tests") return kept;
+  const { accepted: _accepted, ...rest } = kept;
+  void _accepted;
+  return rest;
+}
+
+/**
  * Judges the existing tests the build changed. Never silent: a plan that cannot be read leaves no entries to excuse a change (everything is unplanned), and a diff that cannot be read in full (too large, cut, missing,
  * failing its digest) adds the one change that stands for "every existing test this change touched" (put to the reviewer). Undefined only when this host has no diff reader at all (logged), or on an error (logged).
  * `reported` is the worker's result (its `testChangeReasons` are what the coder said after its extra turn; untrusted text, bounded and read again here). `request` is the person's own request text.
@@ -61,10 +73,12 @@ export async function judgeBuiltTestChanges(
     // The files the approved plan lists as changing: tests added to one of them are new tests, not a change to existing ones (a plan nobody approved lists nothing).
     const observed = observedTestChanges(read.files, weakeningFactsOf(read.files, pack).absentOnNew, read.complete, basis === "plan" ? plan?.plannedFiles ?? [] : []);
     const stated = StatedTestChangeReasonsSchema.safeParse(reported["testChangeReasons"]);
+    // A reviewer's yes was for the code it read: new code is asked again (the one round that keeps it is the test-strengthening round, whose code only adds tests to what a reviewer already accepted).
+    const previous = previousRecordFor(workflow, candidateDigest);
     const step = decideTestChanges({
-      basis, expected: plan?.expectedTestChanges ?? [], observed, previous: workflow.testChanges, ...(stated.success ? { stated: stated.data } : {}),
+      basis, expected: plan?.expectedTestChanges ?? [], observed, previous, ...(stated.success ? { stated: stated.data } : {}),
     });
-    return { step, basis, record: recordOfStep(step, { previous: workflow.testChanges, basis, candidateDigest }) };
+    return { step, basis, record: recordOfStep(step, { previous, basis, candidateDigest }) };
   } catch (error) {
     log(deps, { event: "build_step.test_changes_unjudged", taskId: task.taskId, why: error instanceof Error ? error.name : "unknown" });
     return undefined;
@@ -176,7 +190,7 @@ const sameChange = (left: { test: string; change: string }, right: { test: strin
  * existing "a review could not run" state: it never passes, the pull request waits, Rovara asks again by itself once (a retry, not a send-back to the coder), and a person's "Retry the review" asks again. The record keeps
  * every change still open (unanswered or refused) for this code, so the same question is put to any review of this code; only a yes closes it. Returns the reports to record and the record to keep (record undefined: nothing changes).
  */
-export function applyTestChangeAnswers(workflow: WorkflowSnapshot, candidateDigest: string, reports: readonly Report[]): { reports: Report[]; record: WorkflowTestChanges | undefined } {
+export function applyTestChangeAnswers(workflow: WorkflowSnapshot, candidateDigest: string, reports: readonly Report[], startedByPerson = false): { reports: Report[]; record: WorkflowTestChanges | undefined } {
   const kept = workflow.testChanges;
   if (kept === undefined || kept.candidateDigest !== candidateDigest) return { reports: [...reports], record: undefined };
   const asked = kept.asked ?? [];
@@ -187,7 +201,7 @@ export function applyTestChangeAnswers(workflow: WorkflowSnapshot, candidateDige
   const critic = reports[index]!;
   const given = (Array.isArray(critic["findings"]) ? critic["findings"] : []) as ReportFinding[];
   const settled = settleReviewFindings({ asked, unacceptable, accepted: kept.accepted ?? [], findings: given });
-  const next = reports.map((report, at) => (at === index ? { ...report, ...criticAfterAnswers(critic, settled, codeReviewRound(workflow)) } : report));
+  const next = reports.map((report, at) => (at === index ? { ...report, ...criticAfterAnswers(critic, settled, startedByPerson ? 3 : codeReviewRound(workflow), (finding) => findingAccepted(finding, "CRITIC", candidateDigest, workflow.acceptedFindings), acceptedTestChangeNames(workflow)) } : report));
   return { reports: next, record: recordAfterAnswers(kept, settled) };
 }
 
@@ -197,14 +211,17 @@ export function applyTestChangeAnswers(workflow: WorkflowSnapshot, candidateDige
  * - the first run, and Rovara's own retry of it: with nothing else holding the review back it is a review that gave no answer (`UNKNOWN`, `RESPONSE_MISSING`), asked again by itself once, never a send-back to the coder;
  * - the run after that, one a person started with "Retry the review": the same words become a finding for a person to accept or send back, so the exit every blocked review has is there (and it is never sent back by Rovara itself).
  */
-function criticAfterAnswers(critic: Report, settled: ReturnType<typeof settleReviewFindings>, round: 1 | 2 | 3): Report {
+function criticAfterAnswers(critic: Report, settled: ReturnType<typeof settleReviewFindings>, round: 1 | 2 | 3, accepted: (finding: ReportFinding) => boolean, acceptedNames: ReadonlySet<string>): Report {
   const introduced = settled.findings.some((finding) => findingBlocks({ origin: finding.origin, advisory: finding.advisory }, "CRITIC"));
   const status = critic["status"] === "FINDINGS" && !introduced ? "PASS" : critic["status"] === "PASS" && introduced ? "FINDINGS" : critic["status"];
   if (settled.unanswered.length === 0) return { findings: settled.findings, status };
   const gated = reviewGateOfReport(critic) !== undefined;
+  // A change whose "could not check" note a person accepted on this code needs no note again: the report holds only so many findings, and what is still unseen takes the room.
+  const unseen = settled.unanswered.filter((entry) => !acceptedNames.has(testChangeNamedAs(entry.test)));
+  if (unseen.length === 0) return { findings: settled.findings, status };
   if (gated || round >= 3) {
-    const notes = settled.unanswered.map((entry) => ({ text: uncheckedFindingText(entry), origin: "INTRODUCED" }));
-    return { findings: [...settled.findings, ...notes].slice(0, 20), status: "FINDINGS" };
+    const notes = unseen.map((entry) => ({ text: uncheckedFindingText(entry), origin: "INTRODUCED" }));
+    return { findings: openFindingsFirst([...settled.findings, ...notes], accepted).slice(0, 20), status: "FINDINGS" };
   }
   if (!introduced) return { findings: settled.findings, status: "UNKNOWN", failureReason: "RESPONSE_MISSING" };
   return { findings: settled.findings, status };
