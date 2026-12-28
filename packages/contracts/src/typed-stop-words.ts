@@ -40,6 +40,13 @@ const REVIEW_REASON_WORDS: Record<string, string> = {
   USAGE_UNAVAILABLE: "its usage could not be recorded", BASE_UNAVAILABLE: "the task's starting point was not recorded", DIFF_UNAVAILABLE: "the change could not be compared with the task's starting point",
 };
 
+/** What Rovara could not check when the code review left a changed test unanswered (`test` is the first such test, `count` how many): fixed words around the test's name, never the model's. */
+export function changedTestUnchecked(test: string, count: number): string {
+  const name = test.replace(/[\p{Cc}\p{Cf}`]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 120);
+  const which = count > 1 ? `the ${String(count)} changed tests (the first is \`${name}\`)` : `the changed test \`${name}\``;
+  return `Rovara could not check whether ${which} still ${count > 1 ? "test the same thing" : "tests the same thing"}: the code review gave no answer to that question. Retry the review to ask again.`;
+}
+
 /** The stop in a few words, one phrase per code (the pill and the Stopped row say it; the long cause is beside it). */
 export const STOP_SHORT_WORDS: Readonly<Record<StopCode, string>> = Object.freeze({
   SECRET_MISSING: "a secret is missing", INSTALL_FAILED: "setup failed", COMPANY_LIMIT_REACHED: "the company limit is reached", AI_NOT_SET_UP: "AI is not set up", MODEL_UNAVAILABLE: "the model is unavailable",
@@ -242,6 +249,8 @@ export const STOP_TABLE: Record<StopCode, Row> = {
     fixer: "rovara", action: button("step.retry", "Retry the review"),
     cause: (p) => {
       const who = param(p, "role") === "SECURITY" ? "The security review" : param(p, "role") === "CRITIC" ? "The code review" : "The review";
+      // The code review gave no answer while a changed test was waiting for its yes or no: the sentence says what Rovara could not check, and that asking again is the way on (never "fix the code").
+      if (param(p, "reason") === "RESPONSE_MISSING" && param(p, "test") !== undefined) return changedTestUnchecked(param(p, "test")!, Number(param(p, "tests") ?? 1));
       return param(p, "reason") === "LOOP_CAP"
         ? `${who} was already run ${param(p, "calls") ?? "several"} times on this task, so Rovara stopped asking for it again. Retry the review to run it once more.`
         : `${who} could not run: ${REVIEW_REASON_WORDS[param(p, "reason") ?? ""] ?? "it gave no usable answer"}${param(p, "usage") === "unrecorded" ? `, and ${REVIEW_REASON_WORDS["USAGE_UNAVAILABLE"]}` : ""}.`;
@@ -342,20 +351,24 @@ const REVIEW_REASON_ORDER = ["SESSION_FAILED", "TIMEOUT", "RESPONSE_MISSING", "R
  * The stop of a review step that ended with a review that did NOT answer (its recorded failure reason), or undefined. A review that answered with findings is a gate (Needs you), never a stop, and a review a person
  * stopped (INTERRUPTED) is not a failure. Read from the typed failure reason the worker recorded, never from any text.
  */
-export function reviewStopOf(reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined; usageUnrecorded?: boolean | undefined }>): TypedStop | undefined {
+export function reviewStopOf(reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined; usageUnrecorded?: boolean | undefined }>, unanswered?: ReviewUnansweredTests): TypedStop | undefined {
   const failed = reports.filter((report) => (report.status === "UNKNOWN" || report.status === "FAILED") && report.failureReason !== undefined && report.failureReason !== "INTERRUPTED");
   if (failed.length === 0) return undefined;
   const rank = (reason: string | undefined): number => { const at = (REVIEW_REASON_ORDER as readonly string[]).indexOf(reason ?? ""); return at < 0 ? REVIEW_REASON_ORDER.length : at; };
   const [first] = [...failed].sort((left, right) => rank(left.failureReason) - rank(right.failureReason));
-  return stopOf("REVIEW_COULD_NOT_RUN", { role: first!.role, reason: first!.failureReason!, ...(first!.usageUnrecorded === true && first!.failureReason !== "USAGE_UNAVAILABLE" ? { usage: "unrecorded" } : {}) });
+  const open = first!.role === "CRITIC" && first!.failureReason === "RESPONSE_MISSING" && unanswered !== undefined && unanswered.count > 0 ? { test: unanswered.first.slice(0, 200), tests: unanswered.count } : {};
+  return stopOf("REVIEW_COULD_NOT_RUN", { role: first!.role, reason: first!.failureReason!, ...open, ...(first!.usageUnrecorded === true && first!.failureReason !== "USAGE_UNAVAILABLE" ? { usage: "unrecorded" } : {}) });
 }
+
+/** The changed tests the code review was asked about and has not answered on this code: the first one's name, and how many. */
+export interface ReviewUnansweredTests { first: string; count: number }
 
 /** The `blockStop` member a block writes (the stop beside the exact reason it was written for), or nothing when the block has no typed stop. */
 export const blockStopMember = (reason: string, stop: TypedStop | undefined): { blockStop?: BlockStop } => (stop === undefined ? {} : { blockStop: { reason, stop } });
 
 /** The `blockStop` member of a review that is blocking the step: a review that did not answer is a stop with its true reason; one held back by findings (or by the second review) is a gate and has none. */
-export function reviewBlockStop(state: { complete: boolean; failed: boolean; heldBySecond: boolean }, reason: string, reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined; usageUnrecorded?: boolean | undefined }>): { blockStop?: BlockStop } {
-  return !state.complete && state.failed && !state.heldBySecond ? blockStopMember(reason, reviewStopOf(reports)) : {};
+export function reviewBlockStop(state: { complete: boolean; failed: boolean; heldBySecond: boolean }, reason: string, reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined; usageUnrecorded?: boolean | undefined }>, unanswered?: ReviewUnansweredTests): { blockStop?: BlockStop } {
+  return !state.complete && state.failed && !state.heldBySecond ? blockStopMember(reason, reviewStopOf(reports, unanswered)) : {};
 }
 
 /**

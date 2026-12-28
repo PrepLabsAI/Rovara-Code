@@ -7,7 +7,7 @@
 // (the page reads a missing member as "Unknown"). Every text that came from a repository, a worker or a model goes through `words` (control and direction characters removed, then redacted, one line, made inert, cut); the words the page
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
-import { FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, reviewFindingBlocks, reviewNoteFindings, reviewGateLine, reviewGateOfReport, securityScopeSentence, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks, type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
+import { plainFindingText, FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, reviewFindingBlocks, reviewNoteFindings, reviewGateLine, reviewGateOfReport, securityScopeSentence, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks, type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
 import { securityRecordFor } from "../decisions/security-tier.js";
 
@@ -295,13 +295,13 @@ function reviewRowOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY", na
   }
   // The findings that can block (the change introduced them; a security finding is never advisory); a pre-existing or advisory remark never blocks and is not a finding here.
   const findings = report.findings.filter((finding) => reviewFindingBlocks(finding, report)).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
-    ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
+    ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(plainFindingText(finding.text), 600) } : {}),
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
     accepted: findingAccepted(finding, role, digest, workflow.acceptedFindings),
   }));
   // The reviewer's notes: findings it marked as not blocking (it called them minor), shown apart so they are read and never counted as problems.
   const notes = reviewNoteFindings(report).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
-    ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
+    ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(plainFindingText(finding.text), 600) } : {}),
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
   }));
   const reviewGate = reviewGateOfReport(report);

@@ -19,7 +19,7 @@ import { z } from "zod";
 import { WorkflowProposedCheckInputSchema, workflowCheckCommandText, feedbackReplacementCheckProblem, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS } from "./workflow-check-input.js";
 import { E2EQualifiedRoundSchema } from "./e2e.js";
 import { isNoCodeChangedReason, type NoChangeFindings } from "./no-change-findings.js";
-import { unplannedTestChangeProblems } from "./test-changes.js";
+import { plainFindingText, unplannedTestChangeProblems } from "./test-changes.js";
 import { loginBypassProblems } from "./login-bypass.js";
 import { OVERRIDE_REASON_MAX, OVERRIDE_REASON_MIN } from "./override.js";
 
@@ -1031,6 +1031,13 @@ export function completeWorkflowBuild(currentInput: unknown, now: string): Workf
   return WorkflowSnapshotSchema.parse({ ...withoutBlockReason, revision: current.revision + 1, stage: "IMPLEMENT", state: "READY", programStepId: move.step.id, updatedAt: now });
 }
 
+/** The changed tests the code review was asked about on the code the workflow holds and has not answered (the record keeps only those still open): the first, and how many. Undefined when none. */
+function unansweredTestChanges(workflow: Pick<WorkflowSnapshot, "testChanges" | "candidate">): { first: string; count: number } | undefined {
+  const record = workflow.testChanges;
+  const asked = record?.candidateDigest !== undefined && record.candidateDigest === workflow.candidate?.digest ? record.asked ?? [] : [];
+  return asked.length === 0 ? undefined : { first: asked[0]!.test, count: asked.length };
+}
+
 /**
  * Records one review of the current code. `options.secondReviewBlocks` (SR-1, switch `cr`, `on`): a second review by another AI company blocked this code. When every review this step asked for has cleared, that
  * block decides the move instead: without a program the step stays blocked with the second review's reason, and in a program the move is "findings" (back to the step the review sends findings to, the round counted,
@@ -1086,7 +1093,7 @@ export function submitWorkflowReview(currentInput: unknown, reportInput: unknown
     state: complete ? "READY" : failed ? "BLOCKED" : "WAITING",
     ...(complete ? {} : failed ? { blockReason } : {}),
     // A review that did not answer is a stop with a typed reason (read from the recorded failure reason, never from words); one held back by findings is a gate and has none.
-    ...reviewBlockStop({ complete, failed, heldBySecond }, blockReason, reviews.filter((entry) => notCleared.includes(entry.role))),
+    ...reviewBlockStop({ complete, failed, heldBySecond }, blockReason, reviews.filter((entry) => notCleared.includes(entry.role)), unansweredTestChanges(current)),
     reviews,
     updatedAt: now,
   });
@@ -2908,7 +2915,7 @@ export function openReviewFindings(workflow: WorkflowSnapshot): WorkflowOpenFind
       for (const finding of blockingFindings(review, workflow.acceptedFindings)) {
         const findingId = workflowFindingFingerprint(role, finding);
         if (!open.has(findingId)) {
-          open.set(findingId, { findingId, role, text: finding.text, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
+          open.set(findingId, { findingId, role, text: plainFindingText(finding.text), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
         }
       }
     }

@@ -219,7 +219,8 @@ describe("what to do about the tests the build changed", () => {
       findings: [{ text: "TEST-CHANGE-YES: tests/test_slow.py :: fine by me", origin: "INTRODUCED", advisory: true }],
     });
     expect(settled.blocking).toEqual([{ entry: { test: "tests/test_slow.py", change: "skip" }, why: "a skip needs a stated reason and none was given" }]);
-    expect(settled.findings.some((finding) => finding.text.startsWith("TEST-CHANGE-NO: tests/test_slow.py") && finding.origin === "INTRODUCED" && finding.advisory !== true)).toBe(true);
+    // Our refusal is said plainly (no marker), and the reviewer's yes about it does not stand beside it.
+    expect(settled.findings).toEqual([{ text: "The skipped test `tests/test_slow.py` does not follow from the request: a skip needs a stated reason and none was given.", origin: "INTRODUCED" }]);
   });
 
   it("asks the reviewer about a skip that has a stated reason, and about a skip the plan listed (a skip always needs the reviewer)", () => {
@@ -262,6 +263,7 @@ describe("the code review's answer on an unplanned test change", () => {
   it("asks one yes-or-no question per change, in fixed words with the request quoted, and says how to answer", () => {
     const question = reviewerQuestion({ basis: "plan", asked, request: "Remove the importer." });
     expect(question).toContain("does this test change follow from the request? Answer yes or no, with why");
+    expect(question).toContain("Give an answer for every test listed, also when it is yes and you have no other finding: a review that leaves one out has not answered, and is run again.");
     expect(question).toContain("TEST-CHANGE-YES: <test> :: <why>");
     expect(question).toContain("TEST-CHANGE-NO: <test> :: <why>");
     expect(question).toContain("removed \"tests/test_importer.py\" (the coder said: \"The importer is removed by this request.\")");
@@ -273,16 +275,28 @@ describe("the code review's answer on an unplanned test change", () => {
 
   it("reads a yes with its reason, and a test id that holds '::' is not cut in two", () => {
     const [verdict] = readReviewerAnswers([{ test: "tests/test_retry.py::test_a", change: "update" }], [finding("TEST-CHANGE-YES: tests/test_retry.py::test_a :: the retry changes the expected status")]);
-    expect(verdict).toEqual({ entry: { test: "tests/test_retry.py::test_a", change: "update" }, follows: true, why: "the retry changes the expected status" });
+    expect(verdict).toEqual({ entry: { test: "tests/test_retry.py::test_a", change: "update" }, answer: "yes", why: "the retry changes the expected status" });
   });
 
-  it("reads a no; a no beats a yes for the same test; no answer, an answer for another test, or a yes with no reason is a no", () => {
-    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-NO: tests/test_importer.py :: the request does not remove it")])[0]).toMatchObject({ follows: false, why: "the request does not remove it" });
-    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_importer.py :: ok"), finding("TEST-CHANGE-NO: tests/test_importer.py :: no")])[0]!.follows).toBe(false);
-    expect(readReviewerAnswers(asked, [])[0]).toMatchObject({ follows: false, why: "the reviewer did not answer" });
-    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_other.py :: ok")])[0]!.follows).toBe(false);
-    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_importer.py")])[0]!.follows).toBe(false);
-    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_importer.py :: ")])[0]!.follows).toBe(false);
+  it("reads a no; a no beats a yes for the same test; a no that names only its test is still a no", () => {
+    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-NO: tests/test_importer.py :: the request does not remove it")])[0]).toMatchObject({ answer: "no", why: "the request does not remove it" });
+    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_importer.py :: ok"), finding("TEST-CHANGE-NO: tests/test_importer.py :: no")])[0]!.answer).toBe("no");
+    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-NO: tests/test_importer.py")])[0]).toMatchObject({ answer: "no", why: "no reason was given" });
+  });
+
+  it("no answer, an answer for another test, or a yes with no reason is silence: never a yes, and not a no either", () => {
+    expect(readReviewerAnswers(asked, [])[0]).toMatchObject({ answer: "silent" });
+    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_other.py :: ok")])[0]!.answer).toBe("silent");
+    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_importer.py")])[0]!.answer).toBe("silent");
+    expect(readReviewerAnswers(asked, [finding("TEST-CHANGE-YES: tests/test_importer.py :: ")])[0]!.answer).toBe("silent");
+    expect(readReviewerAnswers(asked, [finding("an ordinary finding about the code")])[0]!.answer).toBe("silent");
+  });
+
+  it("reads an answer the way a model writes it: a bullet, bold, backticks or quotes around the marker or the test, line breaks, another path form", () => {
+    for (const text of [
+      "- TEST-CHANGE-YES: `tests/test_importer.py` :: the request removes it", "**TEST-CHANGE-YES:** tests/test_importer.py :: the request removes it", "TEST-CHANGE-YES: \"tests/test_importer.py\" :: the request removes it",
+      "test-change-yes: tests/test_importer.py ::\nthe request removes it", "TEST-CHANGE-YES: repo/app/tests/test_importer.py :: the request removes it", "1. TEST-CHANGE-YES: ./tests/test_importer.py :: the request removes it",
+    ]) expect(readReviewerAnswers(asked, [finding(text)])[0], text).toMatchObject({ answer: "yes", why: "the request removes it" });
   });
 
   it("a yes is allowed: accepted with its reason, and its finding is advisory so it never blocks", () => {
@@ -302,11 +316,24 @@ describe("the code review's answer on an unplanned test change", () => {
     expect(settled.findings[0]!.advisory).toBeUndefined();
   });
 
-  it("no answer at all blocks with a finding of ours, and keeps its place in a full list", () => {
+  it("no answer is no finding: the change is returned as unanswered, never accepted, never blocking; a full list is left as it was", () => {
     const full = Array.from({ length: 20 }, (_, index) => finding(`note ${String(index)}`, { advisory: true }));
     const settled = settleReviewFindings({ asked, unacceptable: [], accepted: [], findings: full });
-    expect(settled.findings).toHaveLength(20);
-    expect(settled.findings.at(-1)).toMatchObject({ text: "TEST-CHANGE-NO: tests/test_importer.py :: the reviewer did not answer", origin: "INTRODUCED" });
+    expect(settled.findings).toEqual(full);
+    expect(settled.unanswered).toEqual(asked);
+    expect(settled.accepted).toEqual([]);
+    expect(settled.blocking).toEqual([]);
+  });
+
+  it("says every answer in plain words: no marker is kept, a yes stays advisory, a no names the test and the reason", () => {
+    const yes = settleReviewFindings({ asked, unacceptable: [], accepted: [], findings: [finding("- TEST-CHANGE-YES: `tests/test_importer.py` :: the request removes the importer", { advisory: true })] });
+    expect(yes.findings).toEqual([{ text: "The removed test `tests/test_importer.py` follows from the request: the request removes the importer.", origin: "INTRODUCED", advisory: true }]);
+    const no = settleReviewFindings({ asked, unacceptable: [], accepted: [], findings: [finding("TEST-CHANGE-NO: tests/test_importer.py :: the request keeps the importer", { advisory: true })] });
+    expect(no.findings).toEqual([{ text: "The removed test `tests/test_importer.py` does not follow from the request: the request keeps the importer.", origin: "INTRODUCED" }]);
+    const bare = settleReviewFindings({ asked, unacceptable: [], accepted: [], findings: [finding("TEST-CHANGE-NO: tests/test_importer.py")] });
+    expect(bare.findings).toEqual([{ text: "The removed test `tests/test_importer.py` does not follow from the request: no reason was given.", origin: "INTRODUCED" }]);
+    expect(bare.blocking).toHaveLength(1);
+    for (const settled of [yes, no, bare]) expect(JSON.stringify(settled.findings)).not.toMatch(/TEST-CHANGE/iu);
   });
 
   it("keeps what was accepted before and adds only the new yes", () => {
@@ -530,9 +557,46 @@ describe("the code review's report is read for its answers", () => {
     expect(refused).not.toHaveProperty("blocking");
   });
 
-  it("no answer at all is a blocking finding too", () => {
+  it("no answer at all is no finding about the code: the code review is recorded as one that gave no answer, and the question stays open for the next review of this code", () => {
     const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", []), security]);
-    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS", findings: [{ text: "TEST-CHANGE-NO: tests/test_importer.py :: the reviewer did not answer", origin: "INTRODUCED" }] });
+    expect(answered.reports[0]).toMatchObject({ status: "UNKNOWN", failureReason: "RESPONSE_MISSING", findings: [] });
+    expect(answered.reports[1]).toEqual(security);
+    expect(answered.record).toMatchObject({ turnGiven: true, asked: record.asked });
+    expect(answered.record?.accepted).toBeUndefined();
+  });
+
+  it("a no keeps its change open on this code: the same question is put to any review of this code, so a rerun cannot pass it unasked", () => {
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", [{ text: "TEST-CHANGE-NO: tests/test_importer.py :: the request does not remove it", origin: "INTRODUCED" }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS", findings: [{ text: "The removed test `tests/test_importer.py` does not follow from the request: the request does not remove it.", origin: "INTRODUCED" }] });
+    expect(answered.record).toMatchObject({ asked: record.asked });
+  });
+
+  it("silence beside a real finding is not a second problem: the review is blocked by the finding (the coder is sent only that), and the silent change stays open", () => {
+    const real = { text: "The retry loop never stops", origin: "INTRODUCED", file: "src/retry.py", line: 4 };
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("FINDINGS", [real]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS", findings: [real] });
+    expect(answered.reports[0]).not.toHaveProperty("failureReason");
+    expect(answered.record).toMatchObject({ asked: record.asked });
+  });
+
+  it("with two changes asked, a yes for one is kept and only the silent one stays open; the review is still a review that gave no answer", () => {
+    const two: WorkflowTestChanges = { ...record, asked: [{ test: "tests/test_importer.py", change: "remove" }, { test: "tests/test_other.py", change: "update" }] };
+    const answered = applyTestChangeAnswers(workflow(two), code.digest, [critic("PASS", [{ text: "TEST-CHANGE-YES: tests/test_other.py :: the request changes it", origin: "INTRODUCED", advisory: true }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "UNKNOWN", failureReason: "RESPONSE_MISSING" });
+    expect(answered.record?.accepted).toEqual([{ test: "tests/test_other.py", change: "update", why: "the request changes it" }]);
+    expect(answered.record?.asked).toEqual([{ test: "tests/test_importer.py", change: "remove" }]);
+  });
+
+  it("an earlier acceptance of an update of a test never closes the open question about its removal", () => {
+    const both: WorkflowTestChanges = { ...record, accepted: [{ test: "tests/test_importer.py", change: "update", why: "the request changes it" }] };
+    const answered = applyTestChangeAnswers(workflow(both), code.digest, [critic("PASS", []), security]);
+    expect(answered.record?.asked).toEqual(record.asked);
+    expect(answered.record?.accepted).toEqual(both.accepted);
+  });
+
+  it("a change that cannot be accepted stays on the record, so a rerun of the same code blocks it again", () => {
+    const unacceptable: WorkflowTestChanges = { turnGiven: true, candidateDigest: code.digest, unacceptable: [{ test: "tests/test_slow.py", change: "skip" }] };
+    expect(applyTestChangeAnswers(workflow(unacceptable), code.digest, [critic("PASS", []), security]).record).toMatchObject({ unacceptable: unacceptable.unacceptable });
   });
 
   it("leaves everything as it was when the code review did not run, so the question is asked again, and for code the record was not made for", () => {

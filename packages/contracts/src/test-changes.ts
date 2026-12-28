@@ -2,6 +2,7 @@
 // not name gets one extra builder turn, then the code reviewer's yes or no. This file holds the data only: the plan's list, the record the workflow keeps, and the fixed words. The matching and the
 // decision are the broker's (`core/proof/test-change-check.ts`). Stack-generic: a test is a path or an id as the test report names it, never parsed by language. Browser-safe.
 import { z } from "zod";
+import { NOT_FIXED_LEAD } from "./finding-restatement.js";
 
 /** What a plan, or a diff, does to an existing test: change what it expects, take it away, or skip it. */
 export const TEST_CHANGE_KINDS = ["update", "remove", "skip"] as const;
@@ -103,6 +104,76 @@ export function parseTestChangeLine(line: string, prefix: string): { test: strin
   const test = rest.slice(0, at).trim();
   const text = rest.slice(at + TEST_CHANGE_SEPARATOR.length).trim();
   return test === "" || text === "" ? undefined : { test, text };
+}
+
+// ---- the code reviewer's answer to the question about a changed test: read tolerantly, and said in plain words
+
+/** One answer read from a reviewer's finding: the test it names, yes or no, and why. */
+export interface TestChangeAnswerLine { follows: boolean; test: string; why: string }
+
+/** The words an older build stored for "the reviewer said nothing": kept only so a record made by it is still said plainly. */
+const LEGACY_SILENCE_WHY = "the reviewer did not answer";
+const MARKUP_EDGE = /^[\s*_`"'\u201c\u201d\u2018\u2019]+|[\s*_`"'\u201c\u201d\u2018\u2019]+$/gu;
+
+/** A finding's text on one line, without the bullet, quote or emphasis a model puts before the marker. */
+const answerLineOf = (text: string): string => text.replace(/\s+/gu, " ").trim().replace(/^(?:(?:[-*+>\u2022]|\d{1,2}[.)])\s+)?[*_`"'\u201c\u2018]*/u, "");
+
+/** The marker a text starts with (case aside), the answer it stands for, and the words after the marker. */
+function markerOf(text: string): { follows: boolean; rest: string } | undefined {
+  const line = answerLineOf(text);
+  for (const [prefix, follows] of [[TEST_CHANGE_YES_PREFIX, true], [TEST_CHANGE_NO_PREFIX, false]] as const) {
+    if (line.toLowerCase().startsWith(prefix.toLowerCase())) return { follows, rest: line.slice(prefix.length).replace(/^[\s*_`"'\u201c\u2018]+/u, "") };
+  }
+  return undefined;
+}
+
+/**
+ * The answer a reviewer's finding gives: `TEST-CHANGE-YES|NO: <test> :: <why>`, as the question asks, or the same with what a model adds around it: a bullet, bold, backticks or quotes around the marker or the test, and
+ * line breaks. The test and the reason must both be there (a yes with no reason is no answer); nothing else is loosened: the test is matched against the ones asked by the caller, as before.
+ */
+export function readTestChangeAnswer(text: string): TestChangeAnswerLine | undefined {
+  const marker = markerOf(text);
+  if (marker === undefined) return undefined;
+  const parsed = parseTestChangeLine(`${marker.follows ? TEST_CHANGE_YES_PREFIX : TEST_CHANGE_NO_PREFIX} ${marker.rest}`, marker.follows ? TEST_CHANGE_YES_PREFIX : TEST_CHANGE_NO_PREFIX);
+  if (parsed === undefined) return undefined;
+  const test = parsed.test.replace(MARKUP_EDGE, "");
+  const why = parsed.text.replace(MARKUP_EDGE, "");
+  return test === "" || why === "" ? undefined : { follows: marker.follows, test, why };
+}
+
+/** The words after a marker that names only a test (a no with no reason), or undefined when the text has no marker. */
+export function testChangeMarkerRest(text: string): { follows: boolean; rest: string } | undefined {
+  const marker = markerOf(text);
+  return marker === undefined ? undefined : { follows: marker.follows, rest: marker.rest.replace(MARKUP_EDGE, "") };
+}
+
+const KIND_NOUN: Record<TestChangeKind, string> = { update: "changed", remove: "removed", skip: "skipped" };
+const sentence = (text: string): string => (/[.!?]$/u.test(text) ? text : `${text}.`);
+const named = (test: string): string => `\`${test.replace(/`/gu, "'")}\``;
+
+/**
+ * An answer said as a plain sentence for a person (the marker is for the reviewer and the broker only): a yes says the change follows from the request, a no names the test and the reason. `change` is the kind of
+ * change when it is known ("the changed test", "the removed test"). A no that only says the reviewer gave no answer (what an older build stored) says that Rovara could not check.
+ */
+export function testChangeAnswerWords(answer: TestChangeAnswerLine, change?: TestChangeKind): string {
+  const noun = change === undefined ? "changed" : KIND_NOUN[change];
+  if (!answer.follows && answer.why.toLowerCase() === LEGACY_SILENCE_WHY) return `Rovara could not check whether the ${noun} test ${named(answer.test)} still tests the same thing: the code review gave no answer to that question.`;
+  return answer.follows
+    ? sentence(`The ${noun} test ${named(answer.test)} follows from the request: ${answer.why}`)
+    : sentence(`The ${noun} test ${named(answer.test)} does not follow from the request: ${answer.why}`);
+}
+
+/**
+ * A reviewer's finding text as a person reads it: an answer to the test-change question (also after the "Not fixed from the last review round" lead) is said as a plain sentence; any other text is returned as it is. For
+ * every place that shows a stored finding, so a record made before the marker was kept out of the stored text still reads plainly.
+ */
+export function plainFindingText(text: string): string {
+  const lead = text.startsWith(NOT_FIXED_LEAD) ? NOT_FIXED_LEAD : "";
+  const body = text.slice(lead.length);
+  const answer = readTestChangeAnswer(body);
+  if (answer !== undefined) return `${lead}${testChangeAnswerWords(answer)}`;
+  const loose = testChangeMarkerRest(body);
+  return loose === undefined ? text : `${lead}${loose.follows ? "The code review's note on a changed test" : "The code review did not accept a changed test"}: ${loose.rest}`;
 }
 
 /** What a coder said about a test: its name as it wrote it, and why. */

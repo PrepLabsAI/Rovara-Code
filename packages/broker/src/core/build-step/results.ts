@@ -522,9 +522,11 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
     // Plan-checked test changes: when the code review was asked about test changes the plan did not name, its answers are read and its findings set right here (a no, or no answer, is a blocking finding).
     const answered = applyTestChangeAnswers(workflow, candidate.digest, reportsAsGiven);
     const kept = answered.reports;
-    // A new review of this code starts without the earlier second review's block (the new opinion sets it again if it blocks).
-    const { blockReason: _earlier, secondReviewBlock: _earlierSecond, ...base } = workflow;
+    // A new review of this code starts without the earlier second review's block (the new opinion sets it again if it blocks). The test-change record after the answers is part of what the reviews are recorded on: a review
+    // left blocked by an unanswered test change says so with the changes still open.
+    const { blockReason: _earlier, secondReviewBlock: _earlierSecond, ...started } = workflow;
     void _earlier; void _earlierSecond;
+    const base = withTestChanges(started, answered.record);
     const opinion = deps.secondReview?.opinionOf({
       recorded: operation.secondReviewPlan, operationId: operation.id, terminalStatus: ended.status, result: reported, ...(deps.modelCalls === undefined ? {} : { aliasesCalled: deps.modelCalls(operation.id) ?? new Set<string>() }), currentCandidateDigest: workflow.candidate?.digest, accepted: workflow.acceptedFindings, now,
     });
@@ -553,7 +555,6 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
       });
     }
     if (flow !== undefined) next = { ...next, flow };
-    next = withTestChanges(next, answered.record);
     const blockedReport = opinion?.opinion.blocked === true ? opinion.opinion.report : undefined;
     if (blockedReport !== undefined) {
       // The block is kept IN the workflow (secondReviewBlock), so accepting the first review's findings can never clear it.

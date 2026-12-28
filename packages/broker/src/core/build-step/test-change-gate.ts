@@ -13,7 +13,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { weakeningFactsOf } from "../proof/weakening-flags.js";
 import {
-  decideTestChanges, observedTestChanges, recordOfStep, reviewerQuestion, settleReviewFindings,
+  decideTestChanges, observedTestChanges, recordOfStep, reviewerQuestion, sameTest, settleReviewFindings,
   type ReportFinding, type TestChangeBasis, type TestChangeStep,
 } from "../proof/test-change-check.js";
 import type { ChangedFileEntry } from "../proof/verification-report.js";
@@ -106,9 +106,15 @@ export function testChangeQuestionFor(task: Pick<TaskRecord, "requestText">, wor
 
 type Report = Record<string, unknown>;
 
+const sameChange = (left: { test: string; change: string }, right: { test: string; change: string }): boolean => left.change === right.change && sameTest(left.test, right.test);
+
 /**
  * Reads the code review's answers on the test changes it was asked about and sets the report's findings right (`settleReviewFindings`). The report's status follows its findings. Only the code review answers; a code
- * review that did not run (failed, interrupted) leaves everything as it was, so the questions are asked again with the retried review. Returns the reports to record and the record to keep (record undefined: nothing changes).
+ * review that did not run (failed, interrupted) leaves everything as it was, so the questions are asked again with the retried review.
+ *
+ * A change the reviewer left unanswered is not a finding about the code: when nothing else holds the review back, the code review is recorded as one that gave no answer (`UNKNOWN`, `RESPONSE_MISSING`), which is the
+ * existing "a review could not run" state: it never passes, the pull request waits, Rovara asks again by itself once (a retry, not a send-back to the coder), and a person's "Retry the review" asks again. The record keeps
+ * every change still open (unanswered or refused) for this code, so the same question is put to any review of this code; only a yes closes it. Returns the reports to record and the record to keep (record undefined: nothing changes).
  */
 export function applyTestChangeAnswers(workflow: WorkflowSnapshot, candidateDigest: string, reports: readonly Report[]): { reports: Report[]; record: WorkflowTestChanges | undefined } {
   const kept = workflow.testChanges;
@@ -121,10 +127,25 @@ export function applyTestChangeAnswers(workflow: WorkflowSnapshot, candidateDige
   const critic = reports[index]!;
   const given = (Array.isArray(critic["findings"]) ? critic["findings"] : []) as ReportFinding[];
   const settled = settleReviewFindings({ asked, unacceptable, accepted: kept.accepted ?? [], findings: given });
+  const next = reports.map((report, at) => (at === index ? { ...report, ...criticAfterAnswers(critic, settled) } : report));
+  return { reports: next, record: recordAfterAnswers(kept, settled) };
+}
+
+/** The code review's findings and status once its answers are read: the findings set right, the status following them, and, with nothing else holding it back, an unanswered question makes it a review that gave no answer. */
+function criticAfterAnswers(critic: Report, settled: ReturnType<typeof settleReviewFindings>): Report {
   const introduced = settled.findings.some((finding) => findingBlocks({ origin: finding.origin, advisory: finding.advisory }, "CRITIC"));
+  if (settled.unanswered.length > 0 && !introduced) return { findings: settled.findings, status: "UNKNOWN", failureReason: "RESPONSE_MISSING" };
   const status = critic["status"] === "FINDINGS" && !introduced ? "PASS" : critic["status"] === "PASS" && introduced ? "FINDINGS" : critic["status"];
-  const next = reports.map((report, at) => (at === index ? { ...report, findings: settled.findings, status } : report));
-  const { asked: _asked, unacceptable: _unacceptable, accepted: _accepted, ...rest } = kept;
-  void _asked; void _unacceptable; void _accepted;
-  return { reports: next, record: { ...rest, ...(settled.accepted.length === 0 ? {} : { accepted: settled.accepted.slice(0, WORKFLOW_TEST_CHANGES_MAX) }) } };
+  return { findings: settled.findings, status };
+}
+
+/** What the task keeps after the answers: the changes still open on this code (not yet accepted), the ones that can never be accepted, and the acceptances. */
+function recordAfterAnswers(kept: WorkflowTestChanges, settled: ReturnType<typeof settleReviewFindings>): WorkflowTestChanges {
+  const open = (kept.asked ?? []).filter((entry) => !settled.accepted.some((known) => sameChange(known, entry)));
+  const { asked: _asked, unacceptable, accepted: _accepted, ...rest } = kept;
+  void _asked; void _accepted;
+  return {
+    ...rest, ...(open.length === 0 ? {} : { asked: open }), ...((unacceptable ?? []).length === 0 ? {} : { unacceptable }),
+    ...(settled.accepted.length === 0 ? {} : { accepted: settled.accepted.slice(0, WORKFLOW_TEST_CHANGES_MAX) }),
+  };
 }

@@ -7,7 +7,7 @@
 // Shrink (design 2.7), level by level: 0 full; 1 and 2 the tables fold their passed rows (as before); 3 "What Rovara used" becomes a count and a link, and the requirement table folds its proven rows; 4 every drawer body becomes
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
-import { EVAL_NOT_RUN_SENTENCES, type EvidencePack, TESTING_REASON_TEXT, isTestPath, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff, madeFieldsOf } from "@agentx/contracts";
+import { plainFindingText, EVAL_NOT_RUN_SENTENCES, type EvidencePack, TESTING_REASON_TEXT, isTestPath, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff, madeFieldsOf } from "@agentx/contracts";
 import { isStaticReaderCommand } from "../../developer/plan-quality.js";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
 import { boundEvidence, runPackOf } from "./evidence-lines.js";
@@ -227,7 +227,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const words = weakeningLines(weakeningFactsOf(files, pack));
   const notCompared = weakeningProof === undefined ? [] : notComparedLines(weakeningProof.testProof, weakeningProof.candidateDigest);
   const accepted: VerdictAcceptedFinding[] = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === digest).map((finding) => ({
-    role: finding.role, text: redactText(finding.text), reason: redactText(finding.reason), ...(context.acceptedBy?.[finding.fingerprint] === undefined ? {} : { by: context.acceptedBy[finding.fingerprint]! }),
+    role: finding.role, text: redactText(plainFindingText(finding.text)), reason: redactText(finding.reason), ...(context.acceptedBy?.[finding.fingerprint] === undefined ? {} : { by: context.acceptedBy[finding.fingerprint]! }),
   }));
   const reviewWord = (role: "CRITIC" | "SECURITY") => ((workflow.reviews ?? []).some((review) => review.role === role && review.candidateDigest === digest && review.status === "FINDINGS") ? "passed_after_accepted" as const : "passed" as const);
   const gatedReviews = reviewGateEntries({ ...(workflow.candidate === undefined ? {} : { candidate: workflow.candidate }), ...(workflow.reviews === undefined ? {} : { reviews: workflow.reviews }) });
