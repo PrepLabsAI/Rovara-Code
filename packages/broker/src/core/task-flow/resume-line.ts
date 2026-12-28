@@ -14,7 +14,7 @@ import { taskKey } from "./keys.js";
 import { limitReached } from "./limits.js";
 import { readTask } from "./reads.js";
 import { workflowEnded } from "./finished-slots.js";
-import { isTerminalStatus, readOperation } from "./results.js";
+import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { readWorkspace } from "./stage-machine.js";
 import { listQueue, queueEntryKey, queuePersonKey, type QueueEntry } from "./task-queue-read.js";
 import { dispatchQueueName, iso, limitsOf, log } from "./support.js";
@@ -106,8 +106,18 @@ export async function placeForResume(deps: TaskFlowDeps, operation: OperationRec
   throw new Error("the run could not be put in line or given its place just now");
 }
 
-/** Takes a stale entry (its task closed or moved on, or its run ended) out of the line and clears the task's mark. Never a count: a resume entry has none. */
+/**
+ * Takes a stale entry (its task closed or moved on, or its run ended) out of the line and clears the task's mark. Never a count: a resume entry has none. The entry was the only thing that would ever send its run again (the run's
+ * dispatch message was acknowledged when it joined), so a run that is still accepted and still holds the workspace is ended as failed first, fenced to its own hold: nothing is left live with nobody to send it, and the person's Retry
+ * prepares again. Done before the entry goes, so an end that fails leaves the entry to be dropped again by the next pass.
+ */
 async function dropEntry(deps: TaskFlowDeps, entry: QueueEntry, developerId: string, task: TaskRecord | undefined): Promise<void> {
+  const resume = entry.resume!;
+  if (await runIsLive(deps, resume)) {
+    const live = await readOperation(deps, resume.workspaceId, resume.operationId);
+    if (live !== undefined) await recordOperationResult(deps, { workspaceId: live.workspaceId, operationId: live.id, fence: live.fence, status: "FAILED", error: "it gave up its place in line: the task no longer waits for a place" });
+    log(deps, { event: "task_flow.resume_line_run_ended", taskId: entry.taskId });
+  }
   const items: TransactItem[] = [{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }];
   if (task?.placeWaiting?.operationId === entry.resume?.operationId) items.push({ kind: "update", key: taskKey(task!.taskId), ops: [change.remove("placeWaiting")], condition: when.exists("placeWaiting") });
   await deps.store.transact(items);
@@ -119,6 +129,17 @@ async function runIsLive(deps: TaskFlowDeps, resume: NonNullable<QueueEntry["res
   const operation = await readOperation(deps, resume.workspaceId, resume.operationId);
   if (workspace === undefined || operation === undefined || workspace.status === "CLOSED" || workspace.status === "CLOSING") return false;
   return workspace.activeOperationId === operation.id && workspace.fence === operation.fence && !isTerminalStatus(operation.status) && operation.status === "ACCEPTED";
+}
+
+/**
+ * Whether the task's run waits in the person's line for a place and could still be sent when one is given back: the task is open, names that run as the one waiting, and the run is still accepted and holds the workspace. Such a wait
+ * is the person's line and not a preparation that hangs: the step's row does not block the task for it (`processDueDispatchRow`), and the wait keeps its own words on the page.
+ */
+export async function waitsInPlaceLine(deps: TaskFlowDeps, taskId: string): Promise<boolean> {
+  const task = await readTask(deps, taskId);
+  if (task?.placeWaiting === undefined || task.closedAt !== undefined || task.closeOperationId !== undefined) return false;
+  const workspace = await readWorkspace(deps, task.workspaceId);
+  return workspace !== undefined && workspace.activeOperationId === task.placeWaiting.operationId && runIsLive(deps, { workspaceId: workspace.id, operationId: task.placeWaiting.operationId, kind: "prepare" });
 }
 
 /**

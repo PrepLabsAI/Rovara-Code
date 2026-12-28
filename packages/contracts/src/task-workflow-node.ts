@@ -1645,8 +1645,10 @@ export function startWorkflowBranchSync(currentInput: unknown, input: { reposito
 export function oneMoreSyncTry(currentInput: unknown, now: string): WorkflowSnapshot | undefined {
   const current = validSnapshot(currentInput);
   const failures = current.syncFailures;
-  if (failures === undefined || current.stage !== "WAIT_FOR_MERGE" || (current.state !== "BLOCKED" && current.state !== "WAITING") || current.branchSync !== undefined) return undefined;
-  if (current.state === "WAITING" && failures.count < SYNC_FAILURES_MAX) return undefined;
+  if (failures === undefined || current.stage !== "WAIT_FOR_MERGE" || current.branchSync !== undefined) return undefined;
+  // Only a give-up: a quiet one (WAITING with the count at the stop) or the blocked one in the give-up's own words. Any other block, or a count below the stop, is not Rovara's give-up and is left to its own way out.
+  const gaveUp = current.state === "WAITING" ? failures.count >= SYNC_FAILURES_MAX : current.state === "BLOCKED" && isBranchSyncGiveUpReason(current.blockReason);
+  if (!gaveUp) return undefined;
   const { blockReason: _blockReason, ...rest } = current;
   void _blockReason;
   return WorkflowSnapshotSchema.parse({

@@ -1,7 +1,7 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, stepNameOfStage, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, oneMoreSyncTry, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowDecision, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, WORKFLOW_BLOCK_REASONS, stepNameOfStage, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, oneMoreSyncTry, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowDecision, type WorkflowSnapshot } from "@agentx/contracts";
 import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
 import { askForSync } from "../branch-sync/human-activity.js";
 import { recoveryRowKey } from "../merge/store.js";
@@ -128,13 +128,21 @@ export async function askForSyncAgain(deps: TaskFlowDeps, taskId: string, at: nu
   if (!asked || repeat) return asked;
   const task = await readTask(deps, taskId);
   if (task === undefined || task.closedAt !== undefined || task.closeOperationId !== undefined || task.workflow === undefined) return asked;
+  let reopened = true;
   try {
     const again = oneMoreSyncTry(task.workflow, new Date(at).toISOString());
-    if (again !== undefined) await commitWorkflow(deps, task, again, []);
+    if (again !== undefined) reopened = await commitWorkflow(deps, task, again, []);
   } catch (error) {
-    if (!(error instanceof WorkflowTransitionError)) throw error;
+    if (!(error instanceof WorkflowTransitionError)) { await takeAskBack(deps, taskId, at, prior); throw error; }
   }
+  // The ask is not recorded as done when the try it was for could not be let go: the person's press again (within the minute too) is a new ask.
+  if (!reopened) await takeAskBack(deps, taskId, at, prior);
   return asked;
+}
+
+/** Puts the standing ask back as it was before this ask (best effort; only while it still is this ask's). */
+async function takeAskBack(deps: TaskFlowDeps, taskId: string, at: number, prior: unknown): Promise<void> {
+  await deps.store.update({ key: recoveryRowKey(taskId), ops: [typeof prior === "number" ? change.set("syncAskedAt", prior) : change.remove("syncAskedAt")], condition: when.eq("syncAskedAt", at) }).catch(() => undefined);
 }
 
 /** A block that says Rovara stopped fixing a conflict at the check step is not offered another paid try. */

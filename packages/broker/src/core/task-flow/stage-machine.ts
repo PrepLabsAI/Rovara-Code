@@ -736,7 +736,8 @@ async function processDueDispatchRow(deps: TaskFlowDeps, row: DispatchRowRecord,
       report.stale += 1;
       return;
     }
-    if (Date.parse(iso(deps)) - Date.parse(row.createdAt) > WAIT_ROW_MAX_SECONDS * 1_000) {
+    // A run that waits in the person's line for an open-task place is not a workspace that never became free: the line starts it when a place is given back, and the page says that it waits for a place.
+    if (Date.parse(iso(deps)) - Date.parse(row.createdAt) > WAIT_ROW_MAX_SECONDS * 1_000 && !(await (await import("./resume-line.js")).waitsInPlaceLine(deps, row.taskId))) {
       // The workspace never became free for this step: it is not going to without help, so the owner is told instead of the row waiting for ever.
       await blockDispatchFailure(deps, row, "Rovara could not start the next step because the workspace did not become ready; retry it.");
       await deps.store.transact([resolveRowItem(deps, row.taskId, row.workflowRevision)]);
@@ -920,7 +921,8 @@ async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string, given?
 async function endBranchSyncAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, workspace: WorkspaceRecord, failed: OperationRecord): Promise<boolean> {
   const now = iso(deps);
   const marker = workflow.branchSync!;
-  const inARow = await countRePrepareFailure(deps, workspace, marker.expectedHeadCommit, failed.id, PREPARATION_FAILURES_MAX);
+  const inARow = await countRePrepareFailure(deps, workspace, marker.expectedHeadCommit, failed, PREPARATION_FAILURES_MAX);
+  if (inARow === undefined) return false;
   const ended = endWorkflowBranchSync(workflow, now, { failed: "preparation", preparationInARow: inARow });
   if ((ended.syncFailures?.count ?? 0) < SYNC_FAILURES_MAX) return commitWorkflow(deps, task, ended);
   const message = branchSyncGiveUpMessage("other");
