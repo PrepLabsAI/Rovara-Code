@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, isShareablePackageEcosystem, type ProjectCommand } from "@agentx/contracts";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
+import { testToolsNote, testToolsOf, type TestTools } from "./dependency-test-tools.js";
 import { inspectRepository } from "./private-install-plan.js";
 import { npmrcVariableNames, privateLibrariesOf, type PrivateLibrary } from "./private-libraries.js";
 
@@ -52,9 +53,10 @@ interface Recipe {
   steering?: readonly string[];
   /** The recipe is planned only for a repository that has one of its lockfiles (uv and Poetry: a project file alone does not say which tool installs it). */
   requiresLock?: true;
-  prefetch(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
+  /** `tools`: the test tools the repository declares (Python recipes only: dependency-test-tools.ts), whose soft steps come after the recipe's own. */
+  prefetch(pinned: boolean, tools?: TestTools): ReadonlyArray<{ executable: string; args: readonly string[] }>;
   /** The install line of a round, offline from the data. Empty when the project's own commands read the data directly (Go, cargo, Maven). */
-  install(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
+  install(pinned: boolean, tools?: TestTools): ReadonlyArray<{ executable: string; args: readonly string[] }>;
 }
 
 const cacheFolder = (name: string): string => join(SANDBOX_CACHE_DIRECTORY, name);
@@ -200,20 +202,20 @@ const RECIPES: readonly Recipe[] = [
     prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, PNPM_PREFETCH_SCRIPT] }],
     install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, PNPM_INSTALL_SCRIPT] }] },
   { ecosystem: "pip", lockfiles: ["requirements.txt"], manifests: ["requirements.txt"], data: ["wheels"], words: "Python packages", steering: ["setup.py", "setup.cfg", "pyproject.toml"],
-    prefetch: () => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }],
-    install: () => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }] },
+    prefetch: (_pinned, tools) => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }, ...(tools?.prefetch ?? [])],
+    install: (_pinned, tools) => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }, ...(tools?.install ?? [])] },
   // PYTHON PROJECT ENVIRONMENTS (fix 5, 14 Dec retest: "pytest isn't installed", R2/R4/S4/W3): a project's own virtual environment `.venv` in the clean round, for uv, Poetry and pyproject-only projects, from the same store. ONE Python recipe per repository
   // (`chosenPythonOf`: uv.lock, poetry.lock, requirements.txt, then a `[project]` table), as Get ready chooses. All three install with `uv` (the image has it), which keeps what it downloaded in `UV_CACHE_DIR` (`.agentx-cache/uv-cache`, home-cache.ts)
   // and installs again from there with `--offline`; the project's own build backend runs in the prefetch, so an entry is ONE COMMIT's alone (`entryScope`).
   { ecosystem: "uv", lockfiles: ["uv.lock"], manifests: ["pyproject.toml"], requiresLock: true, data: ["uv-cache"], words: "Python packages (uv)", steering: ["uv.toml", "setup.py", "setup.cfg"],
-    prefetch: () => [{ executable: "uv", args: ["sync", "--frozen"] }],
-    install: () => [{ executable: "uv", args: ["sync", "--frozen", "--offline"] }] },
+    prefetch: (_pinned, tools) => [{ executable: "uv", args: ["sync", "--frozen"] }, ...(tools?.prefetch ?? [])],
+    install: (_pinned, tools) => [{ executable: "uv", args: ["sync", "--frozen", "--offline"] }, ...(tools?.install ?? [])] },
   { ecosystem: "poetry", lockfiles: ["poetry.lock"], manifests: ["pyproject.toml"], requiresLock: true, data: ["uv-cache", "poetry-frozen"], words: "Python packages (Poetry)", steering: ["poetry.toml", "setup.py", "setup.cfg"],
     prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, POETRY_PREFETCH_SCRIPT] }],
     install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, POETRY_INSTALL_SCRIPT] }] },
   { ecosystem: "pyproject", lockfiles: [], manifests: ["pyproject.toml"], data: ["uv-cache"], words: "Python packages (pyproject)", steering: ["uv.toml", "setup.py", "setup.cfg"],
-    prefetch: () => [{ executable: "uv", args: ["sync"] }],
-    install: () => [{ executable: "uv", args: ["sync", "--offline"] }] },
+    prefetch: (_pinned, tools) => [{ executable: "uv", args: ["sync"] }, ...(tools?.prefetch ?? [])],
+    install: (_pinned, tools) => [{ executable: "uv", args: ["sync", "--offline"] }, ...(tools?.install ?? [])] },
   { ecosystem: "composer", lockfiles: ["composer.lock"], manifests: ["composer.json"], data: ["composer"], words: "PHP packages", steering: ["auth.json"],
     prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, COMPOSER_PREFETCH_SCRIPT] }],
     install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, COMPOSER_INSTALL_SCRIPT] }] },
@@ -328,7 +330,7 @@ const commandOf = (repoPath: string, step: { executable: string; args: readonly 
  * What makes a store entry this round's alone: a plan with private libraries (its entry holds their data), or a pip requirements file that points at the repository's own files or a URL (the prefetch can run that code), which is this commit's alone.
  * Undefined: the entry is shared by every lockfile with the same files.
  */
-function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockBytes: Buffer | undefined, commit: string | undefined): string | undefined {
+function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockBytes: Buffer | undefined, commit: string | undefined, testToolsLocal = false): string | undefined {
   if (hasPrivateLibraries) return randomUUID();
   // Gradle's prefetch RUNS the project's build logic with the network (its scripts, but also buildSrc's and an included build's Java/Kotlin sources, an in-project annotation processor, the test sources testClasses compiles), and that code
   // can write anything into modules-2. No file list can key all of it, so an entry is ONE COMMIT's alone: the candidate's build logic never fills the entry the original code's side (or another task) reads, whatever files it left alone.
@@ -340,7 +342,7 @@ function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockByte
   // pnpm too: `pnpm fetch` loads the project's pnpmfile hooks (`.pnpmfile.cjs`, or the file `.npmrc`/pnpm-workspace.yaml names), which can require any of the checkout's files, and the entry now carries the pnpm that the offline line RUNS
   // (`corepack`). A candidate's hooks must never fill the entry the original code's side, or another task, runs.
   if (ecosystem === "pnpm") return commit ?? randomUUID();
-  const local = ecosystem === "pip" && lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")));
+  const local = ecosystem === "pip" && ((lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")))) || testToolsLocal);
   return local ? commit ?? randomUUID() : undefined;
 }
 
@@ -444,30 +446,40 @@ async function recipeManifests(folder: string, recipe: Recipe, lock: KeyFile | u
   return manifests;
 }
 
-interface PlanInput { input: { repoPath: string; image: string; commit?: string; prefetchSeconds?: number }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> } }
+interface PlanInput { input: { repoPath: string; image: string; commit?: string; prefetchSeconds?: number }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> }; tools?: TestTools | undefined }
 
 /** One recipe's plan: its key over every file it reads, the prefetch and the install. */
-function planOf({ input, recipe, lock, manifests, pins, privates }: PlanInput): DependencyPlan {
+function planOf({ input, recipe, lock, manifests, pins, privates, tools }: PlanInput): DependencyPlan {
   // A requirements line that points at the repository's own files (or a URL) can run that code in the prefetch: the entry is then this commit's alone.
   const ownLibraries = recipe.ecosystem === "npm" ? privates.libraries : [];
   const libraryEnv = ownLibraries.length > 0 ? privates.emptyVariables : undefined;
-  const scope = entryScope(recipe.ecosystem, ownLibraries.length > 0, lock?.bytes, input.commit);
+  const scope = entryScope(recipe.ecosystem, ownLibraries.length > 0, lock?.bytes, input.commit, tools?.localLines === true);
   // Pinned only by a lockfile (pip's `requirements.txt` counts: it is the one file pip reads). Maven has none: what the pom does not pin (plugins, ranges) floats, and the notes say so.
   const pinned = lock !== undefined;
-  const files = [...(lock === undefined ? [] : [{ path: lock.name, bytes: lock.bytes }]), ...manifests, ...pins]
+  const files = [...(lock === undefined ? [] : [{ path: lock.name, bytes: lock.bytes }]), ...manifests, ...(tools?.keyFiles ?? []), ...pins]
     .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index)
     .map((file) => ({ path: file.path, sha256: createHash("sha256").update(file.bytes).digest("hex") }))
     .sort((a, b) => a.path.localeCompare(b.path));
-  const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }) })).digest("hex").slice(0, 32);
+  // The test tools' own steps are in the key, so an entry made before they existed (or by other steps) is never read as holding them; a plan with no tools keeps its key.
+  const toolSteps = tools === undefined ? undefined : [...tools.prefetch, ...tools.install].map((step) => [step.executable, ...step.args]);
+  const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }), ...(toolSteps === undefined ? {} : { toolSteps }) })).digest("hex").slice(0, 32);
   const shareable = scope === undefined && isShareablePackageEcosystem(recipe.ecosystem) && !files.some((file) => basename(file.path) === "auth.json");
   return {
     ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files, shareable,
-    prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, input.prefetchSeconds ?? PREFETCH_SECONDS, libraryEnv)),
-    install: recipe.install(pinned).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
+    prefetch: recipe.prefetch(pinned, tools).map((step) => commandOf(input.repoPath, step, input.prefetchSeconds ?? PREFETCH_SECONDS, libraryEnv)),
+    install: recipe.install(pinned, tools).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
     data: recipe.data, words: recipe.words,
     ...(lock === undefined ? {} : { lockfile: lock.name }),
     ...(ownLibraries.length === 0 ? {} : { privateLibraries: ownLibraries }),
   };
+}
+
+/** The declared test tools of a Python recipe (none for any other ecosystem), with the note that says which were found. */
+async function declaredToolsFor(folder: string, ecosystem: Ecosystem, where: string, notes: string[]): Promise<TestTools | undefined> {
+  if (ecosystem !== "uv" && ecosystem !== "pyproject" && ecosystem !== "pip") return undefined;
+  const tools = await testToolsOf(folder, ecosystem);
+  if (tools !== undefined) notes.push(testToolsNote(tools, where));
+  return tools;
 }
 
 /**
@@ -492,7 +504,9 @@ export async function planDependencies(input: { checkoutRoot: string; repoPath: 
     const lock = await lockIn(folder, recipe);
     const manifests = await recipeManifests(folder, recipe, lock);
     if (manifests === undefined) continue;
-    plans.push(planOf({ input, recipe, lock, manifests, pins, privates }));
+    // The test tools the project declares (tox.ini, a test extra or group, a test requirements file) go into the clean copy too, from the reader Get ready uses; a tool declared nowhere is never guessed.
+    const tools = await declaredToolsFor(folder, recipe.ecosystem, where, notes);
+    plans.push(planOf({ input, recipe, lock, manifests, pins, privates, tools }));
     if (lock === undefined) notes.push(`the ${recipe.words} for ${where} came from its manifest, not a lockfile, so nothing pins their versions`);
   }
   return { plans, notes };

@@ -25,6 +25,7 @@ import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TEST_PROOF_RAW_COMMAND_
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
+import { missingRunnerOf } from "./runner-missing.js";
 import { isTestPath } from "./test-paths.js";
 import { inlineChangeOf } from "./rust-inline-tests.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
@@ -382,7 +383,9 @@ async function runOnOriginal(input: { options: RunTestProofOptions; commands: re
   try {
     return await input.originalCode.run(async () => {
       if (!moved) for (const report of reports.values()) if (report.spec.source === "file") await unlink(report.path).catch(() => undefined);
-      const round = await runChecks(subPlan, capture.runners, { budgetMs: input.budgetMs, signal: options.signal });
+      const ran = await runChecks(subPlan, capture.runners, { budgetMs: input.budgetMs, signal: options.signal });
+      // A run whose WHOLE output is its test runner's start-up error ran no test: it is no failure of the old code and no proof (`missing-runner`: closed reading), so it is a check that did not run.
+      const round = { ...ran, entries: ran.entries.map((entry, position) => (entry.after === "failed" && missingRunnerOf(entry, commands[indexes[position]!]) !== undefined ? { ...entry, after: "not_run" as const } : entry)) };
       // Read while the original code is shown, before the files are put back.
       const oldReports = new Map<number, ReadResult>();
       for (const [position, index] of indexes.entries()) {

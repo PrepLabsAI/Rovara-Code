@@ -20,6 +20,7 @@ import type { OriginalCode, OriginalCodeRepository } from "./verification/origin
 import type { TaskSandbox } from "./task-sandbox.js";
 import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
+import { keepTestToolsFailure } from "./dependency-test-tools.js";
 import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
@@ -286,6 +287,8 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
         for (const command of plan.install) {
           const result = await runners.runProjectCommand(command, signal);
           if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}`);
+          // A soft step (the project's declared test tools, dependency-test-tools.ts) that did not finish says so on one marked line; it never stops the round, and the round's notes keep what it said.
+          keepTestToolsFailure(notes, result.stderr, root);
         }
       }
   }
