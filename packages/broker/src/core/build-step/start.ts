@@ -4,7 +4,7 @@ import { reviewStartDecision, workflowCheckResultCleared } from "@agentx/contrac
 // accepts the operation in one transaction with the workflow change that makes it RUNNING (the stage machine's `acceptStep`). The request id of each is made from the task, the revision and
 // the candidate, so a recovered or repeated row is the first one's duplicate.
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
-import { testChangeQuestionFor } from "./test-change-gate.js";
+import { testChangeAsking } from "./test-change-gate.js";
 import { createHash } from "node:crypto";
 import {
   AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
@@ -519,14 +519,16 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const kept = (workflow.reviews ?? []).filter((review) => !roles.includes(review.role));
   // The security review is scaled by what the change touches: the tier and why are kept on the task, and the security reviewer is sent them.
   const security = await securityStartFor(deps, task, workflow, candidate.digest, roles);
+  // The changed tests this code was refused on or left unanswered: put back in the record when an earlier build (or a broker that does not know the lists) cleared them, before the reviews that held them are dropped.
+  const testChangeAsked = await testChangeAsking(deps, task, workflow);
   const next: WorkflowSnapshot = {
-    ...base, ...security.flow, ...(kept.length === 0 ? {} : { reviews: kept }), reviewStarts: guard.starts, revision: workflow.revision + 1, state: "RUNNING",
+    ...base, ...testChangeAsked.record, ...security.flow, ...(kept.length === 0 ? {} : { reviews: kept }), reviewStarts: guard.starts, revision: workflow.revision + 1, state: "RUNNING",
     ...(options.automaticDecision === undefined ? {} : { decisions: [...workflow.decisions, options.automaticDecision] }), updatedAt: receivedAt,
   };
   const plan = await reviewPlanOf(deps.artifacts, workflow);
   const checks = reviewChecksOf(workflow);
   // Plan-checked test changes: the existing tests the plan did not name that are still open on this code are put to the code reviewer here (empty for any code with none).
-  const testChangeQuestion = testChangeQuestionFor(task, workflow);
+  const testChangeQuestion = testChangeAsked.question;
   const reviewFeedback = await feedbackForReview(deps, task);
   const reviewContext = await reviewContextFor(deps, task, workflow, candidate.digest, security.tier);
   // Second review: does this review carry a second reviewer? It runs INSIDE this operation, so there is no second step, hold or row; with the feature off, or the mode `off`, this is nothing.

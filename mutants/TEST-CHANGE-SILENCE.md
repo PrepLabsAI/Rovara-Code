@@ -34,3 +34,57 @@ Each mutant applied singly (a contracts mutant after `tsc -b packages/contracts`
 | B2 | task-view/checks.ts | the review row's finding shows the marker | "the task's review row, its blocking findings and its notes" |
 | B3 | task-view/checks.ts | the review row's note shows the marker | same |
 | B4 | proof/workflow-pull-request-body.ts | the pull request's notes show the marker | "the pull request description's notes" |
+
+
+## Round 2 (the fix of the independent review: B1 to B4, old records, the exit, notes-only, plain words)
+
+Each mutant applied singly (a contracts mutant after `tsc -b packages/contracts`), then these suites (--maxWorkers=2): `plan-checked-test-changes`, `plan-checked-test-changes-flow`, `test-change-answer-words`, `test-change-answer-reading`,
+`worker-review-questions`, `second-review-plan`, `core-host-lessons`, `core-proof-pr-check-verdict`; then restored. 46 mutants applied, 44 killed, 2 survive as equivalent (R15, W5), reasons below. (The first run left 12 alive; each was killed by a test added
+for it, except those two.)
+
+| # | Location | Mutation | Killed by |
+|---|---|---|---|
+| N1 | gate criticAfterAnswers | the exit at the third run is gone (a gated model only) | flow "after a person's own Retry is silent too ..." |
+| N2 | criticAfterAnswers | a gated (notes-only) model's silence is not a note | flow "a code review by a model that is not rated ..." |
+| N3 | criticAfterAnswers | silence beside nothing is not a review that gave no answer | flow "the first run, and Rovara's own retry ..." |
+| N4 | criticAfterAnswers | the exit comes at the second run | same (the automatic retry must stay silent first) |
+| N5 | task-workflow-node codeReviewRound | the automatic retry and a person's retry are swapped | flow rounds |
+| N6 | gate rebuiltTestChanges | a skip with no reason is not put back as unacceptable | flow "a refusal in this build's words ..." |
+| N7 | rebuiltTestChanges | a finding a person accepted is put back | flow "nothing is put back for a finding the person accepted" |
+| N8 | rebuiltTestChanges | a record for other code is rebuilt | flow "a record made for other code is not rebuilt ..." |
+| R1 | test-change-check verdictAt | a no is never read | reading "a no keeps blocking ..." and others |
+| R2 | verdictAt | a yes with no reason counts | reading "a number past the list, or with no reason ..." |
+| R3 | verdictAt | a yes that is not sole counts | reading "by name, a yes covers the listed name exactly ..." |
+| R4 | readPiece | the number is never read | reading "a yes by number accepts that change and no other" |
+| R5 | readPiece | a number may point at a change that can never be accepted | reading "a number past the asked changes ..." |
+| R6 | readPiece | "yes :: no, it does not follow" stays a yes | reading "a yes whose reason says no is a no" |
+| R7 | readPiece | the shortest listed name wins | reading "the longest listed name ..." |
+| R8 | readPiece | a name that could be several is taken as one | reading "by name, a yes covers the listed name exactly ..." |
+| R9 | asNo | a no keeps the origin and advisory flags the reviewer gave it | reading "a no keeps blocking whatever origin ..." |
+| R10 | textBeforeMarker | the reviewer's own text in front of an answer is dropped | reading "a finding of its own in front of an answer ..." |
+| R11 | piecesIn | only the first marker of a finding is read | reading "one finding that holds two answers ..." |
+| R12 | settleReviewFindings | a second no for one change is said again | reading "two answers for one change say it once ..." |
+| R13 | settleReviewFindings | a yes beside a no is kept as a finding | same |
+| R14 | settleReviewFindings | our own finding repeats a no the reviewer gave | reading "a yes for a change that can never be accepted ..." |
+| R16 | readPiece | number 0 is a number | reading "... 0 names nothing" (it threw) |
+| W1 | task-workflow-node reviewHold | accepting other findings settles an unanswered test | flow "the real finding is accepted, the silent change is still open ..." |
+| W2 | unansweredTestChangeList | another code's record is asked about | flow "the stop never names a test that another code's record asked about" |
+| W3 | workflowFindingProblem | the person's Fix note is lost (raw text compared with plain) | flow "a stored answer is found again where the note was written for it" |
+| W4 | unansweredTestChangeList | a test already answered is still open | flow "a no the person accepts ..." |
+| A1 | workflow-autofix oneReviewSignals | the coder is sent back for "could not check" | flow "... the coder is not sent back by Rovara" |
+| A2 | workflow-autofix reviewSignals | a held, unanswered test is not retried | flow "the real finding is accepted, the silent change is still open ..." |
+| P1 | prompts.ts reviewPrompt | the test-change question also goes to the security review | worker-review-questions |
+| P2 | review.ts | reviewers are given no questions | worker-review-questions |
+| P3 | run-task.ts finishReview | the worker does not pass the prompt on | worker-review-questions |
+| P4 | review.ts | the second reviewer gets the questions | worker-review-questions "a second reviewer is not given the questions ..." |
+| P5 | prompts.ts | the sign-in question reaches the code review only | worker-review-questions |
+| S1 | second-review/store.ts | the task page shows the marker | second-review-plan "the task page lists ..." |
+| S2, S3 | second-review/plan.ts | the PR lines / verdict show the marker | second-review-plan |
+| L1 | core-host/app/lessons-sources.ts | the lessons span keeps the marker | core-host-lessons "taught in plain words" |
+| V1 | proof/pull-request-layout.ts | the verdict's accepted findings keep the marker | core-proof-pr-check-verdict "accepted findings say ..." |
+| Y1 | proof/workflow-pull-request-body.ts | the body's accepted lines keep the marker | test-change-answer-words "the accepted findings the pull request lists ..." |
+| T1 | test-changes.ts plainFindingText | the plain text is not capped | answer-words "never longer than a finding may be" |
+
+Survivors, equivalent:
+- R15 (`afterName` keeps a closing quote after the name): the by-name fuzzy fallback reads the same answer, so no input gives a different result; the strip only saves the fallback.
+- W5 (`unansweredTestChanges({...current, reviews})` read with `current`): the stop is built only for a review that FAILED (no findings), and then both reads agree; for a review that has findings no stop is kept (asserted in the flow test of the third run).

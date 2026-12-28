@@ -2,7 +2,12 @@
 // the answers: a yes is recorded and highlighted and clears the question, a no (or no answer) blocks the review with a finding the normal review loop returns to coding. Nothing is asked for code with no open question.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WorkflowSnapshotSchema, autoFixDecision, workflowAutomaticRetryDecision, createCandidateManifest, createWorkflowSnapshot, wholeTaskSpendUsd, type AutoFixBudget, type WorkflowSnapshot, type WorkflowTestChanges } from "@agentx/contracts";
+import {
+  WorkflowSnapshotSchema, autoFixDecision, classifyBlockedWorkflow, openReviewFindings, resolveWorkflowReviewFindings, submitWorkflowReview, workflowFindingFingerprint, reviewQuestionsOf, sendBackProblems, workflowAutomaticRetryDecision, workflowFindingProblem, workflowResolveFindingsOffered, workflowSendBackOffered,
+  createCandidateManifest, createWorkflowSnapshot, wholeTaskSpendUsd, type AutoFixBudget, type WorkflowSnapshot, type WorkflowTestChanges,
+} from "@agentx/contracts";
+import { rebuiltTestChanges } from "../../packages/broker/src/core/build-step/test-change-gate.js";
+import { workflowPullRequestStatusLines } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 import { blockedWhyOf } from "../../packages/broker/src/core/task-view/blocked-why.js";
 import { recordReviewed } from "../../packages/broker/src/core/build-step/results.js";
 import { startReview } from "../../packages/broker/src/core/build-step/start.js";
@@ -68,10 +73,10 @@ const report = (role: "CRITIC" | "SECURITY", operationId: string, more: Record<s
 });
 
 /** The REVIEW operation ends; the code review reports these findings. */
-async function ends(h: Harness, operation: OperationRecord, findings: Array<Record<string, unknown>>) {
+async function ends(h: Harness, operation: OperationRecord, findings: Array<Record<string, unknown>>, model: Record<string, unknown> = {}) {
   const result = {
     workflowCandidateRepositories: code.repositories,
-    workflowReviews: [report("CRITIC", operation.id, { findings, status: findings.some((finding) => finding["advisory"] !== true) ? "FINDINGS" : "PASS" }), report("SECURITY", operation.id)],
+    workflowReviews: [report("CRITIC", operation.id, { findings, status: findings.some((finding) => finding["advisory"] !== true) ? "FINDINGS" : "PASS", ...model }), report("SECURITY", operation.id)],
   };
   const task = (await readTask(h.deps, taskId))!;
   await recordReviewed(h.deps, task, operation, { status: "SUCCEEDED", outcome: { kind: "reviewed", result } as never });
@@ -194,5 +199,213 @@ describe("plan-checked test changes in the review step", () => {
     const workflow = await ends(h, await started(h), []);
     expect(workflow.testChanges).toBeUndefined();
     expect(workflow.reviews?.find((review) => review.role === "CRITIC")?.status).toBe("PASS");
+  });
+});
+
+// ---- the review the questions reach, the way out of a silent review, and the answers a person gives
+
+const owner = "a".repeat(64);
+const silentAsked: WorkflowTestChanges = { turnGiven: true, candidateDigest: code.digest, basis: "plan", asked: [{ test: "test/notes.test.js", change: "update" }] };
+const blockedAt = (workflow: WorkflowSnapshot): WorkflowSnapshot => WorkflowSnapshot_(workflow, { stage: "REVIEW", state: "BLOCKED", blockReason: "the code review did not pass" });
+function WorkflowSnapshot_(workflow: WorkflowSnapshot, change: Record<string, unknown>): WorkflowSnapshot { return WorkflowSnapshotSchema.parse({ ...workflow, ...change }); }
+const criticOf = (workflow: WorkflowSnapshot) => workflow.reviews?.find((review) => review.role === "CRITIC");
+const resolveInput = (workflow: WorkflowSnapshot, action: "ACCEPT" | "FIX") => ({
+  requestId: randomUUID(), expectedRevision: workflow.revision, candidateDigest: code.digest,
+  resolutions: openReviewFindings(workflow).map((finding) => ({ findingId: finding.findingId, action, note: action === "ACCEPT" ? "the person looked at it" : "" })),
+});
+
+describe("the question reaches the code review, by number", () => {
+  it("the review operation's prompt carries the numbered question as a block for the code review only, and the sign-in question for both", async () => {
+    const h = await seeded(asked);
+    const operation = await started(h);
+    const prompt = String((operation.dispatch.payload as { prompt?: string }).prompt);
+    const blocks = reviewQuestionsOf(prompt);
+    const forCode = blocks.filter((block) => block.roles.includes("CRITIC")).map((block) => block.text).join("\n");
+    const forSecurity = blocks.filter((block) => block.roles.includes("SECURITY")).map((block) => block.text).join("\n");
+    expect(forCode).toContain('1. removed "tests/test_importer.py"');
+    expect(forCode).toContain("TEST-CHANGE-YES: <number> :: <why>");
+    expect(forSecurity).not.toContain("TEST-CHANGE");
+    expect(forSecurity).toContain("sign-in");
+  });
+});
+
+describe("silence is asked again, then gets the way out every blocked review has", () => {
+  /** The first review is silent, Rovara's own retry is silent, and then a person presses Retry the review. */
+  async function silentRounds(rounds: 1 | 2 | 3, model: Record<string, unknown> = {}) {
+    const h = await seeded(silentAsked);
+    let workflow = await ends(h, await started(h), [], model);
+    for (let round = 2; round <= rounds; round += 1) {
+      await freed(h);
+      if (round === 2) {
+        const decision = workflowAutomaticRetryDecision(workflow, { expectedRevision: workflow.revision, stage: "REVIEW", reason: "A review stopped before it finished.", spend: budget().spend, now: NOW });
+        await putTask(h, WorkflowSnapshotSchema.parse({ ...workflow, decisions: [...workflow.decisions, decision] }));
+        workflow = await ends(h, await started(h, { retry: true, automaticDecision: decision } as never), [], model);
+      } else {
+        workflow = await ends(h, await started(h, { retry: true }), [], model);
+      }
+    }
+    return { h, workflow };
+  }
+
+  it("the first run, and Rovara's own retry, give the code review that gave no answer; nothing is sent to coding and no finding is made", async () => {
+    for (const rounds of [1, 2] as const) {
+      const { workflow } = await silentRounds(rounds);
+      expect(criticOf(workflow)).toMatchObject({ status: "UNKNOWN", failureReason: "RESPONSE_MISSING", findings: [] });
+      expect(openReviewFindings(workflow)).toEqual([]);
+    }
+  });
+
+  it("after a person's own Retry is silent too, Rovara says what it could not check as a finding the person accepts or sends back: the coder is not sent back by Rovara", async () => {
+    const { workflow } = await silentRounds(3);
+    // The findings are the stop: no "could not run" stop is kept beside them.
+    expect(workflow.blockStop).toBeUndefined();
+    const words = "Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing: the code review gave no answer to that question.";
+    expect(criticOf(workflow)).toMatchObject({ status: "FINDINGS", findings: [{ text: words, origin: "INTRODUCED" }] });
+    expect(JSON.stringify(workflow.reviews)).not.toMatch(MARKER);
+    const blocked = blockedAt(workflow);
+    expect(openReviewFindings(blocked).map((finding) => finding.text)).toEqual([words]);
+    expect(workflowResolveFindingsOffered(blocked)).toBe(true);
+    expect(workflowSendBackOffered(blocked)).toBe(true);
+    // Rovara asks the person, never the coder, for it.
+    expect(classifyBlockedWorkflow(blocked)).toEqual([{ class: "person", code: "review-unusable" }]);
+    expect(autoFixDecision(blocked, {}, budget())).toMatchObject({ action: "ASK", reason: "needs-a-person" });
+  });
+
+  it("accepting it lets the change go on, and the pull request lists the acceptance with the test named; it does not stand for any later code", async () => {
+    const { workflow } = await silentRounds(3);
+    const blocked = blockedAt(workflow);
+    const done = resolveWorkflowReviewFindings(blocked, resolveInput(blocked, "ACCEPT"), { actorId: owner }, { now: NOW });
+    expect([done.stage, done.state]).toEqual(["PULL_REQUEST", "READY"]);
+    const lines = workflowPullRequestStatusLines(done).join("\n");
+    expect(lines).toContain("Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing");
+    expect(lines).toContain("accepted: the person looked at it");
+    expect(lines).not.toMatch(MARKER);
+    // Only for this code: the acceptance is not a reviewer's yes kept for later code, and the record still holds the change as unchecked.
+    expect(done.testChanges?.accepted).toBeUndefined();
+    expect(done.acceptedFindings?.every((entry) => entry.candidateDigest === code.digest)).toBe(true);
+  });
+
+  it("sending it back to coding tells the coder in plain words, with no marker", async () => {
+    const { workflow } = await silentRounds(3);
+    const text = sendBackProblems(blockedAt(workflow)).map((problem) => problem.text).join("\n");
+    expect(text).toContain("Rovara could not check whether the changed test `test/notes.test.js`");
+    expect(text).not.toMatch(MARKER);
+  });
+
+  it("a code review by a model that is not rated to block gives notes only, so silence passes with a visible note", async () => {
+    const { workflow } = await silentRounds(1, { version: "an-unrated-model-9" });
+    expect(criticOf(workflow)?.status).toBe("FINDINGS");
+    expect(criticOf(workflow)?.findings[0]?.text).toContain("Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing");
+    expect([workflow.stage, workflow.state]).toEqual(["PULL_REQUEST", "READY"]);
+    expect(workflowPullRequestStatusLines(workflow).join("\n")).toContain("Rovara could not check whether the changed test `test/notes.test.js`");
+  });
+});
+
+describe("accepting other findings does not settle a changed test nobody answered", () => {
+  const two = (asked: WorkflowTestChanges) => async () => {
+    const h = await seeded(asked);
+    const workflow = await ends(h, await started(h), [{ text: "The retry never stops", origin: "INTRODUCED", file: "src/a.ts", line: 3 }]);
+    return blockedAt(workflow);
+  };
+
+  it("the real finding is accepted, the silent change is still open: the task stays at the review with the could-not-check stop, and a retry of the review asks again", async () => {
+    const blocked = await two(silentAsked)();
+    expect(workflowResolveFindingsOffered(blocked)).toBe(true);
+    const held = resolveWorkflowReviewFindings(blocked, resolveInput(blocked, "ACCEPT"), { actorId: owner }, { now: NOW });
+    expect([held.stage, held.state]).toEqual(["REVIEW", "BLOCKED"]);
+    expect(held.acceptedFindings).toHaveLength(1);
+    expect(held.blockStop?.stop).toMatchObject({ code: "REVIEW_COULD_NOT_RUN", action: { id: "step.retry" } });
+    expect(held.blockStop?.stop.cause).toContain("Rovara could not check whether the changed test `test/notes.test.js` still tests the same thing");
+    expect(held.testChanges?.asked).toEqual(silentAsked.asked);
+    expect(autoFixDecision(held, {}, budget())).toMatchObject({ action: "RETRY", stage: "REVIEW", codes: ["review-run-failed"] });
+  });
+
+  it("a no the person accepts is a change they decided about: it does not hold the task, and an unaccepted one is still theirs to decide", async () => {
+    const h = await seeded(asked);
+    const refusedWorkflow = blockedAt(await ends(h, await started(h), [{ text: "TEST-CHANGE-NO: 1 :: the request does not remove it", origin: "INTRODUCED" }]));
+    expect(openReviewFindings(refusedWorkflow).map((finding) => finding.text)).toEqual(["The removed test `tests/test_importer.py` does not follow from the request: the request does not remove it."]);
+    const done = resolveWorkflowReviewFindings(refusedWorkflow, resolveInput(refusedWorkflow, "ACCEPT"), { actorId: owner }, { now: NOW });
+    expect([done.stage, done.state]).toEqual(["PULL_REQUEST", "READY"]);
+  });
+
+  it("the stop never names a test that another code's record asked about", async () => {
+    const blocked = await two(silentAsked)();
+    const elsewhere = WorkflowSnapshotSchema.parse({ ...blocked, testChanges: { ...silentAsked, candidateDigest: "f".repeat(64) } });
+    const held = resolveWorkflowReviewFindings(elsewhere, resolveInput(elsewhere, "ACCEPT"), { actorId: owner }, { now: NOW });
+    expect([held.stage, held.state]).toEqual(["PULL_REQUEST", "READY"]);
+  });
+});
+
+describe("the person's note on a finding they send back, and the length of what they accept", () => {
+  it("a stored answer is found again where the note was written for it: the coder is told it, and the page lists it, in the same plain words", async () => {
+    const h = await seeded(undefined);
+    const workflow = blockedAt(await ends(h, await started(h), [{ text: "TEST-CHANGE-NO: test/a.test.js :: the assertion was deleted", origin: "INTRODUCED", file: "test/a.test.js", line: 7 }]));
+    const [open] = openReviewFindings(workflow);
+    const listed = workflowFindingProblem(open!.role, open!);
+    expect(sendBackProblems(workflow).some((problem) => problem.source === listed.source && problem.text === listed.text)).toBe(true);
+  });
+
+  it("an answer stored with a long reason is cut to what an accepted finding may hold, and accepting it works", async () => {
+    const h = await seeded(undefined);
+    const workflow = blockedAt(await ends(h, await started(h), [{ text: `TEST-CHANGE-NO: test/a.test.js :: ${"x".repeat(560)}`, origin: "INTRODUCED" }]));
+    expect(openReviewFindings(workflow)[0]!.text.length).toBeLessThanOrEqual(600);
+    expect(() => resolveWorkflowReviewFindings(workflow, resolveInput(workflow, "ACCEPT"), { actorId: owner }, { now: NOW })).not.toThrow();
+  });
+});
+
+describe("a record an older build left, put back before the reviews that held it are dropped", () => {
+  const oldFinding = (text: string) => ({ operationId: randomUUID(), candidateDigest: code.digest, role: "CRITIC", provider: "anthropic", version: "claude-opus-5-5", status: "FINDINGS", findings: [{ text, origin: "INTRODUCED" }], readOnly: true, recordedAt: NOW });
+  async function afterOld(text: string, more: Record<string, unknown> = {}) {
+    const h = createHarness({ companyId: COMPANY, audit: "recording" });
+    await h.registerProject();
+    // What an older build left: the answers stripped from the record, the review that refused them still stored.
+    await putTask(h, WorkflowSnapshotSchema.parse({ ...workflowAt({ turnGiven: true, candidateDigest: code.digest, basis: "plan" }), stage: "REVIEW", state: "BLOCKED", blockReason: "the code review did not pass", reviews: [oldFinding(text)], ...more }));
+    await freed(h);
+    const operation = await started(h, { retry: true });
+    return { operation, task: (await readTask(h.deps, taskId))!.workflow! };
+  }
+
+  it("a refusal the older build stored in its marker words is asked again, by number, and kept open on this code", async () => {
+    const { operation, task } = await afterOld("TEST-CHANGE-NO: test/notes.test.js :: the reviewer did not answer");
+    expect(task.testChanges?.asked).toEqual([{ test: "test/notes.test.js", change: "update" }]);
+    expect(String((operation.dispatch.payload as { prompt?: string }).prompt)).toContain('1. changed "test/notes.test.js"');
+  });
+
+  it("a refusal in this build's words keeps its kind of change; a skip that needed a reason goes where it can never be accepted, and is not asked", async () => {
+    const removed = await afterOld("The removed test `tests/test_importer.py` does not follow from the request: the request does not remove it.");
+    expect(removed.task.testChanges?.asked).toEqual([{ test: "tests/test_importer.py", change: "remove" }]);
+    const skipped = await afterOld("The skipped test `test/s.test.js` does not follow from the request: a skip needs a stated reason and none was given.");
+    expect(skipped.task.testChanges?.unacceptable).toEqual([{ test: "test/s.test.js", change: "skip" }]);
+    expect(skipped.task.testChanges?.asked).toBeUndefined();
+    expect(String((skipped.operation.dispatch.payload as { prompt?: string }).prompt)).not.toContain("TEST-CHANGE-YES");
+  });
+
+  it("nothing is put back for a finding the person accepted, or for a finding that is not a refusal of a changed test", async () => {
+    const text = "TEST-CHANGE-NO: test/notes.test.js :: weak";
+    const fingerprint = workflowFindingFingerprint("CRITIC", { text });
+    const accepted = await afterOld(text, { acceptedFindings: [{ candidateDigest: code.digest, role: "CRITIC", fingerprint, text, reason: "looked at it", actorId: owner, at: NOW }] });
+    expect(accepted.task.testChanges?.asked).toBeUndefined();
+    const other = await afterOld("The changed test `x.test.js` still tests the same thing");
+    expect(other.task.testChanges?.asked).toBeUndefined();
+  });
+
+  it("a record made for other code is not rebuilt from reviews of this code", async () => {
+    const stale = { turnGiven: true, candidateDigest: "f".repeat(64), basis: "plan" as const };
+    const workflow = WorkflowSnapshotSchema.parse({ ...workflowAt(stale), stage: "REVIEW", state: "BLOCKED", blockReason: "the code review did not pass", reviews: [oldFinding("TEST-CHANGE-NO: test/notes.test.js :: weak")] });
+    expect(rebuiltTestChanges(workflow)).toBeUndefined();
+    const current = WorkflowSnapshotSchema.parse({ ...workflow, testChanges: { ...stale, candidateDigest: code.digest } });
+    expect(rebuiltTestChanges(current)?.asked).toEqual([{ test: "test/notes.test.js", change: "update" }]);
+  });
+
+  it("nothing is put back for another code's record, and the stop never names a test that record asked about", async () => {
+    const elsewhere = { ...silentAsked, candidateDigest: "f".repeat(64) };
+    const h = await seeded(elsewhere);
+    const operation = await started(h);
+    expect(JSON.stringify(operation.dispatch.payload)).not.toContain("TEST-CHANGE");
+    const workflow = await ends(h, operation, []);
+    expect(workflow.testChanges).toEqual(elsewhere);
+    expect(criticOf(workflow)?.status).toBe("PASS");
+    const stop = submitWorkflowReview(WorkflowSnapshotSchema.parse({ ...workflowAt(elsewhere), state: "WAITING" }), report("CRITIC", randomUUID(), { status: "UNKNOWN", failureReason: "RESPONSE_MISSING" }), NOW);
+    expect(stop.blockStop?.stop.cause).toBe("The code review could not run: the reviewer gave no answer.");
   });
 });

@@ -6,7 +6,7 @@ import {
 } from "./rovara-code.js";
 import { INTENT_NOT_WAITING_MESSAGE } from "./errors.js";
 import { stopRecordOf } from "./stop-record.js";
-import { blockStopMember, reviewBlockStop } from "./typed-stop-words.js";
+import { blockStopMember, reviewBlockStop, reviewStopOf } from "./typed-stop-words.js";
 import type { TypedStop } from "./typed-stop.js";
 import { designReviewActive, designReviewAwaitsDesign, rearmedDesignReview, workflowIsDesignReviewing } from "./design-review-state.js";
 import { redactText } from "./redaction.js";
@@ -19,7 +19,7 @@ import { z } from "zod";
 import { WorkflowProposedCheckInputSchema, workflowCheckCommandText, feedbackReplacementCheckProblem, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS } from "./workflow-check-input.js";
 import { E2EQualifiedRoundSchema } from "./e2e.js";
 import { isNoCodeChangedReason, type NoChangeFindings } from "./no-change-findings.js";
-import { plainFindingText, unplannedTestChangeProblems } from "./test-changes.js";
+import { plainFindingText, testChangeNamedAs, testChangeSentenceOf, unplannedTestChangeProblems, type UnplannedTestChange } from "./test-changes.js";
 import { loginBypassProblems } from "./login-bypass.js";
 import { OVERRIDE_REASON_MAX, OVERRIDE_REASON_MIN } from "./override.js";
 
@@ -1031,11 +1031,34 @@ export function completeWorkflowBuild(currentInput: unknown, now: string): Workf
   return WorkflowSnapshotSchema.parse({ ...withoutBlockReason, revision: current.revision + 1, stage: "IMPLEMENT", state: "READY", programStepId: move.step.id, updatedAt: now });
 }
 
-/** The changed tests the code review was asked about on the code the workflow holds and has not answered (the record keeps only those still open): the first, and how many. Undefined when none. */
-function unansweredTestChanges(workflow: Pick<WorkflowSnapshot, "testChanges" | "candidate">): { first: string; count: number } | undefined {
+/**
+ * The changed tests the code review was asked about on the code the workflow holds and has said nothing about: asked, and no finding of the code review of this code is about the test (a no, or the note that Rovara could
+ * not check it, accepted or not). A test a person accepted the finding of is not one. The record keeps every change still open, so this is read from the record and the reviews together.
+ */
+export function unansweredTestChangeList(workflow: Pick<WorkflowSnapshot, "testChanges" | "candidate" | "reviews">): UnplannedTestChange[] {
   const record = workflow.testChanges;
-  const asked = record?.candidateDigest !== undefined && record.candidateDigest === workflow.candidate?.digest ? record.asked ?? [] : [];
-  return asked.length === 0 ? undefined : { first: asked[0]!.test, count: asked.length };
+  const digest = workflow.candidate?.digest;
+  if (record?.candidateDigest === undefined || record.candidateDigest !== digest) return [];
+  const said = new Set((workflow.reviews ?? []).filter((review) => review.role === "CRITIC" && review.candidateDigest === digest)
+    .flatMap((review) => review.findings.flatMap((finding) => { const sentence = testChangeSentenceOf(finding.text); return sentence === undefined ? [] : [sentence.test]; })));
+  return (record.asked ?? []).filter((entry) => !said.has(testChangeNamedAs(entry.test)));
+}
+
+/** The first of them and how many, for the stop's words. Undefined when none. */
+function unansweredTestChanges(workflow: Pick<WorkflowSnapshot, "testChanges" | "candidate" | "reviews">): { first: string; count: number } | undefined {
+  const open = unansweredTestChangeList(workflow);
+  return open.length === 0 ? undefined : { first: open[0]!.test, count: open.length };
+}
+
+/**
+ * Which run of the code review of this code is ending: 1 (the first, or one a person started when Rovara did not retry on its own), 2 (Rovara's own automatic retry) or 3 (after that retry: one a person started with
+ * Retry the review). Read from the workflow the review ran on (RUNNING): an automatic retry is recorded as a decision at the revision before the one the review runs at.
+ */
+export function codeReviewRound(workflow: Pick<WorkflowSnapshot, "decisions" | "candidate" | "revision">): 1 | 2 | 3 {
+  const digest = workflow.candidate?.digest;
+  const retries = workflow.decisions.filter((decision) => decision.source === "AUTO_RETRY" && decision.auto?.stage === "REVIEW" && decision.auto.candidateDigest === digest && !isBaseMergedRetry(decision));
+  if (retries.length === 0) return 1;
+  return retries.some((decision) => decision.workflowRevision + 1 === workflow.revision) ? 2 : 3;
 }
 
 /**
@@ -1093,7 +1116,7 @@ export function submitWorkflowReview(currentInput: unknown, reportInput: unknown
     state: complete ? "READY" : failed ? "BLOCKED" : "WAITING",
     ...(complete ? {} : failed ? { blockReason } : {}),
     // A review that did not answer is a stop with a typed reason (read from the recorded failure reason, never from words); one held back by findings is a gate and has none.
-    ...reviewBlockStop({ complete, failed, heldBySecond }, blockReason, reviews.filter((entry) => notCleared.includes(entry.role)), unansweredTestChanges(current)),
+    ...reviewBlockStop({ complete, failed, heldBySecond }, blockReason, reviews.filter((entry) => notCleared.includes(entry.role)), unansweredTestChanges({ ...current, reviews })),
     reviews,
     updatedAt: now,
   });
@@ -2832,7 +2855,8 @@ function failedCheckProblems(workflow: WorkflowSnapshot, checks: ReadonlyArray<{
 /** A review finding as a send-back problem: its text, then "(file:line)" when the reviewer named where. */
 export function workflowFindingProblem(role: "CRITIC" | "SECURITY", finding: { text: string; file?: string | undefined; line?: number | undefined }): WorkflowSendBackProblem {
   const where = finding.file === undefined ? "" : ` (${finding.file}${finding.line === undefined ? "" : `:${finding.line}`})`;
-  return { source: REVIEW_ROLE_NAMES[role], text: `${finding.text}${where}` };
+  // The same plain words the owner reads (`openReviewFindings`), so the problem a person's note was written for is found again here, and the coder is never given the reviewer's answer marker.
+  return { source: REVIEW_ROLE_NAMES[role], text: `${plainFindingText(finding.text)}${where}` };
 }
 
 /** How many of the owner's plan-review instructions a coding run is given (the newest). */
@@ -2915,7 +2939,7 @@ export function openReviewFindings(workflow: WorkflowSnapshot): WorkflowOpenFind
       for (const finding of blockingFindings(review, workflow.acceptedFindings)) {
         const findingId = workflowFindingFingerprint(role, finding);
         if (!open.has(findingId)) {
-          open.set(findingId, { findingId, role, text: plainFindingText(finding.text), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
+          open.set(findingId, { findingId, role, text: plainFindingText(finding.text).slice(0, 600), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
         }
       }
     }
@@ -2924,7 +2948,7 @@ export function openReviewFindings(workflow: WorkflowSnapshot): WorkflowOpenFind
   for (const finding of openSecondReviewFindings(workflow)) {
     const findingId = workflowFindingFingerprint("CRITIC", finding);
     if (!open.has(findingId)) {
-      open.set(findingId, { findingId, role: "CRITIC", text: `second review: ${finding.text}`, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
+      open.set(findingId, { findingId, role: "CRITIC", text: `second review: ${plainFindingText(finding.text)}`.slice(0, 600), ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) });
     }
   }
   return [...open.values()];
@@ -2965,6 +2989,14 @@ export const WorkflowResolveFindingsInputSchema = z.object({
 }).strict();
 
 export type WorkflowResolveFindingsInput = z.infer<typeof WorkflowResolveFindingsInputSchema>;
+
+/** Whether the reviews are clear once the person's acceptances are in, and if not the reason and typed stop to keep: a changed test nobody answered holds the change at the review with the words that say what Rovara could not check. */
+function reviewHold(workflow: WorkflowSnapshot, input: { firstReviewsClear: boolean; secondOpen: boolean; firstReason: string | undefined }): { clear: boolean; reason: string | undefined; stop: Record<string, unknown> } {
+  const unanswered = input.firstReviewsClear && !input.secondOpen ? unansweredTestChanges(workflow) : undefined;
+  const reason = reviewNotPassedReason(["CRITIC"]);
+  if (unanswered !== undefined) return { clear: false, reason, stop: blockStopMember(reason, reviewStopOf([{ role: "CRITIC", status: "UNKNOWN", failureReason: "RESPONSE_MISSING" }], unanswered)) };
+  return { clear: input.firstReviewsClear && !input.secondOpen, reason: input.firstReviewsClear ? SECOND_REVIEW_BLOCK_REASON : input.firstReason, stop: {} };
+}
 
 /**
  * The owner resolves every blocking review finding of the current code: each is accepted with a reason (recorded for
@@ -3030,14 +3062,16 @@ export function resolveWorkflowReviewFindings(
     review.role === role && review.candidateDigest === candidateDigest && reviewCleared(review, acceptedFindings)));
   // SR-1: a second review that blocked holds the change until each of its findings is resolved too; accepting the first review's findings alone never clears it.
   const secondOpen = openSecondReviewFindings(withAccepted).length > 0;
-  const reviewsClear = firstReviewsClear && !secondOpen;
+  // A changed test the code review was asked about and has said nothing on is not settled by accepting other findings: the change stays at the review, with the words that say what Rovara could not check.
   const { blockReason: firstReason, secondReviewBlock: _secondBlock, ...unblocked } = withAccepted;
   void _secondBlock;
-  const blockReason = firstReviewsClear ? SECOND_REVIEW_BLOCK_REASON : firstReason;
+  const hold = reviewHold(withAccepted, { firstReviewsClear, secondOpen, firstReason });
+  const reviewsClear = hold.clear;
+  const blockReason = hold.reason;
   // With a program, the reviews this step asked for are clear: the program goes on to its next step.
   const advanced = reviewsClear && current.program !== undefined ? advanceStage(current, "PULL_REQUEST") : undefined;
   return WorkflowSnapshotSchema.parse({
-    ...(reviewsClear ? unblocked : { ...withAccepted, blockReason }), revision: current.revision + 1,
+    ...(reviewsClear ? unblocked : { ...withAccepted, blockReason, ...hold.stop }), revision: current.revision + 1,
     ...(!reviewsClear ? { blockReason } : advanced === undefined ? { stage: "PULL_REQUEST", state: "READY" } : programArrival(withAccepted, advanced)),
     decisions: [...current.decisions, decision], updatedAt: options.now,
   });

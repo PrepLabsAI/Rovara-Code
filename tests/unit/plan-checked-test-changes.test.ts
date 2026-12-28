@@ -264,9 +264,9 @@ describe("the code review's answer on an unplanned test change", () => {
     const question = reviewerQuestion({ basis: "plan", asked, request: "Remove the importer." });
     expect(question).toContain("does this test change follow from the request? Answer yes or no, with why");
     expect(question).toContain("Give an answer for every test listed, also when it is yes and you have no other finding: a review that leaves one out has not answered, and is run again.");
-    expect(question).toContain("TEST-CHANGE-YES: <test> :: <why>");
-    expect(question).toContain("TEST-CHANGE-NO: <test> :: <why>");
-    expect(question).toContain("removed \"tests/test_importer.py\" (the coder said: \"The importer is removed by this request.\")");
+    expect(question).toContain("TEST-CHANGE-YES: <number> :: <why>");
+    expect(question).toContain("TEST-CHANGE-NO: <number> :: <why>");
+    expect(question).toContain("1. removed \"tests/test_importer.py\" (the coder said: \"The importer is removed by this request.\")");
     expect(question).toContain("Removing a test is yes only when the request removes the feature or behaviour it checks");
     expect(reviewerQuestion({ basis: "plan", asked: [] })).toBe("");
     expect(reviewPrompt({ candidateDigest: code.digest, roles: ["CRITIC", "SECURITY"], testChangeQuestion: question })).toContain(question);

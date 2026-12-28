@@ -5,7 +5,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { HowWeWorkStageSchema, SECOND_REVIEW_BAR, SECOND_REVIEW_MODES, SecondReviewReplayRunSchema, configuredSecondReviewMode, lockSecondReviewLoweringNeedsSecondPerson, projectSecondReviewLoweringNeedsSecondPerson, secondReviewModelKey, secondReviewShadowPassed, stricterSecondReviewMode, summarizeSecondReviewReplay, workflowFindingFingerprint, type ModelIdentifier, type SecondReviewReplayCase, type SecondReviewReplayRun, type SecondReviewVerdict, type WorkflowReviewReport } from "@agentx/contracts";
-import { admitSecondReview, againstModels, estimateSecondReviewUsd, planSecondReview, secondOpinionOf, secondOpinionPrLines, mergeWaitsForSecondReview, secondOpinionUnavailable, secondReviewAcknowledgement, secondReviewAlreadyRan, secondReviewBlocksWhenUnavailable, type SecondReviewPlan, type SecondReviewPlanInput } from "../../packages/broker/src/core/second-review/plan.js";
+import { secondReviewTaskView } from "../../packages/broker/src/core/second-review/store.js";
+import { admitSecondReview, againstModels, estimateSecondReviewUsd, planSecondReview, secondOpinionOf, secondOpinionPrLines, secondOpinionPrStatus, mergeWaitsForSecondReview, secondOpinionUnavailable, secondReviewAcknowledgement, secondReviewAlreadyRan, secondReviewBlocksWhenUnavailable, type SecondReviewPlan, type SecondReviewPlanInput } from "../../packages/broker/src/core/second-review/plan.js";
 
 const SONNET: ModelIdentifier = { provider: "anthropic", modelId: "claude-sonnet-4-6" };
 const OPUS: ModelIdentifier = { provider: "anthropic", modelId: "claude-opus-4-6" };
@@ -125,6 +126,23 @@ describe("the pull request lines (W7)", () => {
     // An `on` one that did not run is the one fixed line, no model text.
     expect(secondOpinionPrLines(secondOpinionUnavailable(runPlan("on"), "no-answer"))).toEqual(["Second review did not run: the reviewer gave no usable answer after retrying"]);
     expect(secondOpinionPrLines(secondOpinionUnavailable(runPlan("shadow"), "no-answer"))).toEqual([]);
+  });
+
+  it("say a reviewer's answer about a changed test in plain words, never with its marker", () => {
+    const answer = [{ text: "TEST-CHANGE-NO: a.test.js :: the assertion was deleted", origin: "INTRODUCED" as const }];
+    const lines = secondOpinionPrLines(opinion("on", report("FINDINGS", answer)));
+    expect(lines.join("\n")).not.toMatch(/TEST-CHANGE/u);
+    expect(lines.join("\n")).toContain("The changed test `a.test.js` does not follow from the request: the assertion was deleted.");
+    const status = secondOpinionPrStatus(opinion("on", report("FINDINGS", answer)));
+    expect(JSON.stringify(status)).not.toMatch(/TEST-CHANGE/u);
+    expect(JSON.stringify(status)).toContain("does not follow from the request");
+  });
+
+  it("the task page lists a second reviewer's answer about a changed test as a sentence, never as its marker", () => {
+    const stored = { candidateDigest: digest, recordedAt: "2026-11-02T12:00:00.000Z", opinion: opinion("on", report("FINDINGS", [{ text: "TEST-CHANGE-NO: a.test.js :: the assertion was deleted", origin: "INTRODUCED" as const }])) };
+    const view = secondReviewTaskView({ secondOpinion: stored }, digest);
+    expect(view?.lines.join("\n")).toContain("The changed test `a.test.js` does not follow from the request: the assertion was deleted.");
+    expect(view?.lines.join("\n")).not.toMatch(/TEST-CHANGE/u);
   });
 
   it("make model text inert: no link, mention, image, comment, issue reference or closing word survives", () => {

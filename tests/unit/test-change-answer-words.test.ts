@@ -3,10 +3,10 @@
 // the stored text still reads plainly.
 import { describe, expect, it } from "vitest";
 import {
-  NOT_FIXED_LEAD, WorkflowSnapshotSchema, changedTestUnchecked, createCandidateManifest, createWorkflowSnapshot, openReviewFindings, plainFindingText, readTestChangeAnswer, reviewStopOf, testChangeAnswerWords,
+  NOT_FIXED_LEAD, WorkflowSnapshotSchema, workflowFindingFingerprint, changedTestUnchecked, createCandidateManifest, createWorkflowSnapshot, openReviewFindings, plainFindingText, readTestChangeAnswer, reviewStopOf, testChangeAnswerWords,
 } from "@agentx/contracts";
 import { checksViewOf } from "../../packages/broker/src/core/task-view/checks.js";
-import { workflowPullRequestStatusLines } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
+import { workflowPullRequestBody, workflowPullRequestStatusLines } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 
 const NOW = "2026-12-27T10:00:00.000Z";
 const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
@@ -22,7 +22,7 @@ describe("reading an answer to the test-change question", () => {
   });
 
   it("reads nothing from a line with no reason, no test, or no marker", () => {
-    for (const text of ["TEST-CHANGE-YES: test/notes.test.js", "TEST-CHANGE-YES: test/notes.test.js :: ", "TEST-CHANGE-YES: :: because", "the test change is fine", "see TEST-CHANGE-YES: a :: b"]) expect(readTestChangeAnswer(text), text).toBeUndefined();
+    for (const text of ["TEST-CHANGE-YES: test/notes.test.js", "TEST-CHANGE-YES: test/notes.test.js :: ", "TEST-CHANGE-YES: :: because", "the test change is fine"]) expect(readTestChangeAnswer(text), text).toBeUndefined();
   });
 });
 
@@ -86,5 +86,22 @@ describe("every place that shows a stored finding says the answer in plain words
     const text = workflowPullRequestStatusLines(notes).join("\n");
     expect(text).not.toMatch(MARKER);
     expect(text).toContain("Rovara could not check whether the changed test `test/notes.test.js`");
+  });
+
+  it("the accepted findings the pull request lists, as the description's lines and as the check's verdict, whatever an older build stored", () => {
+    const base = workflow();
+    const critic = base.reviews!.find((review) => review.role === "CRITIC")!;
+    const finding = critic.findings[0]!;
+    const accepted = WorkflowSnapshotSchema.parse({
+      ...base, stage: "PULL_REQUEST", state: "READY",
+      acceptedFindings: [{ candidateDigest: code.digest, role: "CRITIC", fingerprint: workflowFindingFingerprint("CRITIC", finding), text: finding.text, reason: "I checked it by hand", actorId: "a".repeat(64), at: NOW }],
+    });
+    const lines = workflowPullRequestStatusLines(accepted).join("\n");
+    expect(lines).toContain("accepted: I checked it by hand");
+    expect(lines).toContain("Rovara could not check whether the changed test `test/notes.test.js`");
+    expect(lines).not.toMatch(MARKER);
+    const body = workflowPullRequestBody({ title: "Retry payments" }, accepted, "Approved plan", undefined);
+    expect(body).toContain("Rovara could not check whether the changed test `test/notes.test.js`");
+    expect(body).not.toMatch(MARKER);
   });
 });
