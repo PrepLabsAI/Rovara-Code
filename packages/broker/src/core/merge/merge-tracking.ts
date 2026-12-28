@@ -68,7 +68,7 @@ import { orderHoldsReady, providersWaitingFor } from "./order-watch.js";
 import { requireRepositoryKey } from "./repository-key.js";
 import { SETTINGS_UNKNOWN, ciEvidencePass, readEvidenceSettings } from "../ci-evidence/tracking.js";
 import { settingsWithRequiredMarked } from "../ci-evidence/required-checks.js";
-import { evalCiPass, writeEvalDescription } from "../ci-evidence/eval-ci.js";
+import { evalCiPass, withdrawEvalLine, writeEvalDescription } from "../ci-evidence/eval-ci.js";
 import { syncNoCiLine } from "./no-ci-line.js";
 import type { CodeMilestones, CodeSettingsReader, HumanEditSink, LinkedChangeRequestFinder, MergePassHooks, MergeTask, SessionTimeline } from "./seams.js";
 import type { MergePeople } from "./people.js";
@@ -1186,11 +1186,14 @@ async function trackOne(
   }
   // L4-EVCI: the customer's own eval check, when a maintainer named one at setup. Advisory only: it is read after the marked checks and never held for, fixed, commented on or fed to the Check; it only says its
   // result in the description (and on the ready line below). Nothing named: nothing read, and the item is what it was.
+  const describeEval = (line: string | undefined) => writeEvalDescription({ host: codeHost, store: deps.store, companyId: task.orgId, workspaceId: task.workspaceId, repositoryId: pullRequest.repositoryId, number: pullRequest.number, ref, scope, budget, now: deps.now }, line);
+  const evalLog = deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) };
   const evalPass = evidence?.evalCheck === undefined ? undefined : await evalCiPass({
     eval: evidence.evalCheck, settings: evidence, status, prior, fields, now, runner: home.checkRunner, ref, repository: { url }, scope, budget, ...(deps.reportParser === undefined ? {} : { reportParser: deps.reportParser }),
-    describe: (line) => writeEvalDescription({ host: codeHost, store: deps.store, companyId: task.orgId, workspaceId: task.workspaceId, repositoryId: pullRequest.repositoryId, number: pullRequest.number, ref, scope, budget, now: deps.now }, line),
-    ...(deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) }),
+    describe: describeEval, ...evalLog,
   });
+  // The settings dropped the eval check the item still holds an entry for: what the description said for it is taken out, once.
+  if (evidence?.evalCheck === undefined && prior?.ciEval !== undefined) await withdrawEvalLine({ describe: describeEval, ...evalLog });
   if (evalPass !== undefined) {
     Object.assign(fields, evalPass.fields);
     if (evalPass.recheckAt !== undefined) ci.recheckAt = ci.recheckAt === undefined ? evalPass.recheckAt : Math.min(ci.recheckAt, evalPass.recheckAt);

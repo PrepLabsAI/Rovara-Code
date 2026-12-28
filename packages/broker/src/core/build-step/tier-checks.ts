@@ -1,4 +1,3 @@
-import { workspaceKeys } from "../task-flow/workspace-location.js";
 // The lighter flow after each push: for a task whose planning steps were skipped (`flow.skippedSteps`), the checks that stand in for them run on the CURRENT head of its pull requests, read from the code host
 // with the merge gate's own read (`readReviewInput`), never from the worker, the agent or a cached copy:
 //   - the tier of that head (only up; a head the post-push writer has not tiered, such as a person's own push, is tiered here), and the growth past the level the planning steps were chosen at;
@@ -33,7 +32,7 @@ import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "./plan-input.js";
 import { pathsIn, planFiles } from "../decisions/plan-facts.js";
 import { fileTypeOf } from "../decisions/sensitive-list.js";
-import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
+import { changeDescription, pushDescription, type DescriptionSink } from "./description-text.js";
 import { fileListsOf } from "./repository-coverage.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
 import { DEFERRED, checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
@@ -432,14 +431,15 @@ async function scopeNotice(deps: TaskFlowDeps, task: TaskRecord, input: { flow: 
     const { question, asked } = input;
     const banner = scopeBanner(question, scopeHolds(input.flow, question));
     for (const target of input.targets) {
-      const record = await pullRequestRecordOf(deps, task.workspaceId, target.repositoryId, target.number);
-      const ref = changeRequestRef(target.repositoryUrl, target.number);
-      const now = await target.host.getChangeRequest(ref, { orgId: deps.companyId });
-      if (record === undefined || (now.body !== record.body)) continue;
-      const body = withScopeBanner(now.body ?? "", banner);
-      if (body === now.body) continue;
-      await target.host.updateChangeRequest(ref, { body }, { orgId: deps.companyId });
-      await deps.store.update({ key: pullRequestRecordKey((await workspaceKeys(deps, task.workspaceId)).workspaceKey, target.repositoryId, target.number), ops: [change.set("body", body), change.set("updatedAt", input.at)], condition: when.present() });
+      const sink: DescriptionSink = {
+        host: target.host, store: deps.store, companyId: deps.companyId, workspaceId: task.workspaceId, repositoryId: target.repositoryId, number: target.number,
+        ref: changeRequestRef(target.repositoryUrl, target.number), scope: { orgId: deps.companyId }, now: () => (deps.now?.() ?? new Date()).getTime(),
+      };
+      const record = await changeDescription(sink, (now) => {
+        const body = withScopeBanner(now.body, banner);
+        return body === now.body ? undefined : { body };
+      });
+      if (record?.textOwedAt !== undefined) await pushDescription(sink);
     }
     if (asked && task.sessionId !== undefined) {
       const text = question.kind === "couldnt_check"

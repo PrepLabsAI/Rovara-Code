@@ -471,16 +471,17 @@ export function withEvalCiLine(body: string, line: string | undefined): OwnLineE
  */
 export const withNoCiRanLine = (body: string, said: boolean): OwnLineEdit => withOwnLine(body, said ? PULL_REQUEST_NO_CI_RAN_LINE : undefined, (text) => text === PULL_REQUEST_NO_CI_RAN_LINE);
 
-/** The lines of Rovara's own that merge tracking wrote into the description after the text was written (the pull request record's `noCiLine` and `evalCiLine`). */
-export interface KeptOwnLines { noCiLine?: boolean | undefined; evalCiLine?: string | undefined }
 /**
- * OP-FIX-PROOFWORDS 1227: the ONE way a freshly written description gets back the lines tracking wrote into the one it replaces: `body` with each line the record says is there (the customer's eval result, "No CI ran"), each under the "Proven" line, once.
- * A line whose block is not as Rovara writes it is left out, as when tracking writes it.
+ * OP-FIX-PROOFWORDS 1227: the customer's eval line a description's marked block says, and whether the block is as Rovara writes it (one start, one end). The record's text is read this way, so a line written before the record kept one
+ * of its own is found; `line` is undefined when the block says none (or there is no block).
  */
-export function withKeptOwnLines(body: string, kept: KeptOwnLines | undefined): string {
-  const apply = (text: string, edit: OwnLineEdit): string => (edit.kind === "changed" ? edit.body : text);
-  const withEval = kept?.evalCiLine === undefined ? body : apply(body, withEvalCiLine(body, kept.evalCiLine));
-  return kept?.noCiLine === true ? apply(withEval, withNoCiRanLine(withEval, true)) : withEval;
+export function evalCiLineIn(body: string): { block: boolean; line?: string } {
+  const start = body.indexOf(ROVARA_STATUS_START);
+  const end = body.indexOf(ROVARA_STATUS_END);
+  if (start === -1 || end === -1 || end < start || body.indexOf(ROVARA_STATUS_START, start + 1) !== -1 || body.indexOf(ROVARA_STATUS_END, end + 1) !== -1) return { block: false };
+  const eol = body.includes("\r\n") ? "\r\n" : "\n";
+  const found = body.slice(start + ROVARA_STATUS_START.length, end).split(eol).find((text) => text.startsWith(OWN_LINE_BULLET) && EVAL_CI_LINE_PATTERN.test(text.slice(OWN_LINE_BULLET.length)));
+  return found === undefined ? { block: true } : { block: true, line: found.slice(OWN_LINE_BULLET.length) };
 }
 
 export type OwnLineEdit = { kind: "same" } | { kind: "changed"; body: string } | { kind: "no_block" };
