@@ -11,6 +11,7 @@
 // can never be written back over a newer one.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DocumentKey, DocumentStore, StoredDocument, TransactItem } from "@agentx/contracts";
+import { OPERATION_SK_PREFIX } from "../task-flow/keys.js";
 import { FRESH_READS } from "../task-flow/reads.js";
 
 interface Shared { fence: string; value: unknown }
@@ -61,7 +62,7 @@ export function rowTaskReads(store: DocumentStore): DocumentStore {
   const drop = (keys: readonly DocumentKey[]): void => {
     const row = rows.getStore();
     if (row === undefined) return;
-    for (const key of keys) { row.kept.delete(idOf(key)); if (key.sk.startsWith("OPERATION#")) row.shared.clear(); }
+    for (const key of keys) { row.kept.delete(idOf(key)); if (key.sk.startsWith(OPERATION_SK_PREFIX)) row.shared.clear(); }
   };
   // The fence: the task's workflow revision and candidate, as the store holds them now (never the row's kept record, which is as old as the row's first read), read with `target.get` so the row's kept record is left as it was.
   const fenceOf = async (task: DocumentKey): Promise<string | undefined> => {
