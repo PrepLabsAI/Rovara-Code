@@ -66,20 +66,32 @@ const INDEX_OPTION = /^(?:--index-url|--extra-index-url|-i)(?:=|\s+)https:\/\/[^
 /** A requirement's environment marker: names, operators, quotes and parentheses only (no path, address, variable or `@`). */
 const MARKER = /^[A-Za-z0-9 ._'"()<>=!~,*-]+$/u;
 
+/** A name that pip reads as a local archive when such a file is in the folder (`evil.tar.gz`, `evil.whl`): not an index requirement, whatever it looks like. */
+const ARCHIVE_NAME = /\.(?:tar(?:\.[A-Za-z0-9]+)?|tgz|tbz2?|txz|tzst|zip|whl|egg|gz|bz2|xz|zst)$/iu;
+/** A control character other than a tab or a newline, or a character `str.splitlines` (which pip reads a file with) breaks a line at: a form feed inside a comment splits the line, and what follows it is a line of its own. */
+const lineBreaking = (text: string): boolean => [...text].some((character) => {
+  const code = character.codePointAt(0)!;
+  return (code <= 0x08) || (code >= 0x0b && code <= 0x1f) || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+});
+
 /** Whether one line of a requirements file is one the prefetch only READS FROM THE INDEX: a plain requirement (name, extras, version, marker), a line of nothing but `--hash=` entries, a comment, or an https index option. */
 function sharedRequirementLine(raw: string): boolean {
   const line = raw.replace(/(?:^|\s)#.*$/u, "").replace(/\\\s*$/u, "").replace(HASH_ENTRY, "").trim();
   if (line === "" || INDEX_OPTION.test(line)) return true;
   const [requirement, ...marker] = line.split(";");
   if (marker.length > 1 || (marker.length === 1 && !MARKER.test(marker[0]!))) return false;
-  return plainRequirement(requirement!.trim()) !== undefined;
+  const plain = plainRequirement(requirement!.trim());
+  return plain !== undefined && !ARCHIVE_NAME.test(/^[^[=<>!~,]*/u.exec(plain)![0]);
 }
 
 /**
  * Whether a requirements text stays SHARED between commits (`entryScope`): every line is a plain requirement, a line of only `--hash=` entries, a comment or an https index option with no variable and no credentials. Anything else (an editable,
  * an include, a constraint, a path, a VCS or direct reference, a `--hash` followed by another option, any other option) can make the prefetch run code or read files of the checkout: the entry is then this commit's own.
  */
-export const sharedRequirementsText = (text: string): boolean => text.split("\n").every(sharedRequirementLine);
+export const sharedRequirementsText = (text: string): boolean => {
+  const lines = text.replace(/\r\n/gu, "\n");
+  return !lineBreaking(lines) && lines.split("\n").every(sharedRequirementLine);
+};
 
 /** A regular file of the checkout (never a link), at most `FILE_MAX_BYTES`, or undefined. */
 async function readRegular(folder: string, path: string): Promise<Buffer | undefined> {

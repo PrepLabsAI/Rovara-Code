@@ -114,6 +114,7 @@ export const FAKE_WHEELS: readonly WheelSpec[] = [
   { name: "pytest-cov", version: "7.0.0", files: { "pytest_cov.py": "" } },
   { name: "pytest-mock", version: "3.14.0", files: { "pytest_mock.py": "class MockerFixture:\n    pass\n" } },
   { name: "freezegun", version: "1.5.0", files: { "freezegun.py": "" } },
+  { name: "freezegun", version: "1.4.0", files: { "freezegun.py": "" } },
   { name: "idna", version: "3.22", files: { "idna/__init__.py": "__version__ = '3.22'\n" } },
   { name: "idna", version: "2.10", files: { "idna/__init__.py": "__version__ = '2.10'\n" } },
 ];

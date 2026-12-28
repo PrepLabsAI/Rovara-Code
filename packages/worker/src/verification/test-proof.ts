@@ -428,7 +428,7 @@ async function installedOf(runners: CheckRunners): Promise<InstalledNames | unde
 }
 
 /** The facts' part for the package lists: both sides' lists when the runners keep them, else nothing (the check reads as it always did). */
-const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged } });
+const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged, compareVersions: !changed.buildChanged && changed.sourceChanged } });
 
 /** The runners, with each planned id named as its check, keeping the runners' own report of each planned command by its position in the sub-plan (the first command of a check is its result; a rerun is not). */
 function capturingReports(runners: CheckRunners, ids: readonly string[]): { runners: CheckRunners; reports: Map<number, CommandRunReport | undefined> } {

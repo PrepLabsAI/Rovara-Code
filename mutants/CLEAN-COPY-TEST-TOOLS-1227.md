@@ -88,3 +88,24 @@ The declared-tools fingerprint (`declaredToolsFingerprint`, `toolsChanged`, `too
 | N18 | dependency-store.ts `discardFlaggedDependencies` | a flagged entry is kept | killed |
 | N19 | proof-round.ts `installedOn` | a list command that failed is read from its output | killed (flow W) |
 | N20 | test-proof.ts `addHeadBuild` | the guard run's list is not stored | killed |
+
+## Fifth pass (the fourth recheck's NO-GO): the guard run's own scope, repository-tied names, versions, the allow-list
+
+Four mutants of the fourth pass survived the recheck (no list for pip, no list for Poetry, a timed-out list read, a BH with an unreadable list read with B's): tests are added and the mutants are N22, N23, N24, N25 below. The flow tests of the nested cases (NB, NP, NR) run the offline steps with ONLY the side's own entry (no folder of wheels behind it), because a folder of wheels in the sandbox hid the missing package; with it, N21 survived.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| N19 | proof-round.ts `installedOn` | a list command that failed is read from its output | killed (flow W) |
+| N21 | proof-round.ts `guardScopes` | the guard run is planned with the original commit | killed (flow NB, NP, NR) |
+| N22 | dependency-store.ts `FREEZE_SCRIPTS` | pip lists nothing | killed (plan test, flow NB) |
+| N23 | `FREEZE_SCRIPTS` | Poetry lists nothing | killed (plan test) |
+| N24 | `installedOn` | a timed-out list is read | killed (flow W2) |
+| N25 | fails-without-change.ts `headBuildAsBase` | BH in B's place with an unreadable list reads B's | killed (runTestProof test in old-code-sides-p1) |
+| N26 | test-proof.ts `installedFactsOf` | versions are never compared | killed (X2 unit and flow) |
+| N27 | installed-names.ts `inRepository` | names are not tied to the repository | killed |
+| N28 | dependency-test-tools.ts `sharedRequirementLine` | archive names are allowed | killed |
+| N29 | `sharedRequirementsText` | line-breaking and control characters are allowed | killed |
+| N30 | dependency-store.ts `UV_LIST` | uv lists the interpreter it finds, not the project's `.venv` | killed (plan test) |
+| N31 | `guardScopes` | the scope is the original commit's alone | killed (flow NB, NP, NR) |
+| N32 | `planOf` | the Python scope is ignored | killed (plan test, flow) |
+| N33 | `planOf` | the scope is used for every stack | SURVIVED first (the plan test used a stack with no commit scope), killed after the test used Bundler |

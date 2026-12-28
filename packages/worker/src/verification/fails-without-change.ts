@@ -77,7 +77,7 @@ export interface CheckFacts {
    * Deep check 1227: the package names each side has installed after its install (`installed-names.ts`): the candidate's, B's and BH's (when it ran). Absent: the runners keep no such list (a fake, the agent's sandbox), and the check reads as
    * it always did. `mayAlterTools`: the change edited a build file or a code file, so the installed packages could differ because of it (a list that cannot be read then credits nothing).
    */
-  installed?: { head: InstalledNames; base: InstalledNames; headBuild?: InstalledNames | undefined; mayAlterTools: boolean } | undefined;
+  installed?: { head: InstalledNames; base: InstalledNames; headBuild?: InstalledNames | undefined; mayAlterTools: boolean; /** No build file changed but a code file did, so no guard run confirms B: the versions must be the same too (a pin bump in a file no reader knows is not seen by name). */ compareVersions?: boolean } | undefined;
   /**
    * The change edited a file that is neither a test, test support nor a build file (its code). Without one, B (or BH, when a build file changed) holds exactly head's files: a failure there that head did not have is a flake or the
    * environment, never the change, so it never reads "fails without the change" (review 1213 P3).
@@ -213,7 +213,10 @@ function toolsLack(facts: CheckFacts, side: "base" | "headBuild"): boolean {
   if (credit === undefined) return false;
   if (lists.head.state === "unreadable" || credit.state === "unreadable") return lists.mayAlterTools;
   const have = new Set(credit.names);
-  return lists.head.names.some((name) => !have.has(name));
+  if (lists.head.names.some((name) => !have.has(name))) return true;
+  if (side !== "base" || lists.compareVersions !== true || lists.head.versions === undefined || credit.versions === undefined) return false;
+  const same = new Set(credit.versions);
+  return lists.head.versions.some((entry) => !same.has(entry));
 }
 
 /** B's credit for the whole check, confirmed by BH when a build file and a code file changed. Any other reading is B's. */

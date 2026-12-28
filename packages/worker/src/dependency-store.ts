@@ -325,7 +325,7 @@ async function readKeyFile(path: string): Promise<Buffer | undefined> {
 }
 
 /** The list of what a Python plan's environment holds (run in the plan's folder, after the install). The folder first, so the project's own editable install can be told from any other. */
-const UV_LIST = "pwd -P; uv pip list --offline --format json";
+const UV_LIST = "pwd -P; uv pip list --python .venv/bin/python --offline --format json";
 const PIP_LIST = "pwd -P; .venv/bin/pip list --disable-pip-version-check --format json";
 const FREEZE_SCRIPTS: Partial<Record<Ecosystem, string>> = { uv: UV_LIST, pyproject: UV_LIST, poetry: UV_LIST, pip: PIP_LIST };
 const FREEZE_SECONDS = 2 * 60;
@@ -454,14 +454,16 @@ async function recipeManifests(folder: string, recipe: Recipe, lock: KeyFile | u
   return manifests;
 }
 
-interface PlanInput { input: { repoPath: string; image: string; commit?: string; prefetchSeconds?: number }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> }; tools?: TestTools | undefined }
+interface PlanInput { input: { repoPath: string; image: string; commit?: string; pythonScope?: string; prefetchSeconds?: number }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> }; tools?: TestTools | undefined }
 
 /** One recipe's plan: its key over every file it reads, the prefetch and the install. */
 function planOf({ input, recipe, lock, manifests, pins, privates, tools }: PlanInput): DependencyPlan {
   // A requirements line that points at the repository's own files (or a URL) can run that code in the prefetch: the entry is then this commit's alone.
   const ownLibraries = recipe.ecosystem === "npm" ? privates.libraries : [];
   const libraryEnv = ownLibraries.length > 0 ? privates.emptyVariables : undefined;
-  const scope = entryScope(recipe.ecosystem, ownLibraries.length > 0, lock?.bytes, input.commit, tools?.localLines === true);
+  // The guard run (old code plus the change's build files) names its own scope for the Python stacks: a requirements file that includes another, or dependencies the project reads from a file its pyproject does not hold, are not in the key, so the original commit's entry would stand for it.
+  const commit = PYTHON.has(recipe.ecosystem) && input.pythonScope !== undefined ? input.pythonScope : input.commit;
+  const scope = entryScope(recipe.ecosystem, ownLibraries.length > 0, lock?.bytes, commit, tools?.localLines === true);
   // Pinned only by a lockfile (pip's `requirements.txt` counts: it is the one file pip reads). Maven has none: what the pom does not pin (plugins, ranges) floats, and the notes say so.
   const pinned = lock !== undefined;
   const files = [...(lock === undefined ? [] : [{ path: lock.name, bytes: lock.bytes }]), ...manifests, ...(tools?.keyFiles ?? []), ...pins]
@@ -493,7 +495,7 @@ async function declaredToolsFor(folder: string, ecosystem: Ecosystem): Promise<T
  * What to prefetch and install for the repository checked out at `<checkoutRoot>/<repoPath>`: one plan per ecosystem the repository's files name. Reads the checkout only (the fresh one), never the workspace.
  * A stack with no recipe here (`unsupportedStackOf`) is REFUSED with the reason: the side is not made and its checks read couldn't run, never run without their dependencies.
  */
-export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string; prefetchSeconds?: number }): Promise<DependencyPlanResult> {
+export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string; pythonScope?: string; prefetchSeconds?: number }): Promise<DependencyPlanResult> {
   const folder = join(input.checkoutRoot, input.repoPath);
   const plans: DependencyPlan[] = [];
   const notes: string[] = [];

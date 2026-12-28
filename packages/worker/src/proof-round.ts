@@ -21,7 +21,7 @@ import type { TaskSandbox } from "./task-sandbox.js";
 import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { addOfflineFailures, failedLabelsOf, failureWords, prefetchReasonsOf, testToolsFailureNote, testToolsNote, toolKey, toolsDifference } from "./dependency-test-tools.js";
-import { combinedNames, installedNamesOf, type InstalledNames } from "./installed-names.js";
+import { combinedNames, inRepository, installedNamesOf, type InstalledNames } from "./installed-names.js";
 import { discardDependencies, discardFlaggedDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
@@ -234,10 +234,17 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   }
 
   /** One dependency plan per repository of the checkout (what to prefetch and install, from the checkout's own lockfiles). */
-  async function planSide(commits: ReadonlyMap<string, string>, root: string): Promise<DependencyPlan[]> {
+  /** The guard run holds the change's build files over the original commit: for the Python stacks its entry is scoped to both commits, never the original code's own (B's). Other sides: none. */
+  function guardScopes(kind: CommandRunSide, commits: ReadonlyMap<string, string>): Map<string, string> | undefined {
+    if (kind !== "base_with_head_build") return undefined;
+    return new Map(options.repositories.map((repository) => [repository.repositoryId, `${commits.get(repository.repositoryId)!}+${repository.candidateCommit}`]));
+  }
+
+  async function planSide(commits: ReadonlyMap<string, string>, root: string, pythonScopes?: ReadonlyMap<string, string>): Promise<DependencyPlan[]> {
     const plans: DependencyPlan[] = [];
     for (const repository of options.repositories) {
-      const planned = await planDependencies({ checkoutRoot: root, repoPath: repository.path, image: options.image, commit: commits.get(repository.repositoryId)! });
+      const scope = pythonScopes?.get(repository.repositoryId);
+      const planned = await planDependencies({ checkoutRoot: root, repoPath: repository.path, image: options.image, commit: commits.get(repository.repositoryId)!, ...(scope === undefined ? {} : { pythonScope: scope }) });
       for (const note of planned.notes) if (!notes.includes(note)) notes.push(note);
       if (planned.refused !== undefined) throw new Error(planned.refused);
       plans.push(...planned.plans);
@@ -371,7 +378,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       if (plan.freeze === undefined) continue;
       try {
         const result = await runners.runProjectCommand(plan.freeze, signal);
-        lists.push(result.exitCode === 0 && !result.timedOut ? installedNamesOf(result.stdout) : { state: "unreadable" });
+        lists.push(result.exitCode === 0 && !result.timedOut ? inRepository(installedNamesOf(result.stdout), plan.repoPath) : { state: "unreadable" });
       } catch { lists.push({ state: "unreadable" }); }
     }
     return combinedNames(lists);
@@ -418,7 +425,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       await checkoutRepositories(label, commits, root, signal);
       await overlay({ root });
       // Trusted dependencies: one plan per repository, prefetched on a miss, placed into the side's own fresh cache folder.
-      const plans = await planSide(commits, root);
+      const plans = await planSide(commits, root, guardScopes(kind, commits));
       await stageLibraries(label, plans, root, pointed);
       const prefetchFailed = await placeDependenciesOf(plans, root, signal);
       const buildMode = options.sealed === true ? "root" : mode;

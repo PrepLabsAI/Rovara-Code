@@ -23,6 +23,7 @@ let pipOk = false;
 let base: string;
 let wheels: string;
 let uvConfig: string;
+let emptyUvConfig: string;
 
 beforeAll(async () => {
   uvPath = await which("uv");
@@ -36,6 +37,8 @@ beforeAll(async () => {
   if (uvPath === undefined || pythonPath === undefined) return;
   await writeFakeWheels(wheels);
   await writeFile(uvConfig, `no-index = true\nfind-links = ["${wheels}"]\n`);
+  emptyUvConfig = join(base, "empty-uv.toml");
+  await writeFile(emptyUvConfig, "\n");
 }, 120_000);
 afterAll(async () => { await rm(base, { recursive: true, force: true }); });
 
@@ -68,6 +71,13 @@ function processSandbox(root: string, around: Around | undefined, log: string[])
     });
   }
 }
+
+/** The offline steps (the installs and the list) see ONLY what the side's entry holds: not the test's folder of wheels, which would hide an entry that lacks a package (a real offline sandbox has no other source). */
+const onlyTheEntry: Around = (command, _root, actual) => {
+  const text = [command.executable, ...command.args].join(" ");
+  const offline = text.includes("--offline") || (text.includes(".venv/bin/pip") && text.includes("--no-index"));
+  return actual(offline ? { ...command, env: { ...command.env, PIP_FIND_LINKS: "", UV_CONFIG_FILE: emptyUvConfig } } : command);
+};
 
 interface Outcome { /** How many steps of the prefetch (uv, with the network) ran in each round. */ online: number[]; kind: string; reason?: string; items: Array<{ verdict: string; reason?: string; test?: string }>; notes: string[]; runnerMissing?: string; runs: Array<[string, string, number | null | undefined]> }
 
@@ -283,6 +293,12 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "idna\n" }), { ...FIX, "ci-deps.txt": "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
   });
 
+  run("X2 a version bumped in ci-deps.txt (no build file, so no guard run) together with unrelated code: the same names but another version of one is a difference too, so no credit; with the same versions the credit stands", async () => {
+    const files = start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "freezegun==1.4.0\n" });
+    NOT_CREDITED(await go(files, { ...FIX, "ci-deps.txt": "freezegun==1.5.0\n", "tests/test_new.py": REAL }, PYTEST_M));
+    expect(only(await go(files, { ...FIX, "tests/test_new.py": REAL }, PYTEST_M))).toEqual(PROVES);
+  });
+
   run("T3 a test extra under a table header with a trailing comment", async () => {
     const extra = (tools: string): string => PY(`\n[project.optional-dependencies] # tools\ntest = [${tools}]\n`);
     NOT_CREDITED(await go(start({ "pyproject.toml": extra('"pytest"') }), { "pyproject.toml": extra('"pytest", "freezegun"'), ...NEW_TEST() }, PYTEST_M));
@@ -311,6 +327,14 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     };
     NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around));
     expect(only(await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M))).toEqual(PROVES);
+  });
+
+  run("W2 the list command times out (after it wrote a complete list, exit 0): a list that did not finish is never read, so no credit", async () => {
+    const around: Around = async (command, root, actual) => {
+      const ran = await actual(command);
+      return command.args.join(" ").includes("--format json") && oldSource(root) ? { ...ran, exitCode: 0, timedOut: true } : ran;
+    };
+    NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around));
   });
 
   run("V one network blip on the original code's side (its prefetch and its offline step both miss a tool, once): the tool is fetched again at once, and the comparison goes on", async () => {
@@ -383,6 +407,56 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain("pytest-mock: error: No solution found: the real reason");
     expect(failures[0]).not.toContain("network was disabled");
+  });
+
+  // Deep check 1227 (nested requirements): requirements.txt holds `-r requirements/base.txt`, so the file the key reads (requirements.txt) is the same on both commits while the packages are not.
+  const NESTED = { "requirements.txt": "-r requirements/base.txt\n", "conftest.py": "import sys, os\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))\n" };
+  const nested = (base: string): Record<string, string> => ({ ...start({ ...NESTED, "requirements/base.txt": base, "pyproject.toml": PY().replace('dependencies = ["idna>=3"]\n', "") }) });
+  const USES = "import freezegun\n\ndef f():\n    return 2 if freezegun.__name__ else 0\n\ndef g():\n    return 5\n";
+
+  run("NB honest work through a nested file: requirements.txt includes requirements/base.txt, the change adds freezegun THERE with the code that uses it and a test: the guard run has its own packages, so the credit stands", async () => {
+    if (!pipOk) return;
+    const outcome = await go(nested("idna\npytest\n"), { "requirements/base.txt": "idna\npytest\nfreezegun\n", "src/mylib/__init__.py": USES, "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry);
+    expect(only(outcome)).toEqual(PROVES);
+    expect(outcome.runs.map((entry) => entry[0])).toContain("base_with_head_build");
+  });
+
+  run("NP a pin bumped in the nested file together with a real fix: the credit stands", async () => {
+    if (!pipOk) return;
+    const outcome = await go(nested("idna==2.10\npytest\n"), { ...FIX, "requirements/base.txt": "idna==3.22\npytest\n", "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  const RUNTIME = { ...nested("idna\n"), "requirements.txt": "-r deps/runtime.txt\n", "deps/runtime.txt": "idna\npytest\n" };
+  run("NR the same through deps/runtime.txt: the change adds freezegun there with the code that uses it: the credit stands", async () => {
+    if (!pipOk) return;
+    const outcome = await go(RUNTIME, { "deps/runtime.txt": "idna\npytest\nfreezegun\n", "src/mylib/__init__.py": USES, "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  run("NR2 the same file, but the change has no code: a test that only needs the new tool fails on the original code for the missing tool, never a proof", async () => {
+    if (!pipOk) return;
+    const outcome = await go(RUNTIME, { "deps/runtime.txt": "idna\npytest\nfreezegun\n", "tests/test_new.py": FREEZE }, PYTEST_M, onlyTheEntry);
+    expect(outcome.items.map((item) => item.verdict)).not.toContain("proves_change");
+  });
+
+  // A project whose dependencies are DYNAMIC (`dynamic = ["dependencies"]`, read from requirements.txt by setuptools): the recipe is pip's (requirements.txt), whose install the clean round runs, never the project's own build.
+  const DYNAMIC = (): Record<string, string> => ({ ...start({ "tox.ini": TOX(), "requirements.txt": "idna\n", "conftest.py": NESTED["conftest.py"], "pyproject.toml": '[project]\nname = "mylib"\nversion = "0.1"\nrequires-python = ">=3.10"\ndynamic = ["dependencies"]\n\n[tool.setuptools.dynamic]\ndependencies = { file = ["requirements.txt"] }\n\n[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n' }) });
+  run("D2 dynamic dependencies (read from requirements.txt): the change adds freezegun there with the code that uses it: the guard run has its own packages, the credit stands", async () => {
+    if (!pipOk) return;
+    const outcome = await go(DYNAMIC(), { "requirements.txt": "idna\nfreezegun\n", "src/mylib/__init__.py": USES, "tests/test_new.py": REAL }, PYTEST_M, onlyTheEntry);
+    expect(only(outcome)).toEqual(PROVES);
+  });
+
+  run("W3 pip: the original code's side cannot list what it installed: no credit; with the list readable the same change is proof", async () => {
+    if (!pipOk) return;
+    const around: Around = async (command, root, actual) => {
+      const ran = await actual(command);
+      return command.args.join(" ").includes("--format json") && oldSource(root) ? { ...ran, exitCode: 1 } : ran;
+    };
+    const files = nested("idna\npytest\n");
+    NOT_CREDITED(await go(files, { ...FIX, "tests/test_new.py": REAL }, PYTEST_M, around));
+    expect(only(await go(files, { ...FIX, "tests/test_new.py": REAL }, PYTEST_M))).toEqual(PROVES);
   });
 
   run("L pip (requirements.txt) with tox's pytest and a test extra", async () => {

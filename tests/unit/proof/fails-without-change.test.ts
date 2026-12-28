@@ -490,6 +490,19 @@ describe("installed package names: the side that gave the credit must have every
     expect(decideTest(credited({}), T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
   });
 
+  it("X2: with no build file changed and a code file changed (no guard run), a package at another version is a difference too; anywhere else only names count", () => {
+    const withVersions = (...entries: string[]): InstalledNames => ({ state: "read", names: entries.map((entry) => entry.split("==")[0]!), versions: entries });
+    const unknownFile = (head: InstalledNames, base: InstalledNames, compareVersions: boolean | undefined) => facts(failed(read({ [T]: "failed" })), { buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head, base, mayAlterTools: true, ...(compareVersions === undefined ? {} : { compareVersions }) } });
+    expect(decideTest(unknownFile(withVersions("a==2", "b==1"), withVersions("a==1", "b==1"), true), T)).toEqual(MISSING);
+    expect(decideCheck(facts(failed({ kind: "none" }, "assertion_failed_on_old"), { newTests: undefined, buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head: withVersions("a==2"), base: withVersions("a==1"), mayAlterTools: true, compareVersions: true } })).verdict).toBe("could_not_run_on_old");
+    // The same versions, a version bump with names only compared, or a list that keeps no versions: the credit stands.
+    expect(decideTest(unknownFile(withVersions("a==1"), withVersions("a==1", "b==1"), true), T)).toEqual(CREDIT);
+    expect(decideTest(unknownFile(withVersions("a==2"), withVersions("a==1"), false), T)).toEqual(CREDIT);
+    expect(decideTest(unknownFile(withVersions("a==2"), withVersions("a==1"), undefined), T)).toEqual(CREDIT);
+    expect(decideTest(unknownFile(names("a"), withVersions("a==1"), true), T)).toEqual(CREDIT);
+    expect(decideTest(unknownFile(withVersions("a==2"), names("a"), true), T)).toEqual(CREDIT);
+  });
+
   it("a list that cannot be read credits nothing when the change could have altered the packages, and changes nothing when it could not", () => {
     for (const [head, base] of [[UNREADABLE, names("pytest")], [names("pytest"), UNREADABLE], [UNREADABLE, UNREADABLE]] as const) {
       expect(decideTest(credited({ installed: lists(head, base) }), T).verdict).toBe("could_not_run_on_old");
