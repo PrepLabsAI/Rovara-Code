@@ -27,6 +27,8 @@ export interface DescriptionSink {
 export const DESCRIPTION_SETTLE_MS = 5 * 60_000;
 /** The digests kept of the texts Rovara put on the host; the one the host is known to hold is always among them. */
 const WRITTEN_MAX = 12;
+/** The texts sent to the host whose outcome is not known (the call failed, or the pass died) that are kept apart from the rest: at most this many, the newest. With the one it held before, the one being recorded and the one it is to have, they fit in `WRITTEN_MAX`. */
+const SENT_MAX = 8;
 const ROUNDS_MAX = 5;
 
 const digestOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);
@@ -38,10 +40,14 @@ export async function descriptionKeyOf(sink: Pick<DescriptionSink, "store" | "co
   return pullRequestRecordKey((await workspaceKeys({ store: sink.store, companyId: sink.companyId }, sink.workspaceId)).workspaceKey, sink.repositoryId, sink.number);
 }
 
-/** The digests that tell Rovara's own texts from a person's, once `next` is recorded too. Nothing owed: the host holds the record's text. Owed: it may still hold the one it was last known to (`textHeld`), however many were recorded since. */
+/**
+ * The digests that tell Rovara's own texts from a person's, once `next` is recorded too. Nothing owed: the host holds the record's text. Owed: it may still hold the one it was last known to (`textHeld`) or one it was sent and the call did not
+ * answer for (`textSent`), however many were recorded since.
+ */
 function knownTexts(record: PullRequestRecord, next: string): UpdateOp[] {
   const held = record.textOwedAt === undefined ? digestOf(record.body) : record.textHeld;
-  const latest = [...new Set([...(held === undefined ? [] : [held]), digestOf(record.body), digestOf(next)])];
+  const sent = record.textOwedAt === undefined ? [] : record.textSent ?? [];
+  const latest = [...new Set([...(held === undefined ? [] : [held]), ...sent, digestOf(record.body), digestOf(next)])];
   const written = [...(record.textsWritten ?? []).filter((one) => !latest.includes(one)), ...latest].slice(-WRITTEN_MAX);
   return [change.set("textsWritten", written), ...(held === undefined ? [] : [change.set("textHeld", held)])];
 }
@@ -107,15 +113,44 @@ async function readHost(sink: DescriptionSink): Promise<{ open: boolean; body: s
 /** Whether the host's text is one of Rovara's (the record's, or one it wrote before), or a person's. */
 const whoseText = (record: PullRequestRecord | undefined, body: string): "ours" | "person" => (record !== undefined && (body === record.body || (record.textsWritten ?? []).includes(digestOf(body))) ? "ours" : "person");
 
-/** One write to the host. That it is owed, and what the host held before, is recorded first: a write whose outcome is never known is looked at again. */
+/**
+ * One write to the host. That it is owed, what the host held before (`textHeld`) and the text being sent (`textSent`) are recorded first: the host may take a write and still fail the call, and a write whose outcome is never known is looked at
+ * again. When the call answers, the host holds the text sent, and only that one stays as `textHeld`. A send never answered for stays in `textSent`, the newest `SENT_MAX` of them, until the host is seen settled (`settled`), so several in a row are
+ * each known; only digests of texts Rovara sent are kept, so a person's text is never taken for Rovara's.
+ */
 async function writeHost(sink: DescriptionSink, write: { record: PullRequestRecord | undefined; from: string; to: string; ours: boolean }): Promise<void> {
   const { record, from, to, ours } = write;
   const key = await descriptionKeyOf(sink);
   const at = new Date(sink.now()).toISOString();
-  if (record !== undefined) await sink.store.update({ key, ops: [change.set("textPushedAt", at), change.set("textOwedAt", record.textOwedAt ?? at), ...(ours ? [change.set("textHeld", digestOf(from))] : [])], condition: when.present() });
+  const sentNow = digestOf(to);
+  if (record !== undefined) {
+    const begun = [change.set("textPushedAt", at), change.set("textOwedAt", record.textOwedAt ?? at)];
+    if (ours) await changeSent(sink, key, record, (sent) => [...begun, change.set("textHeld", digestOf(from)), change.set("textSent", [...sent.filter((one) => one !== sentNow), sentNow].slice(-SENT_MAX))]);
+    else await sink.store.update({ key, ops: begun, condition: when.present() });
+  }
   // Not counted: a pass that was let read twice for this write makes it.
   await sink.host.updateChangeRequest(sink.ref, { body: to }, sink.scope);
-  if (ours) await sink.store.update({ key, ops: [change.set("textHeld", digestOf(to))], condition: when.present() });
+  if (ours) await changeSent(sink, key, await descriptionRecordOf(sink), (sent) => [change.set("textHeld", sentNow), ...sentWithout(sent, sentNow)]);
+}
+
+/** The change that takes a text out of `textSent`: the call answered, so the host held it then (`textHeld`). */
+const sentWithout = (sent: readonly string[], digest: string): UpdateOp[] => {
+  const rest = sent.filter((one) => one !== digest);
+  if (rest.length === sent.length) return [];
+  return [rest.length === 0 ? change.remove("textSent") : change.set("textSent", rest)];
+};
+
+/** A change to `textSent` made from the list as it stands (read again when another writer changed it in between; the last round goes without the condition, for a list is only ever kept longer than needed, never shorter by it). */
+async function changeSent(sink: DescriptionSink, key: Awaited<ReturnType<typeof descriptionKeyOf>>, first: PullRequestRecord | undefined, ops: (sent: readonly string[]) => UpdateOp[]): Promise<void> {
+  let record = first;
+  for (let round = 0; round < ROUNDS_MAX; round += 1) {
+    const sent = record?.textSent;
+    const same = sent === undefined ? when.notExists("textSent") : when.eq("textSent", sent);
+    const last = round === ROUNDS_MAX - 1;
+    const { applied } = await sink.store.update({ key, ops: ops(sent ?? []), condition: last ? when.present() : when.and(when.present(), same) });
+    if (applied) return;
+    record = await descriptionRecordOf(sink);
+  }
 }
 
 /** The body with the "No CI ran" line, or without it. */
@@ -166,7 +201,7 @@ function ownLines(record: PullRequestRecord | undefined, body: string, ownLine: 
 async function settled(sink: DescriptionSink, record: PullRequestRecord | undefined): Promise<void> {
   if (record?.textOwedAt === undefined || recentlyPushed(record, sink.now())) return;
   await sink.store.update({
-    key: await descriptionKeyOf(sink), ops: [change.remove("textOwedAt"), change.remove("textPushedAt"), change.remove("textTries"), change.remove("textRetryAt")],
+    key: await descriptionKeyOf(sink), ops: [change.remove("textOwedAt"), change.remove("textPushedAt"), change.remove("textTries"), change.remove("textRetryAt"), change.remove("textSent")],
     condition: when.and(when.eq("body", record.body), when.eq("textOwedAt", record.textOwedAt), record.textPushedAt === undefined ? when.notExists("textPushedAt") : when.eq("textPushedAt", record.textPushedAt)),
   });
 }

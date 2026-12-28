@@ -24,6 +24,8 @@ export interface PullRequestRecord {
   textsWritten?: string[];
   /** The digest of the text of Rovara's the host was last known to hold. */
   textHeld?: string;
+  /** The digests of texts sent to the host whose call was not answered for (the newest few): the host may hold one of them. Cleared when the host is seen settled. */
+  textSent?: string[];
   /** Since when the host is not known to hold `body`, and when the last write to it began. */
   textOwedAt?: string;
   textPushedAt?: string;
