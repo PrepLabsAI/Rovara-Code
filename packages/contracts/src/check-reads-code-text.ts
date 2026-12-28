@@ -38,6 +38,12 @@ const isCodeFile = (path: string): boolean => isMutationCodePath(path) || TEMPLA
 /** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
 const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|returned|responds?|calls?|called|invoked?|invokes|triggered|fired|sent|emitted|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?";
 const BEHAVIOUR_WORDS = new RegExp(`\\b(?:${BEHAVIOUR_WORD_LIST})\\b`, "iu");
+/**
+ * OP-RULES 1227 (owner B, H3): the behaviour words that only NAME something (an audience: a user, a customer, a visitor; a thing a document lists: an endpoint, an API, a route). Every other word of the list says an action (can, returns,
+ * shows, clicks, when, fails, runs ...).
+ */
+const NAMING_WORDS = new Set(["users?", "customers?", "visitors?", "endpoints?", "api", "routes?"]);
+const ACTION_WORDS = new RegExp(`\\b(?:${BEHAVIOUR_WORD_LIST.split("|").filter((word) => !NAMING_WORDS.has(word)).join("|")})\\b`, "iu");
 /** Words that say the requirement is about a document's text (the README, a section, the text it says): only then is "pull requests" the name of a thing the document talks about. */
 const DOCUMENT_WORDS = /\b(?:readme|contributing|changelog|docs?|documentation|guide|text|wording|section|heading|paragraph|sentence|markdown)\b|\.(?:md|mdx|rst|txt|adoc)\b/iu;
 /**
@@ -56,11 +62,11 @@ const POSITION_PHRASE = new RegExp(`\\b(?:after|before|below|above|under)\\s+(?:
 // Review 1214: only beside a named document (README, docs, a .md file): "the section for signed-in users lists their orders" is a page, and its users stay behaviour.
 const AUDIENCE_PHRASE = new RegExp(`\\b(?:for|aimed\\s+at)\\s+(?:(?!(?:${BEHAVIOUR_WORD_LIST})\\b)[\\p{L}-]+\\s+){0,2}?(?:users?|customers?|visitors?|readers?)\\b`, "giu");
 /** Whether words (read outside quoted text) say what code or a person DOES: a behaviour word that is not one of the phrases above. */
-const saysBehaviour = (words: string): boolean => {
+const plainWordsOf = (words: string): string => {
   const documentWords = DOCUMENT_WORDS.test(words) ? words.replace(PULL_REQUEST_PHRASE, " ") : words;
-  const plain = (NAMES_DOCUMENT.test(words) ? documentWords.replace(AUDIENCE_PHRASE, " ") : documentWords).replace(POSITION_PHRASE, " ");
-  return BEHAVIOUR_WORDS.test(plain);
+  return (NAMES_DOCUMENT.test(words) ? documentWords.replace(AUDIENCE_PHRASE, " ") : documentWords).replace(POSITION_PHRASE, " ");
 };
+const saysBehaviour = (words: string): boolean => BEHAVIOUR_WORDS.test(plainWordsOf(words));
 /** A file the requirement names: a path with a file extension (two characters or more in its name, so "e.g." is not one). */
 const NAMED_FILE = /(?:^|[\s'"`(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][\w]{0,7})(?=$|[\s'"`),:;]|\.(?:\s|$))/gu;
 
@@ -95,6 +101,17 @@ export function requirementIsAboutFileText(text: string): boolean {
   const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
   const subject = subjectOf(outsideQuotes);
   return !saysBehaviour(subject);
+}
+
+/**
+ * OP-RULES 1227 (owner B, H3): whether a requirement a row's independent text review CONFIRMED as file text may be read as about text although the words' list (`requirementIsAboutFileText`) finds a behaviour word in it: only when it
+ * names a document (a README, docs, a guide, a .md file) AND every behaviour word it finds merely names something (a user, a customer, an endpoint, a route: "README.md gains a section answering three new-user questions"). A word that
+ * says an action (can, returns, shows, clicks, when, runs ...) keeps the words' reading, and so does a requirement that names no document ("the section for signed-in users lists their orders" is a page): a requirement about what a
+ * page or a program does is never provable by reading a file because a reviewer called it text. The caller uses it only for such a row, and beside `requirementIsAboutFileText`, never instead of it.
+ */
+export function requirementIsAboutFileTextBeyondNames(text: string): boolean {
+  const subject = subjectOf(text.replace(/(['"`])[^'"`]*\1/gu, " "));
+  return NAMES_DOCUMENT.test(subject) && !ACTION_WORDS.test(plainWordsOf(subject));
 }
 
 /** Words that say a file HOLDS, ENDS WITH or LACKS some text, or that a line is added to it: the shape of a requirement the built-in file check proves. */

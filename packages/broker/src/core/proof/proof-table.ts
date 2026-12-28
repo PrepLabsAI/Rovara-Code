@@ -10,6 +10,7 @@ import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { noteReviewedProof, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
+import { textReviewedMark } from "./text-review-mark.js";
 import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
 import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, PLACEMENT_PATHS_MAX, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
@@ -91,6 +92,11 @@ export interface ProofRow {
   readOnly?: true;
   /** G1204-100/109: present on a proven row proven by a file-reading check alone, for a change with no runtime behaviour (see `docsOnly`): `file_content`. Such a row has no test that fails on the original code; the section says so in fixed words. */
   basis?: "file_content" | "tests_ran";
+  /**
+   * OP-RULES 1227 (H3, owner B): present on a `file_content` row whose requirement the planner tagged file-text AND the independent text review confirmed as file text and passed (`textReviewPassed`, read from the reviews kept for THIS
+   * code): the summary then no longer lets the words' list overrule it (`requirementOf`, proof-summary.ts). Never set by anything else; absent: the words decide, as before. Not stored anywhere.
+   */
+  textReviewed?: true;
   /** The claim's text, inert and cut to 300 characters. */
   requirement: string;
   evidence: ProofEvidence[];
@@ -1939,7 +1945,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
     const notProvenWhy = whyNotProvenOf(claim, ancestors, result, heldByRule, evidence, checksUsed, childResults);
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
-    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }), ...notesField(rowNotes) });
+    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...textReviewedMark(basis.basis, textReviewPassed(claim, reviews, reviewed)), ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }), ...notesField(rowNotes) });
     const gap = claimGapOf(claim.id, requirement, result, result === "not_tested" ? claimNotTestedReason(evidence, staticOnly.has(claim.id), isWholeSuiteRequirement(claim.text)) : partlyReason(partChildren.map((entry) => entry.child.id), linkedDidNotRun));
     if (gap !== undefined) notTested.push(gap);
     return result;

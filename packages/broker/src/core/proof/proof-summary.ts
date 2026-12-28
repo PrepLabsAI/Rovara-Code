@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { ALREADY_FAILING_WORDS, CHECKS_STILL_RUNNING_WORDS, PICTURE_ONLY_WORDS, VISION_HELD_REASON, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, CHECKS_STILL_RUNNING_WORDS, PICTURE_ONLY_WORDS, VISION_HELD_REASON, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, requirementIsAboutFileTextBeyondNames, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
 import { NOT_TESTED_REASONS, allAlreadyFailing, placedFieldsOf, PLACEMENT_EVIDENCE_LABEL, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -322,7 +322,8 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   if (rowCountsAsProven(row)) {
     // A requirement proven only by reading the file says so ("Proven: file contents read", the weakest method), and only a requirement about a document's or file's text may be proven that way.
     if (row.basis !== "file_content") return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], testMethodOf(row), row.ruleVerdict?.signIn), why: undefined };
-    if (requirementIsAboutFileText(text)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "file-read"), why: undefined };
+    // OP-RULES 1227 (H3): a requirement the independent text review confirmed as file text and passed, for this code (`row.textReviewed`, set in proof-table.ts from the reviews kept for this code), is not overruled by the words' list where it names a document and the only behaviour words it finds merely name something (`requirementIsAboutFileTextBeyondNames`: a user, an endpoint; an action word such as shows, returns, can, when keeps the words' reading). Without one (none, failed, for other code, doubted: `rowCountsAsProven` above), the words decide as before.
+    if (requirementIsAboutFileText(text) || (row.textReviewed === true && requirementIsAboutFileTextBeyondNames(text))) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "file-read"), why: undefined };
     fileReadRefused = true;
   }
   const checks = assertionEvidence(verdict, row, link);
