@@ -2,9 +2,9 @@
 // items of the pass before. When the others had just become ready, the first one's standing said "not ready" (stored, shown by the card as "Review needed: ... something else holds this pull request") until the next
 // pass read it again. The pass now states the earlier pull requests again once a later one of the same pass changed, so the standings of one task are all from the same items.
 import { describe, expect, it } from "vitest";
-import { EMPTY_PROOF, type ProofSummary } from "../../packages/contracts/src/index.js";
+import { EMPTY_PROOF, MERGE_PROVEN_NOT_READY_HEADLINE, type ProofSummary } from "../../packages/contracts/src/index.js";
 import {
-  MERGE_PROVEN_NOT_READY_HEADLINE, personMergeView, readMergeTracking, readTaskStandings, readyToMerge, trackPullRequest, type MergeTrackingDependencies,
+  personMergeView, readMergeTracking, readTaskStandings, readyToMerge, trackPullRequest, type MergeTrackingDependencies,
 } from "../../packages/broker/src/core/merge/index.js";
 import { CLOCK, ORG, TASK_ID, mergeWorld } from "../support/merge-world.js";
 

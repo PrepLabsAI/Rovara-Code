@@ -38,10 +38,9 @@ describe("a tracking item that cannot be read", () => {
   });
 
   it("is left as it is when it holds a merge claim that cannot be read (the guard against a second merge is never dropped)", async () => {
-    const { w, pr, key, pass } = await unreadable({ ci: "a_state_no_build_knows", mergeClaim: { headSha: "not a sha", by: "owner", at: "2026-11-09T09:59:00.000Z" } });
+    const { w, key, pass } = await unreadable({ ci: "a_state_no_build_knows", mergeClaim: { headSha: "not a sha", by: "owner", at: "2026-11-09T09:59:00.000Z" } });
     await expect(pass()).rejects.toThrow(/merge claim that cannot be read/u);
     expect(await w.store.get(key)).toMatchObject({ ci: "a_state_no_build_knows", mergeClaim: { headSha: "not a sha" }, version: 1 });
-    expect(w.prs[0]!.number).toBe(pr.number);
   });
 
   it("is not overwritten when another writer changed it after it was read (the write is conditioned on the version read)", async () => {
@@ -61,10 +60,10 @@ describe("a tracking item that cannot be read", () => {
     const { w, pr, key } = await unreadable({ ci: "a_state_no_build_knows" });
     const stored = (await w.store.get(key))!;
     expect(unreadableTrackingOf(stored, ORG, TASK_ID)).toBeDefined();
-    expect(unreadableTrackingOf(stored, "org_otherrrrrrrrrrrrrrrr" as never, TASK_ID)).toBeUndefined();
+    expect(unreadableTrackingOf(stored, "org_otherrrrrrrrrrrrrrrr", TASK_ID)).toBeUndefined();
     expect(unreadableTrackingOf(stored, ORG, "22222222-2222-4222-8222-222222222222")).toBeUndefined();
     expect(unreadableTrackingOf(undefined, ORG, TASK_ID)).toBeUndefined();
     await w.seedTracking();
-    expect(unreadableTrackingOf((await w.trackingOf(pr))!, ORG, TASK_ID)).toBeUndefined();
+    expect(unreadableTrackingOf(await w.trackingOf(pr), ORG, TASK_ID)).toBeUndefined();
   });
 });

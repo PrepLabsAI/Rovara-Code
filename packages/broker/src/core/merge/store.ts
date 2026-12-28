@@ -6,7 +6,7 @@
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
 import {
   INDEX_EXPIRY_ATTRIBUTE, MergeTrackingItemSchema, ReadyHoldSchema, change, mergeTrackingKey, prHeadKey, queryAll, when,
-  type DocumentStore, type MergeTrackingItem, type OrgId, type ReadyHold, type StoredDocument, type TransactItem, type WorkflowSnapshot,
+  type Condition, type DocumentStore, type MergeTrackingItem, type OrgId, type ReadyHold, type StoredDocument, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 
 /** A plain JSON document: no `undefined` member anywhere (the port refuses one). */
@@ -112,6 +112,12 @@ export function publicTrackingItem(item: MergeTrackingItem): Omit<MergeTrackingI
 
 const OPTIONAL_FIELDS = ["hostHold", "ciNoneReason", "approval", "lastRovaraPushAt", "readyAt", "readyHold", "reviewersRequestedAt", "ciUnreadableSince", "ciMissingChecks", "ciMissingSince", "ciMarked", "ciMarkedSince", "ciEval", "ciEvalSince"] as const;
 
+/** What a put of a tracking item that has no readable prior one requires: the key is free, or (`replacing`) the item stored there is still this org's and task's at exactly the version that was read. */
+function createCondition(next: Pick<MergeTrackingItem, "orgId" | "taskId">, replacing: Pick<UnreadableTracking, "version"> | undefined): Condition {
+  if (replacing === undefined) return when.absent();
+  return when.and(when.eq("orgId", next.orgId), when.eq("taskId", next.taskId), replacing.version === undefined ? when.notExists("version") : when.eq("version", replacing.version as never));
+}
+
 /**
  * The write of the next tracking item: a create when there is no stored one, else an update conditioned on the version read. It never removes `mergeClaim`. `replacing` is the stored item the schema cannot read
  * (`unreadableTrackingOf`): it is replaced whole, only if it is still exactly the version read (a writer that got there first is not overwritten) and still this org's and task's; the caller has put the claim it
@@ -120,11 +126,7 @@ const OPTIONAL_FIELDS = ["hostHold", "ciNoneReason", "approval", "lastRovaraPush
 export function trackingWriteItem(prior: MergeTrackingItem | undefined, written: MergeTrackingItem, replacing?: Pick<UnreadableTracking, "version">): TransactItem {
   const next = written.readyHold === undefined ? written : { ...written, readyHold: storedHold(written.readyHold) };
   const key = mergeTrackingKey(next.taskId, next.repositoryId, next.number);
-  if (prior === undefined && replacing !== undefined) {
-    const version = replacing.version === undefined ? when.notExists("version") : when.eq("version", replacing.version as never);
-    return { kind: "put", item: plain({ ...key, entityType: "MERGE_TRACKING", ...next }), condition: when.and(when.eq("orgId", next.orgId), when.eq("taskId", next.taskId), version) };
-  }
-  if (prior === undefined) return { kind: "put", item: plain({ ...key, entityType: "MERGE_TRACKING", ...next }), condition: when.absent() };
+  if (prior === undefined) return { kind: "put", item: plain({ ...key, entityType: "MERGE_TRACKING", ...next }), condition: createCondition(next, replacing) };
   const ops = [];
   for (const field of TRACKING_FIELDS) {
     if (field === "mergeClaim" || field === "orgId" || field === "taskId") continue;

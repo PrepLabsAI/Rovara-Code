@@ -960,8 +960,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
   let cutAt: number | undefined;
   // The standing of each pull request is stored in the middle of its own turn, from the task's tracking items as they stand then: a pull request read BEFORE another one that changed in this pass was stated from that other's
   // old item (a task whose pull requests became ready one after the other read "Review needed: something else holds this pull request" until its next pass). Once the loop is done, the ones before the last that changed are stated again.
-  const restates: Array<{ position: number; restate: () => Promise<void> }> = [];
-  let lastChanged = -1;
+  const restates: Array<{ restate: () => Promise<void>; changed: boolean }> = [];
   for (const [position, listedPullRequest] of pullRequests.entries()) {
     // The task is read again at each pull request (a cut there leaves the cursor on this pull request too).
     const before = deps.jobProgress?.();
@@ -977,8 +976,7 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     // A cut that a step swallowed (a read that failed reads as nothing): the pass stops here, and the next one starts at this pull request (or the next, if this one's commit was begun), not at the first.
     cutAt = resumeAtOf(deps, cursor + position, before);
     changed ||= one.changed;
-    if (one.changed) lastChanged = position;
-    restates.push({ position, restate: one.restate });
+    restates.push({ restate: one.restate, changed: one.changed });
     anyNotOpen ||= one.notOpen;
     if (one.recheckAt !== undefined) recheckAt = recheckAt === undefined ? one.recheckAt : Math.min(recheckAt, one.recheckAt);
     // Reminders for the reviewers (Task 18): from what this pass read, with no GitHub request of their own; a failure there is theirs and never fails the pass.
@@ -995,12 +993,8 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     if (one.acted || cutAt !== undefined) break;
   }
   await setCursor(cutAt !== undefined && cutAt < listed.length ? cutAt : 0);
-  // Not after a cut (the job's allowance is spent: those are stated by the pass that reads them next); best effort, as the standing is in its own turn.
-  if (cutAt === undefined) {
-    for (const entry of restates.filter((one) => one.position < lastChanged)) {
-      await entry.restate().catch((error: unknown) => { deps.log?.("merge_standing.restate_failed", { taskId, error: error instanceof Error ? error.name : "unknown" }); });
-    }
-  }
+  // Not after a cut (the job's allowance is spent: those are stated by the pass that reads them next).
+  if (cutAt === undefined) await restateEarlier(deps, taskId, restates);
   // The replies a landed push of an automatic comment fix left to send: a courtesy, so a failure is logged and never fails the pass (a rate limit goes up to the sweep).
   if (deps.sendFeedbackReplies !== undefined) {
     const fresh = await deps.loadTask(taskId);
@@ -1012,6 +1006,14 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
     }
   }
   return { result: changed ? "changed" : "unchanged", anyNotOpen, ...(recheckAt === undefined ? {} : { recheckAt }) };
+}
+
+/** The pull requests read before the last one that changed in this pass, stated again from the items as they are now (best effort, as the standing is in its own turn). */
+async function restateEarlier(deps: Pick<MergeTrackingDependencies, "log">, taskId: string, read: ReadonlyArray<{ restate: () => Promise<void>; changed: boolean }>): Promise<void> {
+  const lastChanged = read.map((entry) => entry.changed).lastIndexOf(true);
+  for (const entry of read.slice(0, Math.max(lastChanged, 0))) {
+    await entry.restate().catch((error: unknown) => { deps.log?.("merge_standing.restate_failed", { taskId, error: error instanceof Error ? error.name : "unknown" }); });
+  }
 }
 
 /** What a pass saw of one pull request that the reminders of reviewers (nudges.ts) need: the tracking item as it is stored when the pass ends, and who GitHub lists as asked for a review. */
@@ -1047,6 +1049,19 @@ async function tellHumanEdit(deps: MergeTrackingDependencies, input: { task: Tra
 /** The "waiting on you" rows of the workflow change a pass makes (none when it makes none, or the host has no decision index). */
 async function decisionItemsOf(deps: MergeTrackingDependencies, task: { taskId: string; workflow: WorkflowSnapshot }, next: WorkflowSnapshot | undefined): Promise<TransactItem[]> {
   return next === undefined || deps.decisionItems === undefined ? [] : await deps.decisionItems(task, task.workflow, next);
+}
+
+/** The version of the item this pass writes: one above the one it read, or above the stored one that could not be read. */
+const versionAfter = (current: MergeTrackingItem | undefined, replacing: UnreadableTracking | undefined): number => (current === undefined ? replacing?.nextVersion ?? 1 : current.version + 1);
+
+/**
+ * An item that is stored and cannot be read is replaced (with what is still readable of it kept), never left to stick the pull request (`unreadableTrackingOf`); none for a readable one. One that holds a merge claim
+ * that cannot be read is not touched: the pass fails and says why.
+ */
+function replacementOf(current: MergeTrackingItem | undefined, stored: Record<string, unknown> | undefined, task: { taskId: string; orgId: OrgId }): UnreadableTracking | undefined {
+  const replacing = current === undefined ? unreadableTrackingOf(stored, task.orgId, task.taskId) : undefined;
+  if (replacing?.claimUnreadable === true) throw agentXError("RUNTIME_UNAVAILABLE", "the tracking item holds a merge claim that cannot be read");
+  return replacing;
 }
 
 async function trackOne(
@@ -1288,9 +1303,7 @@ async function trackOne(
   for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt += 1) {
     const stored = attempt === 0 ? priorStored : await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number);
     const current = attempt === 0 ? priorRead : trackingItemOf(stored, task.orgId, task.taskId);
-    // An item that is stored and cannot be read is replaced (with what is still readable of it kept), never left to stick the pull request; one that holds a merge claim that cannot be read is not touched.
-    const replacing: UnreadableTracking | undefined = current === undefined ? unreadableTrackingOf(stored, task.orgId, task.taskId) : undefined;
-    if (replacing?.claimUnreadable === true) throw agentXError("RUNTIME_UNAVAILABLE", "the tracking item holds a merge claim that cannot be read");
+    const replacing = replacementOf(current, stored, task);
     const stamp = new Date(now).toISOString();
     // TE-E0 option A: the results this attempt will tell are the ones the item it read does not already hold as told (a racing pass may have told them first).
     const told = pipeline?.toTell(current) ?? [];
@@ -1303,7 +1316,7 @@ async function trackOne(
     const justReady = readyToSay && current?.readyAt === undefined;
     const flipped = current !== undefined && current.headByRovara !== merged.headByRovara;
     const unchanged = current !== undefined && current.decisionDigest === digested.decisionDigest && !justReady;
-    const nextItem: MergeTrackingItem = { ...digested, version: current === undefined ? replacing?.nextVersion ?? 1 : current.version + 1, observedAt: stamp };
+    const nextItem: MergeTrackingItem = { ...digested, version: versionAfter(current, replacing), observedAt: stamp };
     seen.item = unchanged && current !== undefined ? current : nextItem;
     const items: TransactItem[] = [];
     let action: MergeActionRequest | undefined;
