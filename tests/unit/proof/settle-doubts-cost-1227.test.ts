@@ -67,6 +67,16 @@ describe("a doubt that still holds a part", () => {
     expect(settleDoubts(input, free, row, settled([]), table).notes).toHaveLength(1);
     expect(free[0]!.item).toMatchObject({ doubtSetAside: true });
   });
+  it("a measurement whose reason this code does not know holds, never lets go", () => {
+    const measured = (reason: string) => ({ ...input, testProof: { ...input.testProof!, items: [{ ...input.testProof!.items[0]!, reason }] } }) as ProofTableInput;
+    const [known, unknown] = [passes(), passes()];
+    expect(settleDoubts(measured("timed_out"), known, row, settled([]), table).notes).toHaveLength(1);
+    expect(settleDoubts(measured("a_new_reason"), unknown, row, settled([]), table)).toEqual({ notes: [] });
+    expect(unknown[0]!.item.notProvenReason).toBe("doubted_by_plan_check");
+  });
+  it("no test proof at all, also with no code named, hides nothing", () => {
+    for (const candidateDigest of [DIGEST, undefined]) expect(rowCountsAsProven(buildProofTable({ ...input, testProof: undefined, candidateDigest }).rows[0]!)).toBe(true);
+  });
   it("the row the table without the check does not prove keeps its doubt, and so does one with another open reason there", () => {
     for (const other of [{ result: "passed" as const, evidence: [] }, { result: "proven" as const, evidence: [{ kind: "check" as const, label: "o", state: "passed" as const, notProvenReason: "made_by_rovara" as const }] }]) {
       const kept = passes();

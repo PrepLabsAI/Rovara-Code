@@ -7,7 +7,7 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
-import { noteReviewedProof, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
+import { noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
@@ -1783,7 +1783,8 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
   const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
     doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
   const settledDoubts: SettledDoubts = { held: new Map(), aside: new Map() };
-  const tableWithout = tablesWithout(input, settles);
+  const tableWithout = tablesWithout(input, settles && proofHidesNothing(input, proof));
+  const boundInput: ProofTableInput = { ...input, testProof: proof };
   const reviewedOwn = new Set<string>();
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
@@ -1938,7 +1939,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
     markDetails(leftOutNotProven(childResults, deciding));
     const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), partVerdictsOf(result !== underRule, heldBack.map((entry) => ({ claimId: entry.child.id, verdict: weakenedClaims.get(entry.child.id) }))));
     noteReviewedProof(reviewedOwn, input, claim.id, ruleVerdicts.get(claim.id), passes);
-    const settledRow = settleDoubts(input, passes, { claimId: claim.id, proven: result === "proven", covered, planned: [claim.id, ...ancestors], proves, evidence, reason: ruled?.reason, resultOf: (id) => rows.find((row) => row.claimId === id)?.result }, settledDoubts, tableWithout);
+    const settledRow = settleDoubts(boundInput, passes, { claimId: claim.id, proven: result === "proven", covered, planned: [claim.id, ...ancestors], proves, evidence, reason: ruled?.reason, resultOf: (id) => rows.find((row) => row.claimId === id)?.result }, settledDoubts, tableWithout);
     // Only its weak doubted checks kept the row from Proven: it reads as the table without them does, and so do the parts that table left out of its decision.
     if (settledRow.instead !== undefined) {
       const { row, leftOut } = settledRow.instead;

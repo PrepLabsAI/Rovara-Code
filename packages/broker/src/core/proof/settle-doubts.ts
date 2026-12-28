@@ -8,7 +8,7 @@
 // decided the same way, and the row then takes that table's reading (`RowReading.instead`), so the weak check neither proves nor cancels. What such a check says of the CHANGE or of the requirement, not of itself, still holds the row
 // (`speaksAgainst`, and a reviewer's other reading of the requirement's kind, which `withoutChecks` keeps).
 import {
-  PROOF_NOTES_MAX, proofNote, testReviewKey, testReviewKeyForRequirement, testReviewPasses, type PlanClaim, type RequirementProofReason, type RequirementProofVerdict, type TestProof, type TestReviewOutcome,
+  PROOF_NOTES_MAX, proofNote, testReviewKey, testReviewKeyForRequirement, testReviewPasses, type PlanClaim, type RequirementProofReason, type RequirementProofVerdict, type TestProof, type TestProofReason, type TestReviewOutcome,
 } from "@agentx/contracts";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { ProofEvidence, ProofResult, ProofRow, ProofTableInput } from "./proof-table.js";
@@ -77,12 +77,19 @@ function listWithout<T>(list: readonly T[], recorded: readonly string[], removed
   });
 }
 
-/**
- * Every list of the test proof without the removed checks (`listWithout`). A proof that does not name exactly the recorded checks is about none of them, and stays so (no items): the removed check may be the very one it does not name, and
- * the ids left would then read as a match.
- */
+/** Every list of the test proof without the removed checks (`listWithout`). */
 const proofWithout = (proof: TestProof, recorded: readonly string[], removed: ReadonlySet<string>): TestProof =>
-  !readinessIdsMatch(proof.items.map((item) => item.checkId), recorded) ? { ...proof, items: [] } : Object.fromEntries(Object.entries(proof).map(([key, value]) => [key, Array.isArray(value) ? listWithout<unknown>(value, recorded, removed) : value])) as TestProof;
+  Object.fromEntries(Object.entries(proof).map(([key, value]) => [key, Array.isArray(value) ? listWithout<unknown>(value, recorded, removed) : value])) as TestProof;
+
+/**
+ * Whether a doubt may be decided beside this code's test proof (`bound`: the proof as the table reads it, undefined when it cannot). The rule ignores a proof it cannot read, or that does not name exactly the recorded checks, WHOLE: another
+ * check's bad result is then hidden, and the doubted check may be the very one that hides it, so no doubt is set aside. With no proof, one of other code, or one that measured no check at all (no test changed, no original code), there is
+ * no result to hide.
+ */
+export function proofHidesNothing(input: ProofTableInput, bound: TestProof | undefined): boolean {
+  if (input.testProof === undefined || input.testProof.candidateDigest !== input.candidateDigest) return true;
+  return bound !== undefined && ((bound.status !== "checked" && bound.items.length === 0) || readinessIdsMatch(bound.items.map((item) => item.checkId), input.recordedCheckIds));
+}
 
 /** The test names only the removed checks reported. */
 function testsOnlyOf(input: ProofTableInput, removed: ReadonlySet<string>): ReadonlySet<string> {
@@ -149,18 +156,63 @@ const UNCHANGED_REASONS: ReadonlySet<string | undefined> = new Set<RequirementPr
 /** The entries of a list of the test proof that are about this plan check. */
 const entriesOf = <T extends { checkId: string }>(list: readonly T[] | undefined, checkId: string, recorded: readonly string[] | undefined): T[] => (list ?? []).filter((entry) => checkIdOfProofItem(entry.checkId, recorded) === checkId);
 
-/** A test both the doubted check and another check of the row ran, that read differently on the old code, or that the doubted check's own reviewer did not accept: one test with two answers is no separate proof. */
-function sharesDisputedTest(input: ProofTableInput, checkId: string, claimId: string, others: readonly string[]): boolean {
-  const items = (id: string) => entriesOf(input.testProof?.items, id, input.recordedCheckIds).filter((item) => item.test !== undefined);
-  const review = input.testRules?.reviews[testReviewKeyForRequirement(checkId, claimId)];
-  const refused = review?.ran === true && !testReviewPasses(review.verdict);
-  const theirs = others.flatMap(items);
-  return items(checkId).some((item) => theirs.some((other) => other.test === item.test && (refused || other.verdict !== item.verdict || other.reason !== item.reason)));
+/**
+ * What each reason a check's measurement can carry says when the check is doubted, for a check that passed on the new code. `aside`: nothing against the change or the requirement. `shows_change`: its tests did not pass on the old code, for
+ * a cause that may be the old behaviour, so it speaks against a requirement shown UNCHANGED, and only against that. `holds`: it did not pass on the new code (the clean copy of the exact commit), or its result there was withheld.
+ * A list of every reason: a new one does not compile until it is decided here, and one this code does not know holds (`itemSays`).
+ */
+const ITEM_SAYS: Readonly<Record<TestProofReason, "aside" | "shows_change" | "holds">> = {
+  passed_on_old: "aside", not_a_test_check: "aside",
+  // It stopped at code the change added (or was not there to run): it never reached the old behaviour.
+  new_code_missing_on_old: "aside", load_failure_on_old: "aside", test_missing_on_old: "aside",
+  // The run on the OLD code gave no answer; the pass on the new code stands.
+  timed_out: "aside", stopped: "aside", budget: "aside", infrastructure: "aside",
+  assertion_failed_on_old: "shows_change", failed_on_old: "shows_change", needs_change_to_load: "shows_change", unrecognized_failure_on_old: "shows_change", old_code_does_not_build: "shows_change",
+  not_passed_on_new: "holds", hidden_environment_in_work_tree: "holds",
+};
+const itemSays = (item: { reason: TestProofReason }): "aside" | "shows_change" | "holds" => ITEM_SAYS[item.reason] ?? "holds";
+
+const itemsOfCheck = (input: ProofTableInput, checkId: string): TestProof["items"] => entriesOf(input.testProof?.items, checkId, input.recordedCheckIds);
+
+/** The command a plan check runs, and where (undefined: the plan does not list it). */
+function runOf(input: ProofTableInput, checkId: string): string | undefined {
+  const command = input.plan.checks?.proposed.find((check) => check.id === checkId)?.command;
+  return command === undefined ? undefined : JSON.stringify([command.cwd, command.executable, command.args]);
 }
 
-/** For a requirement the separate proof shows UNCHANGED: the doubted check was predicted to fail on the old code, or its tests did fail there (stopping at code the change added says nothing of the old behaviour). */
-const saysItChanged = (input: ProofTableInput, checkId: string): boolean => input.plan.checks?.expectOnBase?.[checkId] === "fail"
-  || entriesOf(input.testProof?.items, checkId, input.recordedCheckIds).some((item) => item.verdict === "proves_change" && item.reason !== "new_code_missing_on_old");
+/**
+ * A test both the doubted check and another check of the row ran, that read differently on the old code, or that the doubted check's own reviewer did not accept: one test with two answers is no separate proof. The same command in the same
+ * folder is the same run, so the same tests, unless both name their tests (the names then say which are shared).
+ */
+function sharesDisputedTest(input: ProofTableInput, checkId: string, claimId: string, others: readonly string[]): boolean {
+  const review = input.testRules?.reviews[testReviewKeyForRequirement(checkId, claimId)];
+  const refused = review?.ran === true && !testReviewPasses(review.verdict);
+  const items = itemsOfCheck(input, checkId);
+  const run = runOf(input, checkId);
+  const named = (list: TestProof["items"]) => list.length > 0 && list.every((item) => item.test !== undefined);
+  return others.some((other) => {
+    const theirs = itemsOfCheck(input, other);
+    const sameRun = run !== undefined && runOf(input, other) === run && !(named(items) && named(theirs));
+    return items.some((item) => theirs.some((one) => (sameRun || (item.test !== undefined && one.test === item.test)) && (refused || one.verdict !== item.verdict || one.reason !== item.reason)));
+  });
+}
+
+/** For a requirement the separate proof shows UNCHANGED: the doubted check was predicted to fail on the old code, or its tests did not pass there (`ITEM_SAYS`). */
+const saysItChanged = (input: ProofTableInput, checkId: string): boolean =>
+  input.plan.checks?.expectOnBase?.[checkId] === "fail" || itemsOfCheck(input, checkId).some((item) => itemSays(item) === "shows_change");
+
+/** The one rule's reasons once it reached the independent review of the row's tests. */
+const REVIEW_REASONS: ReadonlySet<string | undefined> = new Set<RequirementProofReason>(["review_failed", "review_not_checked", "review_not_set_up"]);
+
+/**
+ * Whether the rule still waits for a review: some check's was never asked (the row then stays "being reviewed" and is asked for, `owedTestChecks`), or this doubted check's was not, behind another check's answer. It ends as it always did: an
+ * answer, or the failure the review pass keeps when it gives up (`endHeldTestReviews`), and the rule here then decides.
+ */
+function awaitsReview(input: ProofTableInput, row: SettledRow, checkId: string): boolean {
+  if (row.reason === "review_not_asked") return true;
+  return REVIEW_REASONS.has(row.reason) && input.testRules?.reviews[testReviewKeyForRequirement(checkId, row.claimId)] === undefined
+    && row.planned.some((id) => row.proves[checkId]?.includes(id) === true) && itemsOfCheck(input, checkId).some((item) => item.verdict !== "not_applicable");
+}
 
 /**
  * Whether a weak doubted check measured something against the change or the requirement, which no separate proof answers: the change weakened its existing tests, a test that passed on the old code fails now, the requirement is one to keep
@@ -180,7 +232,7 @@ function speaksAgainst(input: ProofTableInput, checkId: string, claimId: string,
  */
 export function settleDoubts(input: ProofTableInput, passes: readonly RowPass[], row: SettledRow, settled: SettledDoubts, tableWithout: ((checkIds: ReadonlySet<string>) => ReviewedTable) | undefined): RowReading {
   const doubted = passes.filter((pass) => pass.doubted);
-  const table = tableWithout !== undefined && mayBeSetAside(doubted) ? tableWithout(new Set(doubted.map((pass) => pass.checkId))) : undefined;
+  const table = tableWithout !== undefined && mayBeSetAside(input, doubted) ? tableWithout(new Set(doubted.map((pass) => pass.checkId))) : undefined;
   const same = table?.rows.find((other) => other.claimId === row.claimId);
   const aside = table === undefined || same === undefined ? [] : liftedOf(input, passes, row, settled, table, same);
   const lifted = new Set(aside.map((pass) => pass.checkId));
@@ -194,8 +246,9 @@ export function settleDoubts(input: ProofTableInput, passes: readonly RowPass[],
   return row.proven ? { notes: [proofNote("doubted_not_counted")] } : { notes: [], instead: { row: rowFrom(same, row, aside), leftOut: leftOutIn(table) } };
 }
 
-/** Whether any doubt of the row can be set aside at all (else no table is built): there is one, and every doubted check passed on the new code. */
-const mayBeSetAside = (doubted: readonly RowPass[]): boolean => doubted.length > 0 && doubted.every(({ item }) => item.state === "passed");
+/** Whether any doubt of the row can be set aside at all (else no table is built): there is one, and every doubted check passed on the new code, also where the comparison ran it again (`ITEM_SAYS`). */
+const mayBeSetAside = (input: ProofTableInput, doubted: readonly RowPass[]): boolean =>
+  doubted.length > 0 && doubted.every(({ checkId, item }) => item.state === "passed" && !itemsOfCheck(input, checkId).some((measured) => itemSays(measured) === "holds"));
 
 /** The parts that table left out of their parent's decision (their rows say so). */
 const leftOutIn = (table: ReviewedTable): ReadonlySet<string> => new Set(table.rows.filter((other) => other.notes?.includes(proofNote("implementation_detail")) === true).map((other) => other.claimId));
@@ -218,12 +271,12 @@ function liftedOf(input: ProofTableInput, passes: readonly RowPass[], row: Settl
   return row.proven || (free.length === doubted.length && onlyWeak(input, passes, row, table, same)) ? free : [];
 }
 
-/** Whether nothing but the weakness of the doubted checks themselves keeps the row from proven: no open scripted reply, nothing they measured speaks against it (`speaksAgainst`), and no part reads worse here than in the table without them. */
+/** Whether nothing but the weakness of the doubted checks themselves keeps the row from proven: no open scripted reply, no review still to come (`awaitsReview`), nothing they measured speaks against it (`speaksAgainst`), and no part reads worse here than in the table without them. */
 function onlyWeak(input: ProofTableInput, passes: readonly RowPass[], row: SettledRow, table: ReviewedTable, same: ProofRow): boolean {
   if (row.reason === "test_keep_not_shown") return false;
   const doubted = passes.filter((pass) => pass.doubted);
   const others = passes.filter((pass) => !pass.doubted).map((pass) => pass.checkId);
   const unchanged = UNCHANGED_REASONS.has(same.ruleVerdict?.reason);
-  if (doubted.some((pass) => pass.repliesOpen === true || speaksAgainst(input, pass.checkId, row.claimId, unchanged, others))) return false;
+  if (doubted.some((pass) => pass.repliesOpen === true || awaitsReview(input, row, pass.checkId) || speaksAgainst(input, pass.checkId, row.claimId, unchanged, others))) return false;
   return table.rows.every((part) => part.claimId === row.claimId || !row.covered.has(part.claimId) || part.result !== "proven" || row.resultOf(part.claimId) === "proven");
 }
