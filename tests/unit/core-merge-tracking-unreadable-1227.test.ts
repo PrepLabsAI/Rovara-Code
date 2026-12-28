@@ -1,69 +1,34 @@
-// Follow-up (2026-12-27): a tracking item that is stored but cannot be read (a value an older or newer build wrote) was never replaced. `trackingItemOf` read it as nothing, the pass wrote a create that
-// `when.absent()` refused for good, and the pull request stayed stuck ("the tracking item stayed busy"). The pass now replaces it, keeps what is still readable of the claim, the nudges and the syncs, and never
-// drops a merge claim it cannot read.
+// Review of the 2026-12-27 tracking lane: replacing a tracking item the schema cannot read lost what it held (`checksEverSeen`, the CI clocks), so a pull request whose CI was only slow went to "no CI", out of
+// draft and to Ready. No unreadable item has ever been seen, so the pass keeps its old answer (it fails, nothing is written) and says so in one log line that names the task.
 import { describe, expect, it } from "vitest";
 import { change, mergeTrackingKey } from "@agentx/contracts";
 import { trackPullRequest } from "../../packages/broker/src/core/merge/index.js";
-import { trackingItemOf, trackingWriteItem, unreadableTrackingOf } from "../../packages/broker/src/core/merge/store.js";
-import { ORG, TASK_ID, mergeWorld } from "../support/merge-world.js";
-
-async function unreadable(over: Record<string, unknown>) {
-  const w = await mergeWorld();
-  const pr = w.prs[0]!;
-  await w.seedTracking();
-  const key = mergeTrackingKey(TASK_ID, pr.repositoryId, pr.number);
-  await w.store.update({ key, ops: Object.entries(over).map(([field, value]) => change.set([field], value as never)) });
-  const read = () => w.trackingOf(pr).then((stored) => trackingItemOf(stored, ORG, TASK_ID));
-  return { w, pr, key, read, pass: () => trackPullRequest(w.tracking, TASK_ID) };
-}
+import { TASK_ID, mergeWorld } from "../support/merge-world.js";
 
 describe("a tracking item that cannot be read", () => {
-  it("is replaced by the next pass and reads again (it was never replaced: the create was refused for good)", async () => {
-    const { w, pr, read, pass } = await unreadable({ ci: "a_state_no_build_knows" });
-    expect(await read()).toBeUndefined();
-    await pass();
-    const after = await read();
-    expect(after).toMatchObject({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head, state: "open" });
-    // The version moves on from the one stored, never back to 1.
-    expect(after!.version).toBe(2);
-    expect((await w.trackingOf(pr))!["ci"]).not.toBe("a_state_no_build_knows");
-  });
-
-  it("keeps the merge claim, the nudges and the syncs that still read, so a merge in flight is never lost", async () => {
-    const claim = { headSha: "b".repeat(40), by: "owner", at: "2026-11-09T09:59:00.000Z" };
-    const { pr, read, pass, w } = await unreadable({ ci: "a_state_no_build_knows", mergeClaim: claim, nudges: { count: 2 }, syncs: { day: "2026-11-09", count: 1 } });
-    await pass();
-    expect(await read()).toMatchObject({ mergeClaim: claim, nudges: { count: 2 }, syncs: { day: "2026-11-09", count: 1 } });
-    expect((await w.trackingOf(pr))!["version"]).toBe(2);
-  });
-
-  it("is left as it is when it holds a merge claim that cannot be read (the guard against a second merge is never dropped)", async () => {
-    const { w, key, pass } = await unreadable({ ci: "a_state_no_build_knows", mergeClaim: { headSha: "not a sha", by: "owner", at: "2026-11-09T09:59:00.000Z" } });
-    await expect(pass()).rejects.toThrow(/merge claim that cannot be read/u);
-    expect(await w.store.get(key)).toMatchObject({ ci: "a_state_no_build_knows", mergeClaim: { headSha: "not a sha" }, version: 1 });
-  });
-
-  it("is not overwritten when another writer changed it after it was read (the write is conditioned on the version read)", async () => {
-    const { w, pr, key } = await unreadable({ ci: "a_state_no_build_knows" });
-    const stored = (await w.store.get(key))!;
-    const replacing = unreadableTrackingOf(stored, ORG, TASK_ID)!;
-    expect(replacing.version).toBe(1);
-    const readable = trackingItemOf(await (async () => { await w.seedTracking(); return w.trackingOf(pr); })(), ORG, TASK_ID)!;
-    // Another writer got there first (the item reads again, at a later version).
-    await w.store.update({ key, ops: [change.set(["version"], 7)] });
-    const write = trackingWriteItem(undefined, { ...readable, version: replacing.nextVersion }, replacing);
-    expect((await w.store.transact([write])).applied).toBe(false);
-    expect((await w.store.get(key))!["version"]).toBe(7);
-  });
-
-  it("is not another org's or task's item to replace, and a readable item is not 'unreadable'", async () => {
-    const { w, pr, key } = await unreadable({ ci: "a_state_no_build_knows" });
-    const stored = (await w.store.get(key))!;
-    expect(unreadableTrackingOf(stored, ORG, TASK_ID)).toBeDefined();
-    expect(unreadableTrackingOf(stored, "org_otherrrrrrrrrrrrrrrr", TASK_ID)).toBeUndefined();
-    expect(unreadableTrackingOf(stored, ORG, "22222222-2222-4222-8222-222222222222")).toBeUndefined();
-    expect(unreadableTrackingOf(undefined, ORG, TASK_ID)).toBeUndefined();
+  it("is never replaced: the pass fails, the item keeps everything it held, and one log line names the task", async () => {
+    const w = await mergeWorld();
+    const pr = w.prs[0]!;
     await w.seedTracking();
-    expect(unreadableTrackingOf(await w.trackingOf(pr), ORG, TASK_ID)).toBeUndefined();
+    const key = mergeTrackingKey(TASK_ID, pr.repositoryId, pr.number);
+    // A pull request whose CI is slow: it has seen checks, and holds the clocks of its wait.
+    await w.store.update({ key, ops: [change.set(["checksEverSeen"], true), change.set(["ciMarkedSince"], 1234), change.set(["ci"], "a_state_no_build_knows")] });
+    const before = await w.store.get(key);
+    const lines: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    const tracking = { ...w.tracking, log: (event: string, fields?: Record<string, unknown>) => { lines.push({ event, fields: fields ?? {} }); } };
+    await expect(trackPullRequest(tracking, TASK_ID)).rejects.toThrow();
+    expect(await w.store.get(key)).toEqual(before);
+    const unreadable = lines.filter((line) => line.event === "merge_tracking.item_unreadable");
+    expect(unreadable).toHaveLength(1);
+    expect(unreadable[0]!.fields).toMatchObject({ taskId: TASK_ID, number: pr.number });
+  });
+
+  it("logs nothing for an item that reads, and nothing for a pull request that has no item yet", async () => {
+    const w = await mergeWorld();
+    const lines: string[] = [];
+    const tracking = { ...w.tracking, log: (event: string) => { lines.push(event); } };
+    await trackPullRequest(tracking, TASK_ID);
+    await trackPullRequest(tracking, TASK_ID);
+    expect(lines.filter((line) => line === "merge_tracking.item_unreadable")).toEqual([]);
   });
 });
