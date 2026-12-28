@@ -24,7 +24,7 @@ import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspac
 import { trackingItemOf } from "../../packages/broker/src/core/merge/store.js";
 import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import type { FakeHostModel } from "@agentx/broker/fakes";
-import { CLOCK, ORG, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner, wrapStore } from "../support/merge-world.js";
+import { CLOCK, ORG, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner } from "../support/merge-world.js";
 
 const HEAD = "a".repeat(40);
 const NOW = Date.parse("2026-12-27T10:00:00.000Z");
@@ -262,7 +262,8 @@ describe("the pull request's description says once that no CI ran", () => {
     expect(await record()).toMatchObject({ noCiLine: true, body: cr.body });
     for (let read = 0; read < 3; read += 1) { w.now.value += NO_CI_GRACE_MS; await pass(); }
     expect(said(cr.body)).toBe(1);
-    expect(calls).toEqual({ read: 2, write: 1 });
+    // One more read, once: the first later pass sees the host still holds it, and nothing is owed any more.
+    expect(calls).toEqual({ read: 3, write: 1 });
     pr.model.setChecks(pr.head, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: "31" }]);
     w.now.value += NO_CI_GRACE_MS;
     await pass();
@@ -277,7 +278,9 @@ describe("the pull request's description says once that no CI ran", () => {
     await pass();
     expect(cr.body).toContain("Closing, by Priya.");
     expect(said(cr.body)).toBe(1);
-    expect((await record())?.body).toBe(BODY);
+    // The record is not taken for the host's text: the next rewrite leaves the person's alone.
+    expect((await record())?.body).not.toBe(cr.body);
+    expect((await record())?.body).not.toContain("by Priya");
   });
   it("a description without Rovara's block is left alone and not read again", async () => {
     const { w, cr, pass, calls } = await described("My own words.");
@@ -344,25 +347,29 @@ describe("the pull request's description says once that no CI ran", () => {
   it("a newer description written while the line is being written is never put back to the older one", async () => {
     for (const hook of ["beforeWrite", "afterFirstRead"] as const) {
       const hooks: Parameters<typeof line>[0] = {};
-      const { cr, sink, rewrite, record } = await line(hooks);
+      const { w, cr, sink, rewrite, record } = await line(hooks);
       hooks[hook] = () => rewrite(NEWER);
-      for (let pass = 0; pass < 3; pass += 1) await syncNoCiLine(sink(), true);
+      for (let pass = 0; pass < 3; pass += 1) { await syncNoCiLine(sink(), true); w.now.value += 6 * 60_000; }
       expect(cr.body, hook).toContain("0 of 1 proven");
       expect(said(cr.body), hook).toBe(1);
       expect(await record(), hook).toMatchObject({ body: cr.body, noCiLine: true });
-      expect((await record())?.noCiLineOwed, hook).toBeUndefined();
+      expect((await record())?.textOwedAt, hook).toBeUndefined();
     }
   });
-  it("a write whose outcome was not recorded is found again: the line goes when CI reports, and the record is in step", async () => {
+  it("a write the host made but answered with an error is found again: the line goes when CI reports, and the record is in step", async () => {
     const { w, cr, sink, record } = await line();
-    let updates = 0;
-    const store = wrapStore(w.store, { update: async (...a: Parameters<typeof w.store.update>) => { updates += 1; if (updates >= 2) throw new Error("store"); return w.store.update(...a); } });
-    expect(await syncNoCiLine(sink({ store }), true)).toBe("failed");
+    const { host } = sink();
+    const lost = { ...host, updateChangeRequest: async (...a: Parameters<typeof host.updateChangeRequest>) => { await host.updateChangeRequest(...a); throw new Error("timeout"); } };
+    expect(await syncNoCiLine(sink({ host: lost }), true)).toBe("failed");
     expect(said(cr.body)).toBe(1);
-    expect(await record()).toMatchObject({ body: BODY, noCiLine: true, noCiLineOwed: true });
+    expect(await record()).toMatchObject({ body: cr.body, noCiLine: true, textTries: 1 });
+    expect((await record())?.textOwedAt).toBeDefined();
     expect(await syncNoCiLine(sink(), false)).toBe("written");
     expect(cr.body).toBe(BODY);
+    w.now.value += 6 * 60_000;
+    expect(await syncNoCiLine(sink(), false)).toBe("settled");
     expect(await record()).toMatchObject({ body: BODY, noCiLine: false });
+    expect((await record())?.textOwedAt).toBeUndefined();
   });
   it("a rewrite that started before the line was taken out and landed after is corrected", async () => {
     const { cr, sink, rewrite } = await line();
@@ -377,8 +384,8 @@ describe("the pull request's description says once that no CI ran", () => {
     const { cr, sink, record } = await line();
     const limit = Object.assign(new Error("budget"), { name: "GithubBudgetExhaustedError" });
     await expect(syncNoCiLine(sink({ budget: { beforeRequest: () => { throw limit; } } as never }), true)).rejects.toBe(limit);
-    expect(await record()).toMatchObject({ noCiLine: true, noCiLineOwed: true });
-    expect((await record())?.noCiLineTries).toBeUndefined();
+    expect(await record()).toMatchObject({ noCiLine: true, textOwedAt: expect.any(String) as string });
+    expect((await record())?.textTries).toBeUndefined();
     cr.state = "closed";
     expect(await syncNoCiLine(sink(), true)).toBe("settled");
     expect(cr.body).toBe(BODY);

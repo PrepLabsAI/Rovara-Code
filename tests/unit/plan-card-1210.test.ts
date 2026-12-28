@@ -381,6 +381,9 @@ describe("the permission split on the card", () => {
   });
 });
 
+/** An input as it is served in `approval.fields`: without the limit a text takes (that is in the form's own `max`). */
+const servedOf = (input: object): Record<string, unknown> => Object.fromEntries(Object.entries(input).filter(([key]) => key !== "maxChars"));
+
 describe("the fields the approve door will require, listed on the card", () => {
   const facts = { risk: "high" as const, riskReasons: ["Touches the schema."], reasonRequired: false, next: "Rovara writes the code.", runLimit: { currentUsd: 5, proposedUsd: 20 }, notInPlan: ["Bulk export, out of scope for now"] };
   const hostFor = (shown: typeof facts | Record<string, unknown>) => ({ facts: async () => shown, decide: vi.fn(async () => ({ status: "decided" as const })), decidesHighRisk: true as const });
@@ -397,11 +400,36 @@ describe("the fields the approve door will require, listed on the card", () => {
       { id: "limit_ack", kind: "tick", label: "Accept a run limit of $20.00", required: true, value: "20" },
     ]);
     const view = planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), core, inputs);
-    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs, form: inputs.map(approvalFieldAsInputField), canApprove: DECIDERS });
+    // The limit a text takes goes in the form's own `max`; the served fields never carry it (a reader that holds the older contract drops the whole card on a key it does not know).
+    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs.map(servedOf), form: inputs.map(approvalFieldAsInputField), canApprove: DECIDERS });
+    expect(view?.approval.form?.[0]).toMatchObject({ id: "reason", max: 500 });
     expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
     // A reader who only waits on someone else is told no fields; a plan that needs nothing lists none.
     expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), { ...(core as object), status: "waiting", action: undefined } as never, inputs)?.approval.fields).toBeUndefined();
     expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "Low" }), core, approvalInputsOf({ decidesHighRisk: true }, { ...facts, risk: "low", runLimit: undefined, notInPlan: undefined } as never))?.approval).toEqual({ state: "needs_you", canApprove: DECIDERS });
+  });
+
+  // What is SERVED to a reader that holds an older contract: its schema for an approval's fields is strict, so a key it does not know drops the WHOLE card (a limit sent as a field key did). The key names are the ones that contract has,
+  // written here from the names.
+  it("serves only the keys an older reader knows in approval.fields, and the length a reason takes in the form's own max", () => {
+    const KNOWN_FIELD = ["id", "kind", "label", "required", "value", "lines", "min", "options", "max"];
+    const KNOWN_OPTION = ["value", "label", "selected"];
+    const KNOWN_APPROVAL = ["state", "waitingOn", "fields", "form", "canApprove", "approveOffered"];
+    const task = { workflow: { path: "QUICK", reviewPhase: "IMPLEMENTATION_PLAN", checkPolicy: { optional: [{ id: "lint", label: "Lint" }], selectedOptionalIds: [], doubted: [{ checkId: "c1", label: "orders tests", text: "It only reads the page." }] } } } as never;
+    for (const [shown, limit] of [[{ ...facts, reasonRequired: true }, 200], [facts, 500]] as const) {
+      const inputs = approvalInputsOf({ decidesHighRisk: true }, shown, task);
+      expect(inputs.some((input) => input.maxChars !== undefined)).toBe(true);
+      const view = planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), core, inputs);
+      const approval = view?.approval as unknown as { fields: Array<Record<string, unknown> & { options?: Array<Record<string, unknown>> }>; form: Array<Record<string, unknown>> };
+      expect(Object.keys(approval).every((key) => KNOWN_APPROVAL.includes(key))).toBe(true);
+      expect(approval.fields.map((field) => field["id"])).toEqual(expect.arrayContaining(["reason", "checks", "trust_checks"]));
+      for (const field of approval.fields) {
+        expect(Object.keys(field).filter((key) => !KNOWN_FIELD.includes(key))).toEqual([]);
+        for (const option of field.options ?? []) expect(Object.keys(option).filter((key) => !KNOWN_OPTION.includes(key))).toEqual([]);
+      }
+      expect(approval.form.find((entry) => entry["id"] === "reason")?.["max"]).toBe(limit);
+      expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
+    }
   });
 
   it("is accepted by the door exactly: every listed field is needed and nothing else is", async () => {

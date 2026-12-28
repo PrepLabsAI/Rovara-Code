@@ -7,7 +7,7 @@
 //  - Source code is the read rule's (`paths`): a reader who may not read source sees how many files change, never their names (and no path in a risk reason).
 //  - Money is the reader's (`money`): a reader who may not see the task's figures gets no cost, limit or minutes.
 import {
-  ACTION_WORDS, PROMPT_CHECK_ACTION_IDS, planCardWaitingOn, type AlsoApprovingGroup, approvalFieldAsInputField, doubtedCheckSentence, type PlanCardApprovalField, redactText, untrustedDoubtedCheckIds, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
+  ACTION_WORDS, PROMPT_CHECK_ACTION_IDS, planCardWaitingOn, type AlsoApprovingGroup, approvalFieldAsInputField, doubtedCheckSentence, type PlanCardApprovalField, type PlanCardApprovalInput, redactText, untrustedDoubtedCheckIds, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
@@ -262,16 +262,23 @@ function waitingOnSentence(wait: TaskViewCore["wait"]): string {
  * The card as the task view serves it: the card and where this reader stands on it. Only while the view waits on an approval of the document (`PLAN_APPROVAL`: the one wait code of a plan, a design and the requirements); in any other state, the
  * card is not served, so the page cannot draw an open approval beside an "Approved" badge. A reader who may decide gets `needs_you` (the buttons are the view's own `action` and `secondary`); everyone else gets the sentence and no button.
  */
-export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[], more?: PlanCardMore): PlanCardView | undefined {
+export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalInput[], more?: PlanCardMore): PlanCardView | undefined {
   return planCardViewResultOf(card, core, fields, more).card;
 }
 
+/** A field as it is SERVED in `approval.fields`: only the keys the contract the readers hold knows (the length a text takes goes in the form's own `max`, never here). */
+function servedField(field: PlanCardApprovalInput): PlanCardApprovalField {
+  const { maxChars: _limit, ...served } = field;
+  void _limit;
+  return served;
+}
+
 /** Where the reader stands on the card: whether they may decide, who may, and whether Approve is offered (not while a blocking plan-check problem stands: the door refuses it too, and "Ask for changes" is). */
-function approvalOf(core: Pick<TaskViewCore, "wait">, mayDecide: boolean, fields: readonly PlanCardApprovalField[] | undefined, more: PlanCardMore | undefined) {
+function approvalOf(core: Pick<TaskViewCore, "wait">, mayDecide: boolean, fields: readonly PlanCardApprovalInput[] | undefined, more: PlanCardMore | undefined) {
   const blocked = planBlockingProblems(more?.workflow).length > 0;
   // Who may decide is said on both states (a reader who may not decide reads who can); a name is one plain line, whatever characters it holds.
   const asked = more?.askedBy === undefined ? undefined : plainLine(redactText(more.askedBy), 80);
-  return { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields, form: fields.map(approvalFieldAsInputField) }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(asked)), ...(blocked ? { approveOffered: false } : {}) };
+  return { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields: fields.map(servedField), form: fields.map(approvalFieldAsInputField) }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(asked)), ...(blocked ? { approveOffered: false } : {}) };
 }
 
 /** PROMPT-CHECKS: the AI behaviour group's own moves, for a reader who may decide the plan, bound to the plan version this card shows (the binding of the view's plan action); nobody else is served them. */
@@ -286,7 +293,7 @@ function alsoApprovingFor(card: PlanOneScreen, core: Pick<TaskViewCore, "action"
  * The same, with the rule codes when the view of the card does not read (the card itself was fine): never a silent fallback. A string of the members this layer adds (the plan check's lines, the reader's inputs, the sentence of who may decide)
  * that breaks one rule is repaired by that rule's own words and told in `repaired` (rule codes, never a word of the card), so one odd character in a person's name or a check's label never costs the person the whole card (`plan-card-repair.ts`).
  */
-export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[], more?: PlanCardMore): { card?: PlanCardView; unavailable?: PlanCardUnavailable; repaired?: readonly string[] } {
+export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalInput[], more?: PlanCardMore): { card?: PlanCardView; unavailable?: PlanCardUnavailable; repaired?: readonly string[] } {
   if (card === undefined || core.wait?.code !== "PLAN_APPROVAL") return {};
   // A reader who may decide holds the plan's button: "Needs you" (the asker, a co-owner) or "waiting" on the asker, with "You can also decide" (a maintainer, an admin). A reader who may not has no action at all.
   const mayDecide = (core.status === "needs_you" || core.status === "waiting") && core.action?.allowed === true;

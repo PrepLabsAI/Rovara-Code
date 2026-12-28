@@ -17,7 +17,7 @@ import { boundCommits, readHeadFacts, tierFilesOfRead } from "../merge/change-ti
 import { changeRequestRef, readChangeRequestFiles } from "../merge/host-port.js";
 import { recordGrowth, recordTier, tierFromDiff, type DocumentFacts, type HeadFacts, type TierFile } from "../decisions/change-tier.js";
 import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-files.js";
-import { recomputeRisk, withKeptOwnLines, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
+import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
 import type { ProofRow } from "../proof/proof-table.js";
 import { pullRequestEnded, taskHasEnded } from "../proof/review-owed.js";
@@ -34,7 +34,7 @@ import { strengthenTestsAfterReview } from "./test-strengthening.js";
 import { approvedCodingPlan } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsKey, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
-import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
+import { bodyWithKeptLines, changeDescription, pushDescription, type DescriptionSink } from "./description-text.js";
 import { commandText } from "../proof/documented-command-text.js";
 import { setupReachedOf, type DocumentedCommandSetup } from "../proof/documented-commands.js";
 import { environmentOfPins } from "../environment/derive.js";
@@ -525,25 +525,24 @@ function descriptionsHeld(deps: TaskFlowDeps, task: TaskRecord, inputs: Descript
 
 /** One repository's description written from the inputs: nothing when there is nothing to write or a person's edit is left alone. A host that fails throws. */
 async function writeDescription(deps: TaskFlowDeps, task: TaskRecord, entry: DescriptionTarget, input: { workflow: WorkflowSnapshot; inputs: DescriptionInputs; read: ChangedFilesRead; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<void> {
-  const { workflow, inputs, read, location, beforeRequest } = input;
+  const { workflow, inputs, read, beforeRequest } = input;
   // Each repository's description names the lessons that repository's readers may read.
   const lessonsUsed = await lessonsUsedOf(deps, task, entry.repositoryId);
   // MR3b and MR4: the order lines are about the whole task; each description adds the words about its own repository's CI.
   const mergeOrderLines = await deps.mergeOrderLines?.(task, entry.repositoryId).catch(() => []) ?? [];
   const written = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
-  const record = await pullRequestRecordOf(deps, task.workspaceId, entry.repositoryId, entry.number);
-  // The lines merge tracking wrote ("No CI ran on this pull request", `no-ci-line.ts`; the customer's own eval result, `eval-ci.ts`) are kept: only tracking, which reads the CI, takes them out.
-  const body = withKeptOwnLines(written, record);
-  const ref = changeRequestRef(entry.url, entry.number);
-  beforeRequest?.();
-  // The text Rovara last wrote is this text: nothing to write, nothing to ask the host (a text that stays owed while a review is, is asked again each pass).
-  if (record !== undefined && record.body === body) return;
-  if (record === undefined || (await entry.host.getChangeRequest(ref, { orgId: deps.companyId })).body !== record.body) return;
-  // Read again right before the write, so the time a person's edit could slip in between is as short as it can be made.
-  beforeRequest?.();
-  if ((await entry.host.getChangeRequest(ref, { orgId: deps.companyId })).body !== record.body) return;
-  await entry.host.updateChangeRequest({ repository: { url: entry.url }, id: String(entry.number), url: entry.url_ }, { body }, { orgId: deps.companyId });
-  await deps.store.update({ key: pullRequestRecordKey(location.workspaceKey, entry.repositoryId, entry.number), ops: [change.set("body", body), change.set("updatedAt", iso(deps))], condition: when.present() });
+  const sink: DescriptionSink = {
+    host: entry.host, store: deps.store, companyId: deps.companyId, workspaceId: task.workspaceId, repositoryId: entry.repositoryId, number: entry.number, scope: { orgId: deps.companyId }, beforeRequest,
+    ref: { repository: { url: entry.url }, id: String(entry.number), url: entry.url_ }, now: () => (deps.now?.() ?? new Date()).getTime(),
+  };
+  // The lines merge tracking wrote ("No CI ran on this pull request", `no-ci-line.ts`; the customer's own eval result, `eval-ci.ts`) are kept as the record says them: only tracking, which reads the CI, takes them out.
+  const record = await changeDescription(sink, (now) => {
+    const body = bodyWithKeptLines(written, now);
+    return body === now.body ? undefined : { body };
+  });
+  // The text the host is known to hold is this text: nothing to ask it (a text that stays owed while a review is, is asked again each pass).
+  if (record?.textOwedAt === undefined) return;
+  await pushDescription(sink);
 }
 
 /** Brings each listed pull request's description up to date (only one nobody edited since Rovara wrote it). Returns the numbers whose update FAILED (not those left alone because a person edited them), and whether a failure was the pass's own allowance. */
@@ -605,8 +604,8 @@ async function unlessAllOpen(deps: TaskFlowDeps, task: TaskRecord, input: { work
 
 /** OP-MUSTFIX 1225 (L2): every pull request is open again (a closed one was reopened), so the once-only mark of the rewrite an end makes (`rewriteTextsOfMixedTask`) is cleared: the next end is marked and its texts rewritten again. Best effort; no read (the row is the one in hand). */
 async function clearEndMark(deps: TaskFlowDeps, input: { key: ReturnType<typeof verifiedFilesKey>; kept: Record<string, unknown> }): Promise<void> {
-  if (input.kept["descriptionEndMarked"] !== true) return;
-  await deps.store.update({ key: input.key, ops: [change.remove("descriptionEndMarked"), change.remove("descriptionEndRule")], condition: when.present() }).catch(() => undefined);
+  if (input.kept["descriptionEndMarked"] === undefined) return;
+  await deps.store.update({ key: input.key, ops: [change.remove("descriptionEndMarked")], condition: when.present() }).catch(() => undefined);
 }
 
 /**
@@ -637,12 +636,13 @@ async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, inp
 const endedReadOf = (verdict: ProofRow["ruleVerdict"]): boolean => verdict !== undefined && ((verdict.kind === "test" && verdict.reason === "review_not_checked") || ((verdict.kind === "page" || verdict.kind === "signed_in") && verdict.reason === "review_gave_up") || verdict.reason === VISION_NOT_RUN_REASON);
 
 /**
- * OP-FIX-PROOFWORDS 1227: the reading of an end that a mark was made for (`descriptionEndRule`): 2 is the one that covers a test review, a browser check's review and a picture check (`endedReadOf`). A row marked by the first release (the mark
- * and no rule) was made for the test review alone and owed nothing for the others, so it is read once more: no model is asked, and the host is asked only when a text is owed.
+ * OP-FIX-PROOFWORDS 1227: the reading of an end that a mark was made for, carried BY the mark (`descriptionEndMarked`): 2 is the one that covers a test review, a browser check's review and a picture check (`endedReadOf`). A row marked by the first
+ * release (the mark is `true`) was made for the test review alone and owed nothing for the others, so it is read once more: no model is asked, and the host is asked only when a text is owed. The rule is the mark's own value, so a mark
+ * an older build clears or writes again can never leave a rule behind that makes a later older mark look current.
  */
 export const END_TEXT_RULE = 2;
 /** Whether the row's mark was made for the reading this build gives an end. */
-const endMarkIsCurrent = (row: Record<string, unknown>): boolean => row["descriptionEndMarked"] === true && row["descriptionEndRule"] === END_TEXT_RULE;
+const endMarkIsCurrent = (row: Record<string, unknown>): boolean => row["descriptionEndMarked"] === END_TEXT_RULE;
 
 /**
  * The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept.
@@ -654,8 +654,8 @@ async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workf
   if (inputs.proof?.readsFailed === true || inputs.linesFailed) return undefined;
   const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => endedReadOf(entry.ruleVerdict)) === true;
   const owed = unasked ? { descriptionPending: [...numbers], descriptionTries: 0 } : {};
-  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), change.set("descriptionEndRule", END_TEXT_RULE), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
-  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: true, descriptionEndRule: END_TEXT_RULE } : undefined;
+  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", END_TEXT_RULE), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
+  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: END_TEXT_RULE } : undefined;
 }
 
 /** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */

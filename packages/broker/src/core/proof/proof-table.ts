@@ -1701,18 +1701,23 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   return { rows, notTested };
 }
 
-/** The tables without a set of checks, each built once (`settleDoubts` asks for the same set for most rows). */
-function tablesWithout(input: ProofTableInput): (checkIds: ReadonlySet<string>) => ReviewedTable {
+/** The tables without a set of checks, each built once (`settleDoubts` asks for the same set for most rows); none where no doubt is decided. */
+function tablesWithout(input: ProofTableInput, settles: boolean): ((checkIds: ReadonlySet<string>) => ReviewedTable) | undefined {
+  if (!settles) return undefined;
   const built = new Map<string, ReviewedTable>();
   return (checkIds) => {
     const key = JSON.stringify([...checkIds].sort());
-    const table = built.get(key) ?? reviewedTableOf(withoutChecks(input, checkIds));
+    const table = built.get(key) ?? reviewedTableOf(withoutChecks(input, checkIds), false);
     built.set(key, table);
     return table;
   };
 }
 
-function reviewedTableOf(input: ProofTableInput): ProofTable & ReviewedTable {
+/**
+ * The table, and which requirements a reviewed proof of their own proves. `settles` false (a table built without some doubted checks, to decide those checks' doubts): the doubts of the checks left are not decided in it. They hold other rows,
+ * never the row it is built for, and deciding them there would build a table for every order the doubts can be taken in.
+ */
+function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & ReviewedTable {
   const { plan } = input;
   const proof = boundTestProof(input.testProof, input.candidateDigest);
   const proposed = plan.checks?.proposed ?? [];
@@ -1775,7 +1780,7 @@ function reviewedTableOf(input: ProofTableInput): ProofTable & ReviewedTable {
   const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
     doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
   const settledDoubts: SettledDoubts = { held: new Map(), aside: new Map() };
-  const tableWithout = tablesWithout(input);
+  const tableWithout = tablesWithout(input, settles);
   const reviewedOwn = new Set<string>();
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];

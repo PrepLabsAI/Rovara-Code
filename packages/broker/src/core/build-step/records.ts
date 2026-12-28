@@ -18,16 +18,21 @@ export interface PullRequestRecord {
   leftOpen?: string;
   /** Set when the host's head was seen to differ from `expectedHeadCommit` (a push outside Rovara); cleared when it is back. Merge tracking then reads the head as someone else's. */
   changedOutside?: string;
-  /** Whether the description is to say nothing ran on this pull request (`no-ci-line.ts`): recorded before the host is asked, so a rewrite of the description follows it at once. */
+  /** Whether the description is to say nothing ran on this pull request (`no-ci-line.ts`). */
   noCiLine?: boolean;
-  /** The host's text is not known to follow `noCiLine` yet: a write that failed, or one whose outcome was not recorded. Asked again until it is. */
-  noCiLineOwed?: boolean;
-  /** The host's text is not the one Rovara last wrote (a person edited it): `body` says nothing of the line there. */
-  noCiLineApart?: boolean;
-  /** Failed tries in a row to bring the line in step, and when the next one is due. */
-  noCiLineTries?: number;
-  noCiLineRetryAt?: string;
-  /** OP-FIX-PROOFWORDS 1227: the customer's own eval line the description says (`eval-ci.ts` `writeEvalDescription`): a rewrite of the description keeps it while it is set, as it keeps the no-CI line. */
+  /** `body` is the text the description is to have (`description-text.ts`). Digests of the last texts Rovara put on the host: any other text there is a person's. */
+  textsWritten?: string[];
+  /** The digest of the text of Rovara's the host was last known to hold. */
+  textHeld?: string;
+  /** The digests of texts sent to the host whose call was not answered for (the newest few): the host may hold one of them. Cleared when the host is seen settled. */
+  textSent?: string[];
+  /** Since when the host is not known to hold `body`, and when the last write to it began. */
+  textOwedAt?: string;
+  textPushedAt?: string;
+  /** Failed tries in a row to bring the host's text in step, and when the next one is due. */
+  textTries?: number;
+  textRetryAt?: string;
+  /** The customer's own eval line, as the record says it (`eval-ci.ts`, `description-text.ts` `evalWantedOf`): the line, or "" for one taken out on purpose; absent in a record from before it was kept (the line, if the text has one, is then the record text's). */
   evalCiLine?: string;
   /** When the host's head was last read for this record. */
   headCheckedAt?: string;

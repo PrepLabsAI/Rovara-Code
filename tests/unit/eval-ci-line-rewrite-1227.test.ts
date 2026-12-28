@@ -76,7 +76,8 @@ describe("the customer's eval line is kept through a rewrite of the description"
     expect(await writeEvalDescription(t.sink, undefined)).toBe("written");
     await t.rewrite();
     expect(t.body()).not.toContain("Eval (reported by your CI)");
-    expect((await t.record()).evalCiLine).toBeUndefined();
+    // Taken out on purpose: recorded as "" with the text, so no rewrite and no other writer brings it back.
+    expect((await t.record()).evalCiLine).toBe("");
   });
   it("beside the No CI line: both stay, each once", async () => {
     const t = await setup();

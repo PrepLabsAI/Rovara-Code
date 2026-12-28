@@ -6,8 +6,9 @@ import { DEFAULT_PAGE_MEASURE_POLICY, PageMeasureCheckSchema, type PlanDocument 
 import { createCandidateManifest } from "../../packages/contracts/src/task-workflow-node.js";
 import type { ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { PAGE_REVIEW_PROMPT_DIGEST, pageCheckReviewPrompt } from "../../packages/broker/src/core/build-step/page-check-review.js";
+import { proofWithKeptTestRules } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { pageMeasureOwedSince, runPageMeasureReviews } from "../../packages/broker/src/core/build-step/page-check-review-run.js";
-import { pageMeasureReviewDigestOf, pageMeasureReviewsKey, readKeptPageMeasureReviews, withKeptPageMeasureReviews } from "../../packages/broker/src/core/proof/kept-page-measure-reviews.js";
+import { pageMeasureReviewDigestOf, pageMeasureReviewsKey, readKeptPageMeasureReviews, signedInMeasureReviewDigestOf, signedInMeasureReviewsKey, withKeptPageMeasureReviews } from "../../packages/broker/src/core/proof/kept-page-measure-reviews.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -24,28 +25,32 @@ const RUN = { schemaVersion: "page-measure-run/v1", policyId: DEFAULT_PAGE_MEASU
 const proof = { plan: PLAN, planOnly: true, pageMeasureRun: RUN } as unknown as ProofContext;
 const OTHER_PROMPT = "f".repeat(64);
 
-async function setup(reply: "agrees" | "disagrees" = "agrees") {
+async function setup(reply: "agrees" | "disagrees" = "agrees", options: { plan?: PlanDocument; proof?: ProofContext; closedAt?: string } = {}) {
+  const usedPlan = options.plan ?? PLAN;
+  const usedProof = options.proof ?? proof;
   const store = new MemoryDocumentStore();
   const calls: string[] = [];
-  const task = { taskId: "4f0c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f", companyId: ORG, workspaceId: "ws-1", project: "app", startingRevision: 1, title: "Orders heading", workflow: { candidate: CODE } };
+  const task = { taskId: "4f0c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f", companyId: ORG, workspaceId: "ws-1", project: "app", startingRevision: 1, title: "Orders heading", workflow: { candidate: CODE }, ...(options.closedAt === undefined ? {} : { closedAt: options.closedAt }) };
   await store.put({ item: { ...workspaceKey(ORG, task.workspaceId), entityType: "WORKSPACE", companyId: ORG } });
   let clock = Date.parse(now);
   const deps = {
     store, companyId: ORG, now: () => new Date(clock), log: () => undefined,
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
-    tierReviewCall: async ({ prompt }: { prompt: string }) => { calls.push(prompt); return JSON.stringify({ answers: [{ id: "1", agrees: reply === "agrees", rule: reply === "agrees" ? 0 : 2, reason: "r" }] }); },
+    tierReviewCall: async ({ prompt }: { prompt: string }) => { calls.push(prompt); return JSON.stringify({ answers: ["1", "2"].map((id) => ({ id, agrees: reply === "agrees", rule: reply === "agrees" ? 0 : 2, reason: "r" })) }); },
     tierReviewMeter: async () => true,
   } as never;
   const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
   const key = pageMeasureReviewsKey(workspace, CODE.digest);
   const row = async () => (await store.get(key))!;
   /** A row an earlier asker kept: an agreement or a disagreement, under the prompt the test names (none: a row an earlier build wrote). */
-  const plant = (verdict: "agrees" | "disagrees", promptDigest?: string, extra: Record<string, unknown> = {}) => store.put({ item: { ...key, entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: pageMeasureReviewDigestOf(PLAN)!, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, ...(promptDigest === undefined ? {} : { promptDigest }), attempts: 1, owedSince: "2026-12-20T00:00:00.000Z", reviewedAt: "2026-12-20T00:00:00.000Z", verdicts: [{ status: "reviewed", claimId: "1", reviewerId: "page-check-review:test/reviewer", policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict, checkIds: ["pm1"] }], ...extra } });
-  const run = (extra: Record<string, unknown> = {}) => runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof, ...extra });
-  const at = { candidateDigest: CODE.digest, measuresDigest: pageMeasureReviewDigestOf(PLAN)!, policyId: DEFAULT_PAGE_MEASURE_POLICY.id };
+  const plant = (verdict: "agrees" | "disagrees", promptDigest?: string, extra: Record<string, unknown> = {}) => store.put({ item: { ...key, entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: pageMeasureReviewDigestOf(usedPlan)!, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, ...(promptDigest === undefined ? {} : { promptDigest }), attempts: 1, owedSince: "2026-12-20T00:00:00.000Z", reviewedAt: "2026-12-20T00:00:00.000Z", verdicts: [{ status: "reviewed", claimId: "1", reviewerId: "page-check-review:test/reviewer", policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict, checkIds: ["pm1"] }], ...extra } });
+  const run = (extra: Record<string, unknown> = {}) => runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof: usedProof, ...extra });
+  const at = { candidateDigest: CODE.digest, measuresDigest: pageMeasureReviewDigestOf(usedPlan)!, policyId: DEFAULT_PAGE_MEASURE_POLICY.id };
   const read = (promptDigest: string | undefined) => readKeptPageMeasureReviews({ store }, workspace, { ...at, promptDigest });
-  const proofRead = async () => (await withKeptPageMeasureReviews({ store, companyId: ORG }, task, task.workflow, proof, { measuresDigest: at.measuresDigest, policyId: at.policyId, promptDigest: PAGE_REVIEW_PROMPT_DIGEST }))?.pageMeasureReviews;
-  return { store, calls, row, plant, run, read, proofRead, deps, task, workspace, advance: (ms: number) => { clock += ms; } };
+  const proofRead = async () => (await withKeptPageMeasureReviews({ store, companyId: ORG }, task, task.workflow, usedProof, { measuresDigest: at.measuresDigest, policyId: at.policyId, promptDigest: PAGE_REVIEW_PROMPT_DIGEST }))?.pageMeasureReviews;
+  /** The proof every surface reads (`proofWithKeptTestRules`): the kept measure reviews it carries. */
+  const wired = async () => (await proofWithKeptTestRules(deps, task as never, task.workflow, usedProof))?.pageMeasureReviews;
+  return { store, calls, row, plant, wired, run, read, proofRead, deps, task, workspace, advance: (ms: number) => { clock += ms; } };
 }
 
 describe("a kept measure-check review is keyed on the prompt that asked it", () => {
@@ -108,5 +113,80 @@ describe("a kept measure-check review is keyed on the prompt that asked it", () 
     expect(PAGE_REVIEW_PROMPT_DIGEST).toMatch(/^[0-9a-f]{64}$/u);
     expect(pageCheckReviewPrompt([], "boundary")).toContain("independent reviewer of browser checks");
     expect(pageCheckReviewPrompt([], "boundary")).toBe(pageCheckReviewPrompt([], "boundary"));
+  });
+});
+
+// ---- the decisions of the second review
+
+const CHECKS2 = [...CHECKS, PageMeasureCheckSchema.parse({ id: "pm2", proves: ["2"], route: "/", expect: [{ kind: "visible", by: { role: "heading", name: "Archive" } }] })];
+const PLAN2: PlanDocument = planDocument({ claims: [{ id: "1", text: "The orders page has a heading that says Orders." }, { id: "2", text: "The page has a heading that says Archive." }], decisions: [], pageMeasures: CHECKS2 });
+const RUN2 = { ...RUN, outcomes: [...RUN.outcomes, { id: "pm2.1", viewport: { width: 1280, height: 720 }, before: shown(false), after: shown(true) }] };
+const proof2 = { plan: PLAN2, planOnly: true, pageMeasureRun: RUN2 } as unknown as ProofContext;
+
+describe("a change of the prompt turns a kept review unread only while the task is open", () => {
+  it("through the proof every surface reads: an open task does not read another prompt's row; a stored row and this prompt's row are read", async () => {
+    const t = await setup();
+    await t.plant("agrees", OTHER_PROMPT);
+    expect(await t.wired()).toBeUndefined();
+    await t.plant("agrees", PAGE_REVIEW_PROMPT_DIGEST);
+    expect(await t.wired()).toMatchObject([{ verdict: "agrees" }]);
+    await t.plant("agrees");
+    expect(await t.wired()).toMatchObject([{ verdict: "agrees" }]);
+  });
+  it("an ENDED task keeps what it kept as it was (never turned from Proven to \"couldn't check\" by a later change of the prompt), and nothing is asked", async () => {
+    const t = await setup("disagrees", { closedAt: now });
+    await t.plant("agrees", OTHER_PROMPT);
+    expect(await t.wired()).toMatchObject([{ verdict: "agrees" }]);
+    expect(t.calls).toHaveLength(0);
+  });
+});
+
+describe("a row that is partly answered keeps the prompt of the verdicts it holds", () => {
+  const partly = (promptDigest: string | undefined, t: Awaited<ReturnType<typeof setup>>) => t.plant("agrees", promptDigest, { attempts: 1 });
+  it("a row an earlier build wrote (no digest) with an answer for one requirement: the other is asked, the old answer stays, and the row is NOT stamped as this prompt's", async () => {
+    const t = await setup("disagrees", { plan: PLAN2, proof: proof2 });
+    await partly(undefined, t);
+    expect(await t.run()).toBe("reviewed");
+    expect(t.calls).toHaveLength(1);
+    const row = await t.row();
+    expect(row["promptDigest"]).toBeUndefined();
+    expect(row["verdicts"]).toMatchObject([{ claimId: "1", verdict: "agrees" }, { claimId: "2", verdict: "disagrees" }]);
+    // Read as it was written: both stay read, and nothing is asked again.
+    expect(await t.run()).toBe("already");
+    expect(t.calls).toHaveLength(1);
+  });
+  it("a row this prompt stamped keeps its stamp when the rest is asked", async () => {
+    const t = await setup("disagrees", { plan: PLAN2, proof: proof2 });
+    await partly(PAGE_REVIEW_PROMPT_DIGEST, t);
+    expect(await t.run()).toBe("reviewed");
+    expect((await t.row())["promptDigest"]).toBe(PAGE_REVIEW_PROMPT_DIGEST);
+  });
+  it("a row with no answer yet (an earlier build's, owed) is stamped when it is asked", async () => {
+    const t = await setup("agrees");
+    await t.plant("agrees", undefined, { verdicts: [], attempts: 0 });
+    expect(await t.run()).toBe("reviewed");
+    expect((await t.row())["promptDigest"]).toBe(PAGE_REVIEW_PROMPT_DIGEST);
+  });
+});
+
+describe("the signed-in rule's kept reviews are keyed on the prompt too", () => {
+  const SIGNED = [{ id: "sm1", role: "admin", proves: ["1"], route: "/settings", expect: [{ kind: "visible", by: { role: "dialog", name: "Team settings" } }] }];
+  const SPLAN = planDocument({ claims: [{ id: "1", text: "Only admins can open the Team settings dialog" }], decisions: [], signedInMeasures: SIGNED as never });
+  const sproof = { plan: SPLAN, planOnly: true, signedInMeasureRows: [] } as unknown as ProofContext;
+  const task = { workspaceId: "ws-1" };
+  async function planted(promptDigest?: string) {
+    const store = new MemoryDocumentStore();
+    await store.put({ item: { ...workspaceKey(ORG, "ws-1"), entityType: "WORKSPACE", companyId: ORG } });
+    const workspace = (await workspaceKeys({ store, companyId: ORG }, "ws-1")).workspaceKey;
+    const verdict = { status: "reviewed", claimId: "1", reviewerId: "page-check-review:test/reviewer", policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict: "agrees", checkIds: ["sm1"] };
+    await store.put({ item: { ...signedInMeasureReviewsKey(workspace, CODE.digest), entityType: "SIGNED_IN_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: signedInMeasureReviewDigestOf(SPLAN)!, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, ...(promptDigest === undefined ? {} : { promptDigest }), attempts: 1, verdicts: [verdict] } });
+    return (prompt: string | undefined) => withKeptPageMeasureReviews({ store, companyId: ORG }, task, { candidate: CODE }, sproof, { measuresDigest: undefined, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, promptDigest: prompt }).then((read) => read?.signedInMeasureReviews);
+  }
+  it("another prompt's row is no review for a reader that names the prompt; a stored row and this prompt's row are read; a reader that names none (an ended task) reads every row", async () => {
+    const other = await planted(OTHER_PROMPT);
+    expect(await other(PAGE_REVIEW_PROMPT_DIGEST)).toBeUndefined();
+    expect(await other(undefined)).toMatchObject([{ verdict: "agrees" }]);
+    expect(await (await planted(PAGE_REVIEW_PROMPT_DIGEST))(PAGE_REVIEW_PROMPT_DIGEST)).toMatchObject([{ verdict: "agrees" }]);
+    expect(await (await planted())(PAGE_REVIEW_PROMPT_DIGEST)).toMatchObject([{ verdict: "agrees" }]);
   });
 });

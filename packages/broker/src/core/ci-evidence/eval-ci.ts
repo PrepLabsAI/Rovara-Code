@@ -6,13 +6,13 @@
 // Two verdicts, never one: Rovara's own eval word keeps its own rule; this line says what the customer's CI said and nothing else. No model reads anything here; the line is fixed words, numbers and a plain
 // https address (the check's name, a test's name and a failure text are never printed).
 import {
-  MarkedCheckEntrySchema, change, evalCiLine, when,
-  type ChangeRequestRef, type CheckRunner, type CiEvidenceSettings, type CodeHost, type DocumentStore, type EvalCheck, type EvalCiResult, type HostScope, type MarkedCheck, type MergeTrackingItem, type OrgId,
+  MarkedCheckEntrySchema, evalCiLine,
+  change, type ChangeRequestRef, type CheckRunner, type CiEvidenceSettings, type EvalCheck, type EvalCiResult, type HostScope, type MarkedCheck, type MergeTrackingItem, 
   type PipelineReportParser, type ReadBudget, type ChangeRequestStatus,
 } from "@agentx/contracts";
-import { pullRequestRecordKey, pullRequestRecordOf } from "../build-step/records.js";
-import { workspaceKeys } from "../task-flow/workspace-location.js";
+import { bodyWithEvalLine, changeDescription, pushDescription, type DescriptionSink } from "../build-step/description-text.js";
 import { withEvalCiLine } from "../proof/pull-request-body.js";
+import type { PullRequestRecord } from "../build-step/records.js";
 import { REPORT_TRIES_MAX, isPassLimit, observeMarked, reportsOn, withReports, type MarkedEntry } from "./tracking.js";
 import { waitCapMs } from "./marked-checks.js";
 
@@ -29,44 +29,41 @@ export function evalResultOf(entry: MarkedEntry | undefined): EvalCiResult | und
 }
 
 
-export interface EvalDescriptionSink {
-  host: Pick<CodeHost, "getChangeRequest" | "updateChangeRequest">;
-  store: DocumentStore;
-  companyId: OrgId;
-  workspaceId: string;
-  repositoryId: string;
-  number: number;
-  ref: ChangeRequestRef;
-  scope: HostScope;
-  budget?: ReadBudget | undefined;
-  now: () => number;
-}
+export interface EvalDescriptionSink extends Omit<DescriptionSink, "beforeRequest"> { budget?: ReadBudget | undefined }
 
 /**
- * Makes the pull request's description say `line` (or nothing, for undefined) under the verdict's "Proven" line. Only that one line of Rovara's own is touched (`withEvalCiLine`): the person's words and the rest of
- * the block stay. A description Rovara wrote and nobody edited is also kept in step in the pull request's record (so the next rewrite does not take it for a person's edit); one a person edited is left as its
- * record has it. Returns what happened; a host that refuses is the caller's to log. A pass limit is thrown.
+ * Makes the pull request's description say `line` (or nothing, for undefined) under the verdict's "Proven" line. Only that one line of Rovara's own is touched (`withEvalCiLine`), also in a description a person edited: their words and the
+ * rest of the block stay. It goes through the one way a description is changed (`description-text.ts`). Returns what happened; a host that refuses is the caller's to log. A pass limit is thrown.
  */
 export async function writeEvalDescription(sink: EvalDescriptionSink, line: string | undefined): Promise<"written" | "same" | "no_block" | "not_open"> {
-  sink.budget?.beforeRequest();
-  const now = await sink.host.getChangeRequest(sink.ref, sink.scope);
-  if (now.state !== "open") return "not_open";
-  const next = withEvalCiLine(now.body, line);
-  if (next.kind === "no_block") return next.kind;
-  const deps = { store: sink.store, companyId: sink.companyId };
-  const record = await pullRequestRecordOf(deps, sink.workspaceId, sink.repositoryId, sink.number);
-  if (next.kind === "changed") {
-    sink.budget?.beforeRequest();
-    await sink.host.updateChangeRequest(sink.ref, { body: next.body }, sink.scope);
+  const target: DescriptionSink = { ...sink, beforeRequest: () => sink.budget?.beforeRequest() };
+  const record = await recordEvalLine(target, line);
+  // OP-FIX-PROOFWORDS 1227: what the line is to be is recorded with the text, in the one conditional step (a line taken out too: "" is a line taken out on purpose), so a host that refuses stays owed, a rewrite of the description
+  // keeps the line as the record says it, and a text a person edited is brought in step by whichever pass pushes (`description-text.ts` `ownLines`).
+  const pushed = await pushDescription(target, { openOnly: true, ...(record === undefined ? { ownLine: (body: string) => bodyWithEvalLine(body, line) } : {}) });
+  if (pushed === "written" || pushed === "not_open") return pushed;
+  return record !== undefined && line !== undefined && withEvalCiLine(record.body, line).kind === "no_block" ? "no_block" : "same";
+}
+
+/** The line was not recorded (the store failed before anything was written): nothing is owed yet, so the caller must not take it as told. A failure after the record (the host refusing) is not this. */
+export class EvalLineNotRecorded extends Error {
+  constructor(options: { cause: unknown }) {
+    super("the eval line could not be recorded", options);
+    this.name = "EvalLineNotRecorded";
   }
-  // OP-FIX-PROOFWORDS 1227: what the description says is remembered on the pull request's record (as the no-CI line is), so a later rewrite of the whole description keeps the line; the text Rovara wrote and nobody edited is also kept in step.
-  if (record !== undefined) {
-    const key = pullRequestRecordKey((await workspaceKeys(deps, sink.workspaceId)).workspaceKey, sink.repositoryId, sink.number);
-    const said = line === undefined ? change.remove("evalCiLine") : change.set("evalCiLine", line);
-    if (next.kind === "changed" && record.body === now.body) await sink.store.update({ key, ops: [change.set("body", next.body), change.set("updatedAt", new Date(sink.now()).toISOString()), said], condition: when.eq("body", record.body) });
-    else await sink.store.update({ key, ops: [said], condition: when.present() });
+}
+
+/** The one conditional step that records what the line is to be (a line taken out too: "" is a line taken out on purpose). */
+async function recordEvalLine(target: DescriptionSink, line: string | undefined): Promise<PullRequestRecord | undefined> {
+  const said = line ?? "";
+  try {
+    return await changeDescription(target, (now) => {
+      const body = bodyWithEvalLine(now.body, line);
+      return body === now.body && now.evalCiLine === said ? undefined : { body, ops: [change.set("evalCiLine", said)] };
+    });
+  } catch (error) {
+    throw isPassLimit(error) ? error : new EvalLineNotRecorded({ cause: error });
   }
-  return next.kind === "changed" ? "written" : "same";
 }
 
 export interface EvalCiPass {
@@ -124,7 +121,8 @@ export async function evalCiPass(input: {
       return MarkedCheckEntrySchema.safeParse(rest).success ? rest : undefined;
     })();
   // `observeMarked` always answers one entry for the one check it is given; one that does not read leaves the check as waiting, never as an invented result.
-  const entry: MarkedEntry = valid ?? { name: marked.name, ...(marked.source === undefined ? {} : { source: marked.source }), state: "waiting", until: new Date(input.now + waitCapMs(input.settings.waitCapMinutes)).toISOString(), expectedMs: waitCapMs(input.settings.waitCapMinutes) };
+  const waiting: MarkedEntry = { name: marked.name, ...(marked.source === undefined ? {} : { source: marked.source }), state: "waiting", until: new Date(input.now + waitCapMs(input.settings.waitCapMinutes)).toISOString(), expectedMs: waitCapMs(input.settings.waitCapMinutes) };
+  const entry: MarkedEntry = valid ?? waiting;
   const recheck = [observed.recheckAt, withReported.recheckAt].filter((value): value is number => value !== undefined).sort((left, right) => left - right)[0];
   // A per-test report still to be read (or read again) holds the line a little: it is written once, with the counts when there are some.
   const reportPending = reportsOn({ settings, reportParser: input.reportParser, runner: input.runner }) && (entry.state === "passed" || entry.state === "failed") && entry.workflowRunId !== undefined
@@ -136,28 +134,72 @@ export async function evalCiPass(input: {
   // Said once for the head, run, state and reason it speaks for. `observeMarked` keeps `announced` only for a passed or failed run, so a "not run" is remembered here (else it would be written on every pass).
   const already = sameHead && priorEntry !== undefined && priorEntry.announced === true && priorEntry.state === entry.state && priorEntry.runId === entry.runId && priorEntry.reason === entry.reason;
   const settled = result !== undefined && !reportPending;
-  if (settled) {
-    if (entry.announced !== true && !already) {
-      await tell(input, evalCiLine(result));
-    }
-  } else if (priorEntry?.announced === true) {
-    // What the description says was said for a head or a run that is no longer the current one (a push, a re-run in progress): it is taken out until the check answers again.
-    await tell(input, undefined);
-  }
+  const stored = await tellEval(input, { settled, result, entry, already, prior: priorEntry, sameHead, waiting, counted });
   return {
-    fields: { ciEval: settled ? { ...counted, announced: true as const } : counted, ...(rovaraStart === undefined || !Number.isFinite(rovaraStart) ? { ciEvalSince: new Date(ownSince).toISOString() } : {}) },
+    fields: { ciEval: stored, ...(rovaraStart === undefined || !Number.isFinite(rovaraStart) ? { ciEvalSince: new Date(ownSince).toISOString() } : {}) },
     ...(recheck === undefined ? {} : { recheckAt: recheck }),
     result: reportPending ? undefined : result,
   };
 }
 
-/** One write of the description, best effort: a host that refuses is logged by error name and not asked again for this result; a pass limit goes on up. */
-async function tell(input: { describe?: ((line: string | undefined) => Promise<unknown>) | undefined; log?: ((event: string, fields: Record<string, unknown>) => void) | undefined }, line: string | undefined): Promise<void> {
-  if (input.describe === undefined) return;
+/**
+ * Brings the description in step with the entry, and answers the entry to keep. In step means: nothing is owed to it, or the line is recorded (a host that refuses, once it is recorded, stays owed and is finished by the next pass that
+ * brings the description in step). The line could not be recorded (a failure of the store): the entry is not marked told (`unrecordedEntry`).
+ */
+async function tellEval(input: Parameters<typeof tell>[0], now: {
+  settled: boolean; result: EvalCiResult | undefined; entry: MarkedEntry; already: boolean; prior: MarkedEntry | undefined; sameHead: boolean; waiting: MarkedEntry; counted: MarkedEntry;
+}): Promise<MarkedEntry> {
+  let recorded = true;
+  if (now.settled) {
+    if (now.entry.announced !== true && !now.already && now.result !== undefined) recorded = await tell(input, evalCiLine(now.result));
+  } else if (now.prior?.announced === true) {
+    // What the description says was said for a head or a run that is no longer the current one (a push, a re-run in progress): it is taken out until the check answers again.
+    recorded = await tell(input, undefined);
+  }
+  if (!recorded) return unrecordedEntry({ prior: now.prior, sameHead: now.sameHead, waiting: now.waiting, counted: now.counted });
+  return now.settled ? { ...now.counted, announced: true as const } : now.counted;
+}
+
+/**
+ * The entry kept when the line could not be recorded. A line the description still says (the prior entry was told) stays owed: the prior entry is kept as it is for the same head, so the next pass sees the same change and tries again; for another
+ * head it is a waiting entry that holds `announced` (the next pass is not "settled" for it, so it takes the line out, or says the new one). Nothing told before: the new entry, not told, so the next pass tells it.
+ */
+function unrecordedEntry(input: { prior: MarkedEntry | undefined; sameHead: boolean; waiting: MarkedEntry; counted: MarkedEntry }): MarkedEntry {
+  if (input.prior?.announced !== true) return input.counted;
+  return input.sameHead ? input.prior : { ...input.waiting, announced: true };
+}
+
+/**
+ * OP-FIX-PROOFWORDS 1227: the settings no longer name an eval check, but the item still holds the entry of one: the line the description said for it is taken out, once (the entry is not kept again, so the next pass has nothing to withdraw; a
+ * host that refuses leaves the withdrawal recorded and owed, and the next pass that brings the description in step finishes it). Best effort, as every write of the line.
+ */
+export const withdrawEvalLine = (input: { describe?: ((line: string | undefined) => Promise<unknown>) | undefined; log?: ((event: string, fields: Record<string, unknown>) => void) | undefined }): Promise<boolean> => tell(input, undefined);
+
+/**
+ * The settings name no eval check (`named` false) but the item holds the entry of one: what the description said is taken out. The fields to keep on the item when that could not be done: the entry stays, so the next pass tries again.
+ * Settings that did not parse (`unparsed`) are no word that the check was dropped: nothing is taken out and the entry stays.
+ */
+export async function droppedEvalOf(input: { prior: MergeTrackingItem | undefined; named: boolean; unparsed: boolean; describe?: ((line: string | undefined) => Promise<unknown>) | undefined; log?: ((event: string, fields: Record<string, unknown>) => void) | undefined }): Promise<Pick<MergeTrackingItem, "ciEval" | "ciEvalSince">> {
+  const held = input.prior?.ciEval;
+  if (input.named || held === undefined) return {};
+  if (!input.unparsed && await withdrawEvalLine(input)) return {};
+  return { ciEval: held, ...(input.prior?.ciEvalSince === undefined ? {} : { ciEvalSince: input.prior.ciEvalSince }) };
+}
+
+/**
+ * One write of the description, best effort: a host that refuses is logged by error name and not asked again for this result; a pass limit goes on up. `false`: the line could not be recorded, so it is not told and the caller keeps what it
+ * had, and asks again on the next pass.
+ */
+async function tell(input: { describe?: ((line: string | undefined) => Promise<unknown>) | undefined; log?: ((event: string, fields: Record<string, unknown>) => void) | undefined }, line: string | undefined): Promise<boolean> {
+  if (input.describe === undefined) return true;
   try {
     await input.describe(line);
+    return true;
   } catch (error) {
     if (isPassLimit(error)) throw error;
-    input.log?.("eval_ci.description_not_written", { error: error instanceof Error ? error.name : "unknown" });
+    const unrecorded = error instanceof EvalLineNotRecorded;
+    const named = unrecorded ? error.cause : error;
+    input.log?.(unrecorded ? "eval_ci.description_not_recorded" : "eval_ci.description_not_written", { error: named instanceof Error ? named.name : "unknown" });
+    return !unrecorded;
   }
 }
