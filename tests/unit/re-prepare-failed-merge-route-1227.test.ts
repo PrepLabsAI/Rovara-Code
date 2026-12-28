@@ -3,7 +3,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CODE_SETTINGS, MERGE_NOT_READY_MESSAGES as M, PREPARATION_FAILURES_MAX, SYNC_FAILURES_MAX, WORKER_INVOCATION_FEATURES, WorkflowSnapshotSchema, change, startWorkflowBranchSync, startWorkflowFix, type JsonValue, type Principal } from "@agentx/contracts";
+import { DEFAULT_CODE_SETTINGS, MERGE_NOT_READY_MESSAGES as M, SYNC_FAILURES_MAX, WORKER_INVOCATION_FEATURES, WorkflowSnapshotSchema, change, startWorkflowBranchSync, startWorkflowFix, type JsonValue, type Principal } from "@agentx/contracts";
 import { hostedMergeDependencies } from "../../packages/broker/src/aws/hosted-merge-deps.js";
 import { routeHostedMerge } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
@@ -88,16 +88,16 @@ describe("Merge pressed on a branch that is behind after Rovara gave up on updat
     const { h, w } = await releasedHostedTask();
     const workflow = (await taskNow(w)).workflow!;
     const head = workflow.pullRequests![0]!.headSha!;
-    await setWorkflow(w, WorkflowSnapshotSchema.parse({ ...workflow, syncFailures: { headSha: head, count: SYNC_FAILURES_MAX, preparation: PREPARATION_FAILURES_MAX }, revision: workflow.revision + 1 }));
+    await setWorkflow(w, WorkflowSnapshotSchema.parse({ ...workflow, syncFailures: { headSha: head, count: SYNC_FAILURES_MAX }, revision: workflow.revision + 1 }));
     const deps = h.wiring(w.h.deps.audit);
     const task = (await deps.host.loadTask(TASK_ID))!;
     await deps.host.requireSyncForMerge!(task);
     const reopened = (await taskNow(w)).workflow!;
-    expect(reopened.syncFailures).toEqual({ headSha: head, count: SYNC_FAILURES_MAX - 1, preparation: PREPARATION_FAILURES_MAX - 1 });
+    expect(reopened.syncFailures).toEqual({ headSha: head, count: SYNC_FAILURES_MAX - 1 });
     await deps.host.requireSyncForMerge!(task);
     expect((await taskNow(w)).workflow!.revision, "the same ask").toBe(reopened.revision);
     // The try that was let go fails at once (the preparation is made again and fails): the same press repeated within the minute is still the same ask, so the stop stands...
-    const stopped = { ...reopened, revision: reopened.revision + 1, syncFailures: { headSha: head, count: SYNC_FAILURES_MAX, preparation: PREPARATION_FAILURES_MAX } };
+    const stopped = { ...reopened, revision: reopened.revision + 1, syncFailures: { headSha: head, count: SYNC_FAILURES_MAX } };
     await setWorkflow(w, WorkflowSnapshotSchema.parse(stopped));
     await deps.host.requireSyncForMerge!(task);
     expect((await taskNow(w)).workflow, "one ask, one try").toMatchObject({ revision: stopped.revision, syncFailures: { count: SYNC_FAILURES_MAX } });

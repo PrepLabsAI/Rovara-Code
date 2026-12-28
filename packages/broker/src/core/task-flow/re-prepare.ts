@@ -181,6 +181,21 @@ export async function noteRePrepareFailed(deps: TaskFlowDeps, task: Pick<TaskRec
 }
 
 /**
+ * The failures in a row of the preparation made again for the merge of the base that is due for `headSha`, with `operationId`'s own failure counted: kept on the workspace record (`rePrepareFailures`), once per preparation (the
+ * result of one failure sent again, or the sweep after it, counts it once), voided by a new head and removed by a success (`workspaceAfterPrepare`). A record that is missing or unreadable counts as none, which only means more
+ * tries. A write that fails is not swallowed: the stop is tried again with the result or the sweep.
+ */
+export async function countRePrepareFailure(deps: TaskFlowDeps, workspace: Pick<WorkspaceRecord, "id" | "rePrepareFailures">, headSha: string, operationId: string, max: number): Promise<number> {
+  const kept = workspace.rePrepareFailures;
+  const known = kept !== undefined && kept !== null && typeof kept === "object" && kept.headSha === headSha && Number.isSafeInteger(kept.count) && kept.count >= 0 ? kept : undefined;
+  if (known?.operationId === operationId) return Math.min(max, known.count);
+  const count = Math.min(max, (known?.count ?? 0) + 1);
+  const location = await workspaceKeys(deps, workspace.id);
+  await deps.store.update({ key: location.workspaceKey, ops: [change.set("rePrepareFailures", { headSha, count, operationId })] });
+  return count;
+}
+
+/**
  * Opens a workspace whose preparation made again failed (READY, still released), so the next step on it prepares it again. A person's action passes no revision and always opens it; a waiting step passes the revision it was written for and
  * opens it only when that is later than the one the failure happened at (the step that waited for the failed preparation is dropped, and it never starts the preparation again by itself). Undefined when the workspace is not such a workspace, the
  * step is that old one, or the workspace changed meanwhile.

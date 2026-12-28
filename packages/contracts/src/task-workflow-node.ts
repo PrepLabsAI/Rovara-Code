@@ -1640,8 +1640,7 @@ export function startWorkflowBranchSync(currentInput: unknown, input: { reposito
 }
 
 /**
- * A person's ask for one more try of a merge of the base Rovara gave up on (`syncFailures` at its stop): the same head is tried once more, and a failure of that try stops again (a count one short of the stop, for the kind of failure
- * that stopped it). The workflow waits for the merge (WAITING); a task that was blocked at the merge wait is let go on by the same step. Undefined when the workflow records no stop to give one more try to.
+ * A person's ask for one more try of a merge of the base Rovara gave up on (`syncFailures` at its stop): the same head is tried once more, and a failure of that try stops again (a count one short of the stop; how many failures of the preparation in a row there were is not in the workflow, so a failed try there stops again at once). The workflow waits for the merge (WAITING); a task that was blocked at the merge wait is let go on by the same step. Undefined when the workflow records no stop to give one more try to.
  */
 export function oneMoreSyncTry(currentInput: unknown, now: string): WorkflowSnapshot | undefined {
   const current = validSnapshot(currentInput);
@@ -1652,7 +1651,7 @@ export function oneMoreSyncTry(currentInput: unknown, now: string): WorkflowSnap
   void _blockReason;
   return WorkflowSnapshotSchema.parse({
     ...rest, revision: current.revision + 1, state: "WAITING", updatedAt: now,
-    syncFailures: { headSha: failures.headSha, count: Math.max(0, SYNC_FAILURES_MAX - 1), ...(failures.preparation === PREPARATION_FAILURES_MAX ? { preparation: PREPARATION_FAILURES_MAX - 1 } : {}) },
+    syncFailures: { headSha: failures.headSha, count: Math.max(0, SYNC_FAILURES_MAX - 1)},
   });
 }
 
@@ -1695,19 +1694,20 @@ function syncRetryAfter(now: string, delayed: number): string {
   return new Date(Date.parse(now) + Math.min(SYNC_BACKOFF_MINUTES.max, SYNC_BACKOFF_MINUTES.first * 2 ** Math.min(20, delayed - 1)) * 60_000).toISOString();
 }
 
-/** The counts for the head after one more failure of `kind`: the counts of another head start again; a failure of the merge itself or of GitHub means the preparation got through, so its count starts again. */
-function failuresAfter(prior: SyncFailures | undefined, head: string, kind: SyncFailureKind, now: string): SyncFailures {
+/**
+ * The counts for the head after one more failure of `kind`: the counts of another head start again. Only fields every reader of the snapshot already knows are written: a failure of the preparation (`inARow`, kept by the caller beside
+ * the workspace, which no older reader parses strictly) delays the next try like GitHub's, and at `PREPARATION_FAILURES_MAX` in a row sets `count` to the stop, as a merge that failed for good does.
+ */
+function failuresAfter(prior: SyncFailures | undefined, head: string, kind: SyncFailureKind, now: string, inARow: number): SyncFailures {
   const same = prior?.headSha === head ? prior : undefined;
   const transient = kind === "transient" ? (same?.transient ?? 0) + 1 : same?.transient;
-  const preparation = kind === "preparation" ? Math.min(PREPARATION_FAILURES_MAX, (same?.preparation ?? 0) + 1) : undefined;
-  const delayed = kind === "transient" ? transient : preparation;
-  const stopped = preparation === PREPARATION_FAILURES_MAX;
+  const delayed = kind === "transient" ? transient : kind === "preparation" ? inARow : undefined;
+  const stopped = kind === "preparation" && inARow >= PREPARATION_FAILURES_MAX;
   const retryAfter = delayed !== undefined && !stopped ? syncRetryAfter(now, delayed) : kind === "preparation" ? undefined : same?.retryAfter;
   return {
     headSha: head,
     count: stopped ? SYNC_FAILURES_MAX : Math.min(SYNC_FAILURES_MAX, (same?.count ?? 0) + (kind === "real" ? 1 : 0)),
     ...(transient === undefined ? {} : { transient: Math.min(1000, transient) }),
-    ...(preparation === undefined ? {} : { preparation }),
     ...(retryAfter === undefined ? {} : { retryAfter }),
   };
 }
@@ -1715,14 +1715,14 @@ function failuresAfter(prior: SyncFailures | undefined, head: string, kind: Sync
 /**
  * A merge of the base branch that pushed nothing (it did not start, was not needed, failed, or the branch moved): the task waits for the merge again, as it was. A merge that failed is counted for the head it was for (a different
  * head starts again): "real" (the merge itself) counts toward the stop at `SYNC_FAILURES_MAX`; "transient" (GitHub, a lost machine) only delays the next try, by twice as long each time, and never stops; "preparation" (the
- * workspace's preparation made again failed) is counted apart, delays the same way, and stops at `PREPARATION_FAILURES_MAX` in a row (the stop is `count` at `SYNC_FAILURES_MAX`, as for a merge that failed). Any failure of the
- * merge itself or of GitHub means the preparation got through, so it starts that count again.
+ * workspace's preparation made again failed) delays the same way and stops at `PREPARATION_FAILURES_MAX` failures in a row (`preparationInARow`, which the caller keeps on the workspace record: nothing new is stored in the
+ * snapshot, which older brokers and Cloud parse strictly). The stop is `count` at `SYNC_FAILURES_MAX`, as for a merge that failed.
  */
-export function endWorkflowBranchSync(currentInput: unknown, now: string, options: { failed?: "real" | "transient" | "preparation" } = {}): WorkflowSnapshot {
+export function endWorkflowBranchSync(currentInput: unknown, now: string, options: { failed?: SyncFailureKind; preparationInARow?: number } = {}): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
   if (current.stage !== "WAIT_FOR_MERGE" || (current.state !== "READY" && current.state !== "RUNNING") || current.branchSync === undefined) throw new WorkflowTransitionError("no merge of the base branch is under way");
   const { branchSync, syncFailures: prior, ...rest } = current;
-  const failures = options.failed === undefined ? prior : failuresAfter(prior, branchSync.expectedHeadCommit, options.failed, now);
+  const failures = options.failed === undefined ? prior : failuresAfter(prior, branchSync.expectedHeadCommit, options.failed, now, options.preparationInARow ?? 1);
   return WorkflowSnapshotSchema.parse({ ...rest, ...(failures === undefined ? {} : { syncFailures: failures }), revision: current.revision + 1, state: "WAITING", updatedAt: now });
 }
 

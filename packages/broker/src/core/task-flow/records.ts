@@ -183,6 +183,11 @@ export interface WorkspaceRecord {
   releasedMachineId?: string;
   /** The workflow revision at which a preparation made again failed. A step asked for at a later revision (a person's next action) opens the workspace to try again; the step that was waiting at this one is dropped. Removed with `volumeReleasedAt`. */
   rePrepareFailedRevision?: number;
+  /**
+   * How many preparations made again failed in a row while a merge of the base was due, for the pull request head the merge was for (`countRePrepareFailure`): the count `endWorkflowBranchSync` stops on. Kept here, not in the
+   * workflow snapshot, which older brokers and Cloud parse strictly. A new head voids it; the success of a preparation made again removes it. An older broker's writes leave it as it is.
+   */
+  rePrepareFailures?: { headSha: string; count: number; operationId: string };
   /** The sparse by-project index keys (WORKSPACE_PROJECT_INDEX). */
   workspaceProject: string;
   workspaceCreatedAt: string;

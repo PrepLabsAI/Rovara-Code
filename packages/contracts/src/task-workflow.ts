@@ -2,7 +2,7 @@ import { docsFakeServiceSchema } from "./outside-api-docs.js";
 import { z } from "zod";
 import { sha256Hex } from "./web-hash.js";
 import { readerOf, type ForwardReader } from "./forward-reader.js";
-import { FixSourceSchema, RiskAssessmentSchema, UNDERSTAND_ANSWER_PENDING_MESSAGE, UNDERSTAND_TIMED_OUT_MESSAGE, WorkflowCritiqueSchema, WorkflowFixRoundsSchema, WorkflowIntentSchema, CI_FIX_PROBLEMS_MAX, UNDERSTAND_UNREADABLE_MESSAGE, WorkflowBranchSyncSchema, SYNC_FAILURES_MAX, PREPARATION_FAILURES_MAX, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_STOPPED_REASON, FeedbackCiFailuresSchema, WorkflowFeedbackAutonomySchema } from "./rovara-code.js";
+import { FixSourceSchema, RiskAssessmentSchema, UNDERSTAND_ANSWER_PENDING_MESSAGE, UNDERSTAND_TIMED_OUT_MESSAGE, WorkflowCritiqueSchema, WorkflowFixRoundsSchema, WorkflowIntentSchema, CI_FIX_PROBLEMS_MAX, UNDERSTAND_UNREADABLE_MESSAGE, WorkflowBranchSyncSchema, SYNC_FAILURES_MAX, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_STOPPED_REASON, FeedbackCiFailuresSchema, WorkflowFeedbackAutonomySchema } from "./rovara-code.js";
 import { StepIdSchema, CODING_STEP_KINDS, ReviewerSchema, OnFindingsSchema, MAX_RECIPE_STEPS } from "./agent-recipe.js";
 import { ProjectCommandSchema } from "./project.js";
 import { E2E_PROJECT_CHECK_ID, E2EWorkflowProgressSchema } from "./e2e.js";
@@ -1320,8 +1320,6 @@ export const WorkflowSnapshotShapeSchema = z.object({
     count: z.number().int().min(0).max(SYNC_FAILURES_MAX),
     /** Failures that were not the merge's (GitHub, a lost machine): never a stop, but each doubles the wait before the next try. */
     transient: z.number().int().min(1).max(1000).optional(),
-    /** Failures in a row of the workspace's preparation made again for this merge (a lost machine): each doubles the wait before the next try, and at `PREPARATION_FAILURES_MAX` Rovara stops trying this head. Counted apart from `transient`, which never stops. */
-    preparation: z.number().int().min(1).max(PREPARATION_FAILURES_MAX).optional(),
     retryAfter: z.string().datetime().optional(),
   }).strict().optional(),
 }).superRefine((workflow, context) => {

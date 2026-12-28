@@ -1,6 +1,7 @@
 // OP-FIX 1227: a preparation made again (re-prepare.ts) for a task whose pull request is open must never end the task, and must never leave it standing with nothing to press.
 // Driven through the real path: the owner approves a feedback fix (`decidePrFeedback`), the step starts (`startImplementation`), its workspace is prepared again, the dispatcher takes the place back and hands the job over, and the
 // worker's FAILED result is recorded (`recordOperationResult`). What a person is then shown, what Retry does, how many places are held, and whether Merge still works are read from the stored records.
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { MERGE_NOT_READY_MESSAGES as M, PREPARATION_FAILURES_MAX, SYNC_FAILURES_MAX, branchSyncGiveUpMessage, change, endWorkflowBranchSync, startWorkflowBranchSync, startWorkflowFix, type JsonValue } from "@agentx/contracts";
 import { type ReviewedFeedbackWorld } from "../support/pr-feedback-world.js";
@@ -22,6 +23,7 @@ import { startPrFeedbackReview } from "../../packages/broker/src/core/pr-feedbac
 import { PR_FEEDBACK_REVIEW_DEADLINE_MS, recoverPrFeedback } from "../../packages/broker/src/core/pr-feedback/recovery.js";
 import { collectPrFeedback } from "../../packages/broker/src/core/pr-feedback/collect.js";
 import { listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
+import { workspaceAfterPrepare } from "../../packages/broker/src/core/task-flow/install-phase.js";
 import { dispatchRowKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { runDueDispatches } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { sweepPreparations, PREPARATION_TIMEOUT_MS } from "../../packages/broker/src/core/task-flow/prepare-watch.js";
@@ -143,7 +145,9 @@ describe("a merge of the base branch that was due when its preparation made agai
     const [operation] = await rePreparations(w);
     await fail(w, operation!);
     const after = await taskNow(w);
-    expect(after.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", revision: due.revision + 1, syncFailures: { count: 0, preparation: 1 } });
+    expect(after.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", revision: due.revision + 1, syncFailures: { count: 0 } });
+    expect(after.workflow!.syncFailures!.retryAfter, "the next try waits").toBeDefined();
+    expect((await workspaceNow(w)).rePrepareFailures, "counted on the workspace record, not in the snapshot").toMatchObject({ count: 1, operationId: operation!.id });
     expect(after.workflow).not.toHaveProperty("branchSync");
     expect(after.workflow).not.toHaveProperty("blockReason");
     expect(after.placeParkedAt, "waiting for the merge parked it with the write").toBeDefined();
@@ -335,6 +339,29 @@ describe("a stop lost after the failure is recorded is healed by the next pass (
     expect(await w.h.store.get(dispatchRowKey(w.h.deps.companyId, TASK_ID, readyRevision))).toBeUndefined();
   });
 
+  it("a preparation an older broker started (it names no step) still stops the step that waited for it, both when its result arrives and when the sweep finds it", async () => {
+    for (const via of ["result", "sweep"] as const) {
+      const w = await releasedTask();
+      const operation = await approvedAndPreparing(w);
+      const readyRevision = (await taskNow(w)).workflow!.revision;
+      await w.h.store.update({ key: { pk: operation.pk, sk: operation.sk }, ops: [change.remove("rePrepareFor")] });
+      expect((await w.h.store.get({ pk: operation.pk, sk: operation.sk }))!["rePrepareFor"]).toBeUndefined();
+      if (via === "result") await fail(w, { ...operation });
+      else {
+        const update = w.h.store.update.bind(w.h.store);
+        let lost = false;
+        (w.h.store as { update: unknown }).update = async (input: { ops: unknown[] }) => {
+          if (!lost && JSON.stringify(input.ops).includes("rePrepareFailedRevision")) { lost = true; throw new Error("store down"); }
+          return (update as (value: unknown) => unknown)(input);
+        };
+        await fail(w, operation).catch(() => undefined);
+        w.h.clock.advance(120);
+        await runDueDispatches(w.h.deps);
+      }
+      expect((await taskNow(w)).workflow, via).toMatchObject({ state: "BLOCKED", blockReason: REPREPARE_FAILED_TASK, revision: readyRevision + 1 });
+    }
+  });
+
   it("the failure's note lost: the result's error is not swallowed (it is sent again), and a resend stops the task once", async () => {
     const w = await releasedTask();
     const operation = await approvedAndPreparing(w);
@@ -406,41 +433,50 @@ describe("a merge of the base branch whose preparation keeps failing waits longe
     return (await taskNow(w)).workflow!;
   }
 
+  /** The failures in a row the workspace record keeps for the merge's head (the snapshot holds none of it). */
+  const inARow = async (w: Awaited<ReturnType<typeof releasedTask>>): Promise<number | undefined> => (await workspaceNow(w)).rePrepareFailures?.count;
+
   it("a short machine outage is outlived: the failures wait 5, 10, 20 and 40 minutes, count apart from the merge's and GitHub's, and nothing is told until the fifth in a row", async () => {
     const w = await releasedTask();
     const waits = [0, 5, 10, 20];
-    const seen: Array<{ preparation?: number | undefined; transient?: number | undefined; count: number; retryAfter?: string | undefined; at: number }> = [];
+    const seen: Array<{ rows: number | undefined; transient?: number | undefined; count: number; retryAfter?: string | undefined; at: number }> = [];
     for (const wait of waits) {
       const after = await dueAndFailed(w, "behind", wait);
-      seen.push({ ...after.syncFailures!, at: new Date(w.h.clock.now).getTime() });
+      seen.push({ ...after.syncFailures!, rows: await inARow(w), at: new Date(w.h.clock.now).getTime() });
       expect(after).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
     }
-    expect(seen.map((entry) => entry.preparation)).toEqual([1, 2, 3, 4]);
-    expect(seen.every((entry) => entry.count === 0 && entry.transient === undefined), "counted apart: not the merge's own failures, not GitHub's").toBe(true);
+    expect(seen.map((entry) => entry.rows)).toEqual([1, 2, 3, 4]);
+    expect(seen.every((entry) => entry.count === 0 && entry.transient === undefined), "not the merge's own failures, not GitHub's").toBe(true);
     // The wait before the next try doubles: 5, 10, 20, 40 minutes after each failure.
     expect(seen.map((entry) => Math.round((Date.parse(entry.retryAfter!) - entry.at) / MINUTE_MS))).toEqual([5, 10, 20, 40]);
   });
 
-  it(`the ${String(PREPARATION_FAILURES_MAX)}th failure in a row gives up in the merge's existing words once, and the tries stop; a try that gets through, a failure of the merge itself or GitHub, or a new head starts the count again`, async () => {
+  it(`the ${String(PREPARATION_FAILURES_MAX)}th failure in a row gives up in the merge's existing words once, and the tries stop; a new head, or a preparation that succeeds, starts the count again; GitHub's outages never stop`, async () => {
     const w = await releasedTask();
     const items = vi.fn(() => []);
     (w.h.deps as { milestones?: unknown }).milestones = { items, deliver: async () => undefined };
     let after = await dueAndFailed(w, "behind", 0);
     for (let attempt = 2; attempt < PREPARATION_FAILURES_MAX; attempt += 1) after = await dueAndFailed(w, "behind", 5 * 2 ** (attempt - 2));
-    expect(after.syncFailures).toMatchObject({ preparation: PREPARATION_FAILURES_MAX - 1, count: 0 });
+    expect(after.syncFailures).toMatchObject({ count: 0 });
+    expect(await inARow(w)).toBe(PREPARATION_FAILURES_MAX - 1);
     expect(items).not.toHaveBeenCalled();
     after = await dueAndFailed(w, "behind", 80);
-    expect(after).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", syncFailures: { count: SYNC_FAILURES_MAX, preparation: PREPARATION_FAILURES_MAX } });
+    expect(after).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", syncFailures: { count: SYNC_FAILURES_MAX } });
     expect(after).not.toHaveProperty("branchSync");
     expect(after.syncFailures).not.toHaveProperty("retryAfter");
     expect(items).toHaveBeenCalledTimes(1);
     expect(items.mock.calls[0]).toMatchObject([{ kind: "stuck", text: branchSyncGiveUpMessage("other"), pullRequests: [{ repository: "app", number: 1 }] }, after.revision]);
-    // The end of a merge by anything else (a failure of the merge itself, GitHub's) starts the preparation's count again; a head that moved starts all of them again.
-    const marked = startWorkflowBranchSync({ ...after, syncFailures: { headSha: after.syncFailures!.headSha, count: 0, preparation: PREPARATION_FAILURES_MAX - 1 } }, { repositoryId: "app", number: 1, reason: "behind", now: new Date(w.h.clock.now).toISOString() });
-    expect(endWorkflowBranchSync(marked, new Date(w.h.clock.now).toISOString(), { failed: "transient" }).syncFailures).toMatchObject({ transient: 1 });
-    expect(endWorkflowBranchSync(marked, new Date(w.h.clock.now).toISOString(), { failed: "transient" }).syncFailures).not.toHaveProperty("preparation");
-    expect(endWorkflowBranchSync(marked, new Date(w.h.clock.now).toISOString(), { failed: "real" }).syncFailures).toMatchObject({ count: 1 });
-    expect(endWorkflowBranchSync(marked, new Date(w.h.clock.now).toISOString(), { failed: "real" }).syncFailures).not.toHaveProperty("preparation");
+    // A person's one more try (the workflow says one failure short of the stop) that fails again stops again, whatever the count says: it never goes past the stop.
+    expect(await inARow(w)).toBe(PREPARATION_FAILURES_MAX);
+    // A head that moved starts the count again.
+    const current = (await taskNow(w)).workflow!;
+    await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("workflow", JSON.parse(JSON.stringify({ ...current, pullRequests: current.pullRequests!.map((entry) => ({ ...entry, headSha: "d".repeat(40) })) })) as JsonValue)] });
+    after = await dueAndFailed(w, "behind", 0);
+    expect(await inARow(w)).toBe(1);
+    expect(after.syncFailures).toMatchObject({ headSha: "d".repeat(40), count: 0 });
+    // The success of a preparation made again removes it.
+    const operation = (await rePreparations(w)).at(-1)!;
+    expect(workspaceAfterPrepare(operation, "SUCCEEDED", undefined).ops.map((op) => JSON.stringify(op))).toEqual(expect.arrayContaining([expect.stringContaining("rePrepareFailures")]));
     // GitHub's outages are never counted toward the stop: twelve in a row give up nothing.
     let github = startWorkflowBranchSync({ ...after, syncFailures: undefined }, { repositoryId: "app", number: 1, reason: "behind", now: new Date(w.h.clock.now).toISOString() });
     for (let outage = 0; outage < 12; outage += 1) {
@@ -448,15 +484,71 @@ describe("a merge of the base branch whose preparation keeps failing waits longe
       expect(github.syncFailures).toMatchObject({ count: 0, transient: outage + 1 });
       github = startWorkflowBranchSync(github, { repositoryId: "app", number: 1, reason: "behind", now: new Date(w.h.clock.now).toISOString() });
     }
-    const moved = { ...marked, branchSync: { ...marked.branchSync!, expectedHeadCommit: "d".repeat(40) } };
-    expect(endWorkflowBranchSync(moved, new Date(w.h.clock.now).toISOString(), { failed: "preparation" }).syncFailures).toMatchObject({ preparation: 1, count: 0 });
+  });
+
+  it("compatible with the brokers that run beside this one and with a rollback: after every failure and at the stop, the snapshot holds only the keys the schema on origin/mainline parses (its `syncFailures` is strict), and the count is on the workspace record", async () => {
+    // The keys of `syncFailures` as the schema on origin/mainline (and the one Cloud vendors) lists them.
+    const known = ["headSha", "count", "transient", "retryAfter"];
+    const fromGit = spawnSync("git", ["show", "origin/mainline:packages/contracts/src/task-workflow.ts"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    if (fromGit.status === 0) {
+      const block = /syncFailures: z\.object\(\{([\s\S]*?)\}\)\.strict\(\)/u.exec(fromGit.stdout)?.[1] ?? "";
+      expect([...block.matchAll(/^\s{4}(\w+): z\./gmu)].map((match) => match[1]), "the schema on origin/mainline lists these keys").toEqual(known);
+    }
+    const w = await releasedTask();
+    for (let attempt = 1; attempt <= PREPARATION_FAILURES_MAX; attempt += 1) {
+      const after = await dueAndFailed(w, "behind", attempt === 1 ? 0 : 5 * 2 ** (attempt - 2));
+      expect(Object.keys(after.syncFailures!).filter((key) => !known.includes(key)), `after failure ${String(attempt)}`).toEqual([]);
+      const stored = (await w.h.store.get(taskKey(TASK_ID)))!["workflow"] as { syncFailures: Record<string, unknown> };
+      expect(Object.keys(stored.syncFailures).filter((key) => !known.includes(key))).toEqual([]);
+      expect(await inARow(w)).toBe(attempt);
+    }
+    // Nothing else of the task row or the operation is new either: the operation's own note is a plain field older readers ignore.
+    expect(Object.keys((await taskNow(w)).workflow!.syncFailures!).sort()).toEqual(["count", "headSha"]);
+  });
+
+  it("the count is kept before the workflow is written, and the same failure is not counted again when that write is tried again", async () => {
+    const w = await releasedTask();
+    const { feedbackReview: _card, ...waiting } = (await taskNow(w)).workflow!;
+    void _card;
+    const due = startWorkflowBranchSync(waiting, { repositoryId: "app", number: 1, reason: "behind", now: new Date(w.h.clock.now).toISOString() });
+    await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("workflow", JSON.parse(JSON.stringify(due)) as JsonValue)] });
+    expect(await startRePrepare(w.h.deps, await taskNow(w), await workspaceNow(w))).toBe(true);
+    const operation = (await rePreparations(w)).at(-1)!;
+    const transact = w.h.store.transact.bind(w.h.store);
+    let broken = true;
+    (w.h.store as { transact: unknown }).transact = async (items: Array<{ kind: string; key?: { pk: string; sk: string } }>) => {
+      if (broken && items.some((item) => item.kind === "update" && item.key?.pk === taskKey(TASK_ID).pk && item.key.sk === taskKey(TASK_ID).sk)) { broken = false; throw new Error("store down"); }
+      return (transact as (value: unknown) => unknown)(items);
+    };
+    await fail(w, operation).catch(() => undefined);
+    expect(broken, "the write of the workflow failed once").toBe(false);
+    expect(await inARow(w), "counted before it").toBe(1);
+    expect((await taskNow(w)).workflow).toMatchObject({ state: "READY" });
+    expect((await taskNow(w)).workflow?.branchSync).toBeDefined();
+    await fail(w, operation);
+    expect((await taskNow(w)).workflow).toMatchObject({ state: "WAITING" });
+    expect(await inARow(w), "the same failure, counted once").toBe(1);
+  });
+
+  it("a failure counted once: the result of the same failed preparation sent again, or the sweep after it, does not count it again; a count that is lost only means more tries", async () => {
+    const w = await releasedTask();
+    await dueAndFailed(w, "behind", 0);
+    const failed = (await rePreparations(w)).at(-1)!;
+    await fail(w, failed);
+    await runDueDispatches(w.h.deps);
+    expect(await inARow(w)).toBe(1);
+    // The record is gone (or written by something that does not know it): the next failure counts from one.
+    await w.h.store.update({ key: workspaceKey(ORG, w.task.workspaceId), ops: [change.remove("rePrepareFailures")] });
+    const after = await dueAndFailed(w, "behind", 5);
+    expect(await inARow(w)).toBe(1);
+    expect(after).toMatchObject({ state: "WAITING", syncFailures: { count: 0 } });
   });
 
   it("a conflict round's merge whose preparation keeps failing blocks with the same words at the stop", async () => {
     const w = await releasedTask();
     let after = await dueAndFailed(w, "conflict", 0);
     for (let attempt = 2; attempt <= PREPARATION_FAILURES_MAX; attempt += 1) after = await dueAndFailed(w, "conflict", 5 * 2 ** (attempt - 2));
-    expect(after).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchSyncGiveUpMessage("other"), syncFailures: { count: SYNC_FAILURES_MAX, preparation: PREPARATION_FAILURES_MAX } });
+    expect(after).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchSyncGiveUpMessage("other"), syncFailures: { count: SYNC_FAILURES_MAX } });
   });
 });
 

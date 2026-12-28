@@ -594,25 +594,25 @@ describe("OP-SYNC 1226: a merge of the base whose end the workflow refuses", () 
 
 describe("Update now after Rovara gave up on a merge of the base (OP-FIX 1227)", () => {
   // The workflow after the stop, whatever stopped it: the merge failed twice for real, or its preparation failed PREPARATION_FAILURES_MAX times in a row. The task keeps waiting for its merge (quiet), the head is the one recorded.
-  const stops = [{ name: "the merge failed twice", failures: { count: SYNC_FAILURES_MAX } }, { name: "its preparation failed in a row", failures: { count: SYNC_FAILURES_MAX, preparation: PREPARATION_FAILURES_MAX } }] as const;
+  const stops = [{ name: "the merge failed twice", failed: "real" }, { name: "its preparation failed in a row (the snapshot holds the same as for a merge that failed)", failed: "preparation" }] as const;
 
-  it.each(stops)("$name: the press lets it try once more, a failure of that try stops it again, and the stop is not reopened until the person asks again", async ({ failures }) => {
+  it.each(stops)("$name: the press lets it try once more, a failure of that try stops it again, and the stop is not reopened until the person asks again", async ({ failed }) => {
     const w = await world("behind");
     const given = async (): Promise<void> => {
       const workflow = await w.workflow();
-      await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("workflow", JSON.parse(JSON.stringify(WorkflowSnapshotSchema.parse({ ...workflow, syncFailures: { headSha: w.pr.head, ...failures }, revision: workflow.revision + 1 }))) as never)] });
+      await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("workflow", JSON.parse(JSON.stringify(WorkflowSnapshotSchema.parse({ ...workflow, syncFailures: { headSha: w.pr.head, count: SYNC_FAILURES_MAX }, revision: workflow.revision + 1 }))) as never)] });
     };
     await given();
     await w.pass();
     expect((await w.workflow()).branchSync, "given up: nothing is tried on its own").toBeUndefined();
     expect(await w.lineOf(), "the line offers Update now").toMatchObject({ kind: "behind", updateNow: true });
     expect(await w.update()).toMatchObject({ status: 200, body: { status: "UPDATE_REQUESTED" } });
-    expect((await w.workflow()).syncFailures).toMatchObject({ count: SYNC_FAILURES_MAX - 1, ...(failures.count === undefined || !("preparation" in failures) ? {} : { preparation: PREPARATION_FAILURES_MAX - 1 }) });
+    expect((await w.workflow()).syncFailures).toEqual({ headSha: w.pr.head, count: SYNC_FAILURES_MAX - 1 });
     await w.pass();
     expect((await w.workflow()).branchSync, "the one more try starts").toMatchObject({ reason: "behind" });
     // Its end fails the same way: the stop stands again, and the ask that is still standing does not start another (no loop).
     const trying = await w.workflow();
-    const stopped = endWorkflowBranchSync(trying, new Date(w.clock.ms).toISOString(), { failed: "preparation" in failures ? "preparation" : "real" });
+    const stopped = endWorkflowBranchSync(trying, new Date(w.clock.ms).toISOString(), { failed, preparationInARow: PREPARATION_FAILURES_MAX });
     expect(stopped.syncFailures?.count).toBe(SYNC_FAILURES_MAX);
     await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("workflow", JSON.parse(JSON.stringify(stopped)) as never)] });
     for (let pass = 0; pass < 3; pass += 1) { w.clock.ms += 5 * MINUTE; await w.pass(); }

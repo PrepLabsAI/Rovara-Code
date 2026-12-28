@@ -64,7 +64,7 @@ import { blockStoppedStep } from "./stopped-step.js";
 import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
 import { isInstallPhase, startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
-import { noteRePrepareFailed, rePrepareFailed, rePreparing, REPREPARE_FAILED_TASK, RE_PREPARE_NO_HEAD, RE_PREPARE_NO_HEAD_TASK } from "./re-prepare.js";
+import { countRePrepareFailure, noteRePrepareFailed, rePrepareFailed, rePreparing, REPREPARE_FAILED_TASK, RE_PREPARE_NO_HEAD, RE_PREPARE_NO_HEAD_TASK } from "./re-prepare.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
 import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js"; import { decisionIndexSteps, decisionIndexStepsOfStep, notWrittenBy, peopleFenceMoved } from "./decision-index.js";
@@ -74,7 +74,7 @@ import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import type { PlanCritique } from "@agentx/contracts";
 import { planCriticBlock } from "../../rovara-code/critic.js";
-import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, setupNetworkBlockOf, stopOf, type SetupNetworkBlock, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
+import { PREPARATION_FAILURES_MAX, SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, setupNetworkBlockOf, stopOf, type SetupNetworkBlock, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
 import { legacyStopOfWords, planUnreadableStop, stepPauseOf, workflowStepStop } from "./step-stops.js";
 import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
 import { endSetupAgentTask } from "../environment/end.js";
@@ -897,7 +897,8 @@ async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string, given?
   const workspace = await readWorkspace(deps, fresh.workspaceId);
   if (workspace === undefined || !rePrepareFailed(workspace) || workspace.activeOperationId !== null) return false;
   const failed = given === undefined ? await failedRePreparationOf(deps, workspace) : given;
-  if (failed === undefined || failed.fence !== workspace.fence || failed.rePrepareFor !== workflow.revision) return false;
+  // A preparation an older broker started names no step: it was started for the revision the task was at when its failure was first noted (`noteRePrepareFailed` says the same).
+  if (failed === undefined || failed.fence !== workspace.fence || (failed.rePrepareFor ?? workspace.rePrepareFailedRevision ?? workflow.revision) !== workflow.revision) return false;
   const waiting = workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING" && workflow.feedbackReview?.status === "COLLECTING";
   if (!waiting && workflow.state !== "READY") return false;
   if (given === undefined) await noteRePrepareFailed(deps, fresh, failed);
@@ -905,7 +906,7 @@ async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string, given?
     const { failQueuedReview } = await import("../pr-feedback/recovery.js");
     return failQueuedReview(deps, fresh, REPREPARE_FAILED_TASK);
   }
-  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.branchSync !== undefined) return endBranchSyncAfterFailedRePrepare(deps, fresh, workflow);
+  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.branchSync !== undefined) return endBranchSyncAfterFailedRePrepare(deps, fresh, workflow, workspace, failed);
   const before = workflow.revision;
   await blockTaskWorkflow(deps, taskId, before, REPREPARE_FAILED_TASK);
   return (await readTask(deps, taskId))?.workflow?.revision !== before;
@@ -913,13 +914,14 @@ async function stopForFailedRePrepare(deps: TaskFlowDeps, taskId: string, given?
 
 /**
  * A merge of the base branch that was due when its preparation failed ends as a merge that did not run does: the task waits for the merge again, and the next try waits twice as long each time (5, 10, 20, 40 minutes). These
- * failures are counted apart (`syncFailures.preparation`), neither as the merge's own failures nor as GitHub's outages (which never stop). At `PREPARATION_FAILURES_MAX` in a row the task gives up in the merge's existing words
+ * failures are counted apart (`rePrepareFailures` on the workspace record, in a row for the head), neither as the merge's own failures nor as GitHub's outages (which never stop). At `PREPARATION_FAILURES_MAX` in a row the task gives up in the merge's existing words
  * ("Update it on GitHub", with the Update now press, which lets it try once more): a merge that was only to bring the branch up to date stops quietly, a conflict round's merge blocks the task with them, as they do there.
  */
-async function endBranchSyncAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<boolean> {
+async function endBranchSyncAfterFailedRePrepare(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, workspace: WorkspaceRecord, failed: OperationRecord): Promise<boolean> {
   const now = iso(deps);
   const marker = workflow.branchSync!;
-  const ended = endWorkflowBranchSync(workflow, now, { failed: "preparation" });
+  const inARow = await countRePrepareFailure(deps, workspace, marker.expectedHeadCommit, failed.id, PREPARATION_FAILURES_MAX);
+  const ended = endWorkflowBranchSync(workflow, now, { failed: "preparation", preparationInARow: inARow });
   if ((ended.syncFailures?.count ?? 0) < SYNC_FAILURES_MAX) return commitWorkflow(deps, task, ended);
   const message = branchSyncGiveUpMessage("other");
   const next = marker.reason === "conflict" ? blockWorkflowBranchSync(ended, { reason: message, now }) : ended;
