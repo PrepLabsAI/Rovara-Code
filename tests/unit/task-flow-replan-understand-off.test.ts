@@ -85,7 +85,7 @@ describe("a request for changes plans again", () => {
   it("the rows a send-back was for are stored beside the budget record, not in it", async () => {
     const w = await planWaiting(false);
     expect(await w.requestChanges(1, "Also return the build number")).toBe("STARTED");
-    const sentBack = { artifactType: "plan" as const, version: 2, keepIds: ["2"], moved: [{ id: "1.1", text: "x is added to a.py." }] };
+    const sentBack = { artifactType: "plan" as const, version: 2, keepIds: ["2"] };
     await w.finish(lastInvocation(w.h, w.machineId), { kind: "plan_again", prompt: "Fix it.", selfCheck: { artifactType: "plan", version: 2, used: 1 }, rowsSentBack: sentBack });
     const task = (await readTask(w.h.deps, w.taskId))!;
     expect(task.planRowsSentBack).toEqual(sentBack);

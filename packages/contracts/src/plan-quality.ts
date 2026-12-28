@@ -83,8 +83,8 @@ export const PLAN_QUALITY_CODES = [
   /**
    * REVIEW PER REQUIREMENT (complete retest 1214, fix 2): a claim that names code structure (a file, "uses strings.Fields", "delegates to", "`__all__` gains", "the comment is updated") is linked to a check that runs a test of the
    * code. A behaviour test does not check how the code is written, so the review fails that claim (W3, W4, W5, X5, X9). Such a claim is a design note or a fact read from the file, not a test-proved requirement. Shown on the card;
-   * the planner revises the plan once for it. Owner decision 1a (2026-12-14): the planner writes behaviour only, so this goes back BEFORE the owner sees the plan (revisable), and its one fix (move the requirement out: the file to
-   * filesChanged, the how beside the requirement it serves; nothing the request asked for is deleted, PLAN ROWS 1227) leaves no `claim-not-covered`, `claim-static-only` or `claim-names-path` behind.
+   * the planner revises the plan once for it. Owner decision 1a (2026-12-14): the planner writes behaviour only, so this goes back BEFORE the owner sees the plan (revisable), and its one fix (the row is rewritten as the behaviour a test asserts, or kept as a detail sub-claim that no check
+   * names; nothing is deleted, PLAN ROWS 1227) leaves no `claim-not-covered`, `claim-static-only` or `claim-names-path` behind.
    */
   "implementation-claim-test-linked",
   /**
@@ -110,18 +110,13 @@ export const PLAN_QUALITY_CODES = [
    */
   "placement-claim-mismapped",
   /**
-   * PLAN ROWS 1227 (A1): a requirement the planner tagged `detail` says ONLY where code goes (a named thing is added to, lives in, is exported from or goes after something, at a file path; nothing else: `purePlaceOf`), which no test shows. Sent
-   * back to move out of the requirements, never to be deleted: the file goes in `filesChanged`, the place beside the requirement it serves. A first plan only (a later plan follows the owner's comments, which may ask for the place). Revisable.
-   */
-  "structure-claim-not-requirement",
-  /**
-   * PLAN ROWS 1227 (A1, the exception): a row that says only where code goes names a path the person's own request names. It stays a requirement and must be checkable as one (a `placement` row of the file's path, or a behaviour row with a test).
-   * Revisable.
+   * PLAN ROWS 1227 (A1): a requirement the planner tagged `detail` names a file path the person's own request names. It stays a requirement and must be checkable as one (a `placement` row of the file's path, or a behaviour row with a test). A
+   * first plan only. Revisable. Nothing is ever sent back to be taken out of the claims.
    */
   "asked-place-not-placement",
   /**
-   * PLAN ROWS 1227 (B1): a requirement tagged `detail` says what the code does (a condition, a limit, a value, a refusal, text a person reads), not only where it goes. Such a row is never moved out of the requirements: a row that is not a
-   * requirement can never fail the change. Sent back to be tagged `behaviour` (or `file-text`) and to get a check. Revisable.
+   * PLAN ROWS 1227 (A1): a requirement tagged `detail` is a safety or access rule (never, a token, a refusal, a limit, an error) or the text of a document (a README line). A row that is not a requirement can never fail the change, so it is sent
+   * back to be tagged `behaviour` (or `file-text`) and to get a check. A first plan only. Revisable. Never moved out of the requirements.
    */
   "detail-claim-says-behaviour",
   /**
@@ -133,10 +128,6 @@ export const PLAN_QUALITY_CODES = [
    * PLAN ROWS 1227: a requirement sent back for `keep-claim-tagged-new` is gone from the revised plan. Nothing the person asked for may vanish through a send-back: the owner is told. Not revisable (the one revision is spent).
    */
   "keep-claim-dropped",
-  /**
-   * PLAN ROWS 1227: a requirement sent back to move out (`structure-claim-not-requirement`) is said nowhere in the revised plan (its file is in no claim, file list, note or check). The owner is told. Not revisable (the one revision is spent).
-   */
-  "moved-claim-gone",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -200,12 +191,10 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "requirement-kind-mismatch": true,
   "run-inclusion-claim-mismapped": true,
   "placement-claim-mismapped": true,
-  "structure-claim-not-requirement": true,
   "asked-place-not-placement": true,
   "detail-claim-says-behaviour": true,
   "keep-claim-tagged-new": true,
   "keep-claim-dropped": false,
-  "moved-claim-gone": false,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -460,25 +449,20 @@ function signUpSetupSentences(input: PlanQualityFindingInput): { owner: string; 
   };
 }
 
-/** PLAN ROWS 1227: the sentences of the five row checks, kept apart so `sentences` stays under the complexity limit. */
+/** PLAN ROWS 1227: the sentences of the row checks, kept apart so `sentences` stays under the complexity limit. */
 function rowSentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
   const ids = idList(input.claimIds);
   const words = claimWords(input.claimIds);
   switch (input.code) {
-    case "structure-claim-not-requirement":
-      return {
-        owner: `${words} says only where code goes, which no test can show. It moves out of the requirements to the plan's files and notes, and the place stays in the plan.`,
-        planner: `structure-claim-not-requirement: ${ids} says only where code goes. Take it out of claims and of every proves list, name the file in \`filesChanged\` and put the place in the \`note\` of a \`sketch\` evidence item on the requirement it serves. If the request or a later comment asks for this place in any words, keep it as a row that can be checked instead. Do not delete it.`,
-      };
     case "asked-place-not-placement":
       return {
         owner: `${words} names a place that the request itself names, so it stays a requirement that Rovara can check, and it is marked as a detail that nothing checks.`,
-        planner: `asked-place-not-placement: ${ids} says where code goes, and the request names that place. Keep it as a requirement and make it checkable: tag it "placement" with the exact file path and nothing else, or "behaviour" with a test. Do not delete it.`,
+        planner: `asked-place-not-placement: ${ids} is tagged "detail" and names a file the request names. Keep it as a requirement and make it checkable: tag it "placement" with the exact file path and nothing else, or "behaviour" with a test. Do not delete it.`,
       };
     case "detail-claim-says-behaviour":
       return {
-        owner: `${words} is marked as a detail but says what the code does (a condition, a limit, a value, a refusal or a text a person reads), so it stays a requirement with a check of its own.`,
-        planner: `detail-claim-says-behaviour: ${ids} is tagged "detail" but says what the code does, not only where it goes. Keep it, tag it "behaviour" (or "file-text" for the text of a file), and give it a check of its own. Do not delete it.`,
+        owner: `${words} is marked as a detail but is a safety or access rule, or the text of a document, so it stays a requirement with a check of its own.`,
+        planner: `detail-claim-says-behaviour: ${ids} is tagged "detail" but is a safety or access rule, or the text of a document. Keep it, tag it "behaviour" (or "file-text" for the text of a file), and give it a check of its own. Do not delete it.`,
       };
     case "keep-claim-tagged-new":
       return {
@@ -489,11 +473,6 @@ function rowSentences(input: PlanQualityFindingInput): { owner: string; planner:
       return {
         owner: `${words} was sent back to be marked as behaviour that stays the same, and the revised plan no longer has it. Look at the plan before approving: nothing that was asked for may be missing.`,
         planner: `keep-claim-dropped: ${ids} was sent back to be tagged "keep" and is gone from the plan. Put it back with its ID, tagged "keep".`,
-      };
-    case "moved-claim-gone":
-      return {
-        owner: `${words} was moved out of the requirements to the plan's files and notes, and the revised plan no longer names its file or its thing anywhere. Look at the plan before approving: nothing that was asked for may be missing.`,
-        planner: `moved-claim-gone: ${ids} was moved out of claims and is said nowhere in the plan. Name its file in \`filesChanged\` and its place in a \`sketch\` note.`,
       };
     default:
       throw new Error(`not a row check: ${input.code}`);
@@ -633,7 +612,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     case "implementation-claim-test-linked":
       return {
         owner: `${claimWords(input.claimIds)} says how the code is written, not what it does, but a test of the code's behaviour is planned as its proof. A behaviour test does not check how the code is written, so its review cannot pass it. The plan goes back to the planner to state behaviour only.`,
-        planner: `implementation-claim-test-linked: ${idList(input.claimIds)} states how the code is written (a file, a function or module used, a helper delegated to, an export list, a comment, where something sits) and a check that runs a test is named for it in proves. Requirements state behaviour only. Do not lose what it says: take it out of claims and of every proves list, name the file in \`filesChanged\` and put the rest in the \`note\` of a \`sketch\` evidence item on the requirement it serves. If it hides behaviour, or the request asks for it in any words, keep a requirement that states that behaviour on the test. Do not move it to a file check (that reads as static-only) and do not leave it with no check (that reads as not covered). If taking it out leaves its parent with no parts, link the parent to the test.`,
+        planner: `implementation-claim-test-linked: ${idList(input.claimIds)} states how the code is written (a file, a function or module used, a helper delegated to, an export list, a comment, where something sits) and a check that runs a test is named for it in proves. Requirements state behaviour only. Do not delete it and do not take it out of the claims. If it hides behaviour, rewrite it as the behaviour a test asserts and keep it on the test. If it only says how the code is written, tag it "detail", make it a sub-claim of the requirement it serves, and remove it from every proves list. Do not move it to a file check (that reads as static-only) and do not leave a requirement with no check (that reads as not covered).`,
       };
     case "structure-claim-test-linked":
       return {
@@ -655,12 +634,10 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
         owner: `${claimWords(input.claimIds)} says where a file goes, but the plan gives it a check or names no file path. Rovara shows where a file is from the change's own list of files, so the plan goes back to the planner.`,
         planner: `placement-claim-mismapped: ${idList(input.claimIds)} is tagged "placement". A placement claim names the exact file path from the repository root (for example "The tests are in test/clamp.test.js") and is proved only by the change's own list of files: remove it from every proves list, provesTests, page, signed-in, scenario and AI behaviour check, and name the path in its words. If it asks for more than where a file goes, it is not a placement: tag it as the kind its checks prove.`,
       };
-    case "structure-claim-not-requirement":
     case "asked-place-not-placement":
     case "keep-claim-tagged-new":
     case "detail-claim-says-behaviour":
     case "keep-claim-dropped":
-    case "moved-claim-gone":
       return rowSentences(input);
     case "proves-tests-missing":
       return {

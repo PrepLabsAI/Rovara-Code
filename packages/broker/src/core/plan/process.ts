@@ -111,12 +111,12 @@ interface AppFacts { appStarts: boolean; appPages: string[]; signUp?: boolean; /
 type RowFacts = { request?: string; firstPlan: boolean; rowsSentBack: ReturnType<typeof planRowsSentBackOf> };
 const rowFactsOf = (task: TaskRecord, at: { used: number; kind: PlanSelfCheckArtifactType; version: number }): RowFacts => ({
   ...(task.requestText === undefined ? {} : { request: task.requestText }), firstPlan: at.version === 1,
-  rowsSentBack: at.used > 0 ? planRowsSentBackOf(task.planRowsSentBack, at.kind, at.version) : { keepIds: [], moved: [] },
+  rowsSentBack: at.used > 0 ? planRowsSentBackOf(task.planRowsSentBack, at.kind, at.version) : { keepIds: [] },
 });
 type PlanNeeds = { docsOnly: boolean; request?: string; firstPlan?: boolean; rowsSentBack?: RowFacts["rowsSentBack"]; appStarts?: boolean; appPages?: string[]; signUp?: boolean; pageMeasures?: boolean; signedInMeasures?: boolean; verifiedTests?: Array<{ command: string; path: string }> };
 
 /** What the plan self-check rules need of the task: whether the change is documents only, and (rung 2) whether the project's app starts, which makes a page requirement with no page check worth a warning. */
-const needsOf = (docsOnly: boolean, app: AppFacts, rows: RowFacts): PlanNeeds => ({ docsOnly, ...(rows.request === undefined || rows.request.trim() === "" ? {} : { request: rows.request }), firstPlan: rows.firstPlan, ...(rows.rowsSentBack.keepIds.length + rows.rowsSentBack.moved.length === 0 ? {} : { rowsSentBack: rows.rowsSentBack }), ...(app.appStarts ? { appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}), ...(app.signUp === true ? { signUp: true } : {}) } : {}), pageMeasures: app.appStarts && app.pageMeasures === true, signedInMeasures: app.appStarts && app.signedInMeasures === true, ...(app.verifiedTests === undefined || app.verifiedTests.length === 0 ? {} : { verifiedTests: app.verifiedTests }) });
+const needsOf = (docsOnly: boolean, app: AppFacts, rows: RowFacts): PlanNeeds => ({ docsOnly, ...(rows.request === undefined || rows.request.trim() === "" ? {} : { request: rows.request }), firstPlan: rows.firstPlan, ...(rows.rowsSentBack.keepIds.length === 0 ? {} : { rowsSentBack: rows.rowsSentBack }), ...(app.appStarts ? { appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}), ...(app.signUp === true ? { signUp: true } : {}) } : {}), pageMeasures: app.appStarts && app.pageMeasures === true, signedInMeasures: app.appStarts && app.signedInMeasures === true, ...(app.verifiedTests === undefined || app.verifiedTests.length === 0 ? {} : { verifiedTests: app.verifiedTests }) });
 
 /** Whether the app is known to start and which pages it has, asked only for a coding plan that is being checked. */
 async function appFactsToCheck(deps: TaskFlowDeps, task: TaskRecord, run: { kind: string; selfCheckOn: boolean }): Promise<AppFacts> {
@@ -149,7 +149,7 @@ export async function processPlanAnswer(
   // A revision asked for a plan that parsed carries that plan's readable checks: if the revision's own cannot be read they are put back (`withEarlierChecks`), never lost.
   const askAgain = (prompt: string, lastReadable?: PlanSelfCheckState["lastReadable"], sentBack?: RowsSentBack): StepOutcome => ({
     kind: "plan_again", prompt, selfCheck: revisionState(kind, version, used, lastReadable, workflow.revision),
-    ...(sentBack === undefined || sentBack.keepIds.length + sentBack.moved.length === 0 ? {} : { rowsSentBack: { artifactType: kind, version, ...sentBack } }),
+    ...(sentBack === undefined || sentBack.keepIds.length === 0 ? {} : { rowsSentBack: { artifactType: kind, version, ...sentBack } }),
   });
   const unreadable = (errors: string[]): StepOutcome => revisionLeft
     ? askAgain(planUnreadablePrompt(errors))
@@ -180,7 +180,7 @@ export async function processPlanAnswer(
   // Why the rules did not run, when they did not: kept in the record as "not checked". A plan whose `checks` member was not read (a task with no check policy) cannot be judged: every claim would look unproved.
   // Rung 2: whether the project's app is known to start (the planner was asked for page checks exactly then).
   const app = await appFactsToCheck(deps, task, { kind, selfCheckOn });
-  // PLAN ROWS 1227: the request is read for rows the person asked for; rows are moved only out of a first plan (a plan written after the owner's comments may keep a place on purpose), and what a send-back asked is remembered for the revision.
+  // PLAN ROWS 1227: the request is read for rows the person asked for; detail rows are read in a first plan only (a plan written after the owner's comments may keep anything on purpose), and the rows a send-back asked to tag keep are remembered for the revision.
   const rowFacts = rowFactsOf(task, { used, kind, version });
   let skipped: PlanSelfCheckSkipReason | undefined = !selfCheckOn ? "disabled" : kind !== "plan" ? "not-a-coding-plan" : read.plan.checks === undefined ? "checks-not-read" : undefined;
   if (skipped === undefined) {
@@ -204,7 +204,7 @@ export async function processPlanAnswer(
     }
     // Every Code planner is asked for the plan-quality members (the prompt carries the guidance), so every revisable finding counts.
     const revisable = autoRevisableFindings(findings, true);
-    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), checksToKeep(plan), rowsSentBackOf(revisable, plan));
+    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), checksToKeep(plan), rowsSentBackOf(revisable));
     // The one revision is spent (or there is nothing to revise): a check Rovara wrote and then flagged is Rovara's mistake, never the person's to judge. It is dropped here, before the person is asked, and said so in plain words.
     ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, needsOf(planDocsOnly(workflow, plan, iso(deps)), app, rowFacts)));
   }

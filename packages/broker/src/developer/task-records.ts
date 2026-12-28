@@ -96,7 +96,7 @@ closedAt?: string;
   autofixAsk?: AutoFixAsk;
   /** Plan self-check: which document version the automatic revision budget is for, and how much is spent (see plan-self-check.ts). */
   planSelfCheck?: PlanSelfCheckState;
-  /** PLAN ROWS 1227: what the automatic revision of one plan version was sent back for (rows to tag "keep", rows moved out), so the revised plan can be read for any that is gone. Its own attribute: a server that does not know it never reads it. */
+  /** PLAN ROWS 1227: what the automatic revision of one plan version was sent back for (the rows to tag "keep"), so the revised plan can be read for any that is gone. Its own attribute: a server that does not know it never reads it. */
   planRowsSentBack?: PlanRowsSentBack;
   /** T7c: the coding plan the task is holding back while its must-not-change checks run on the current app; the plan is not yet submitted, so there is nothing to approve. */
   planGrounding?: PlanGroundingHold;

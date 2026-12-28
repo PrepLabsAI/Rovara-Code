@@ -46,21 +46,20 @@ export function planRevisionChecks(state: unknown, artifactType: PlanSelfCheckAr
 }
 
 /**
- * PLAN ROWS 1227: what the automatic revision of one document version was sent back for (the rows to tag "keep" by ID, the rows to move by ID and text), kept in its OWN attribute of the task (`planRowsSentBack`), never in the budget record above:
+ * PLAN ROWS 1227: what the automatic revision of one document version was sent back for (the rows to tag "keep", by ID), kept in its OWN attribute of the task (`planRowsSentBack`), never in the budget record above:
  * that record is strict, so a server that does not know a member of it would reject the whole budget (revisions read as 0, the kept checks lost). A server that does not know this attribute never reads it.
  */
 export const PlanRowsSentBackSchema = z.object({
   artifactType: z.enum(ARTIFACT_TYPES),
   version: z.number().int().min(1).max(1_000),
   keepIds: z.array(z.string().min(1).max(60)).max(32),
-  moved: z.array(z.object({ id: z.string().min(1).max(60), text: z.string().max(220) }).strict()).max(16),
 }).strict();
 export type PlanRowsSentBack = z.infer<typeof PlanRowsSentBackSchema>;
 
 /** The rows the automatic revision of the version being written was sent back for (none for a record of another version, or one that cannot be read). */
-export function planRowsSentBackOf(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): { keepIds: string[]; moved: Array<{ id: string; text: string }> } {
+export function planRowsSentBackOf(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): { keepIds: string[] } {
   const parsed = PlanRowsSentBackSchema.safeParse(state);
-  return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? { keepIds: [...parsed.data.keepIds], moved: parsed.data.moved.map((row) => ({ ...row })) } : { keepIds: [], moved: [] };
+  return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? { keepIds: [...parsed.data.keepIds] } : { keepIds: [] };
 }
 
 /** The automatic revisions already spent on the version being written. A budget for another version (or none) is unspent. */

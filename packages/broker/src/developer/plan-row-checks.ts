@@ -1,13 +1,13 @@
-// PLAN ROWS 1227: deterministic plan checks about rows that no test can ever prove. Pure functions of the parsed plan and the person's request; no model call. Findings carry fixed codes and IDs (`planQualityFinding`); nothing here echoes model text.
+// PLAN ROWS 1227: deterministic plan checks about rows that no test can ever prove. Pure functions of the parsed plan and the person's request; no model call. Findings carry fixed codes and IDs (`planQualityFinding`); nothing here echoes m
 //
-//   A1  `structure-claim-not-requirement`, `asked-place-not-placement`: a row the planner tagged `detail` that says ONLY where code goes (`purePlaceOf`: an allow list of shapes, never a word floor) moves to the plan's files and notes. When the request
-//       names that place, it stays a requirement and must be checkable. `detail-claim-says-behaviour`: a detail row that says what the code does is never moved: it is kept, tagged behaviour, and given a check. Unsure is never moved.
+//   A1  `asked-place-not-placement`: a row the planner tagged `detail` that names a file the person's own request names stays a requirement and must be checkable. `detail-claim-says-behaviour`: a detail row that is a safety or access rule, or the
+//       text of a document, is kept, tagged behaviour (or file-text) and given a check. Both are for the first plan of a task only. Nothing is ever sent back to be taken out of the claims.
 //   C2  `keep-claim-tagged-new`: a row that says behaviour still holds but is tagged `behaviour` is sent back to be tagged `keep`.
-//   Memory: the rows a revision was sent back for are remembered (ids, and the text of a moved row); `keep-claim-dropped` and `moved-claim-gone` tell the person when the revised plan no longer says one anywhere.
+//   Memory: the rows a revision was sent back to be tagged `keep` are remembered (ids); `keep-claim-dropped` tells the person when the revised plan no longer has one.
 //
-// The planner's own tag is the signal for every check here, never a word list over all rows. No send-back line asks for a deletion.
+// The planner's own tag is the signal for every check here, never a word list over all rows. No send-back line asks for a deletion or for a row to leave the claims.
 import { asksForNewBehaviour, placementPathsOf, planQualityFinding, type PlanClaim, type PlanDocument, type PlanQualityFinding } from "@agentx/contracts";
-import { detailSafetyFloor, isImplementationDetail } from "../core/proof/proof-table.js";
+import { detailSafetyFloor } from "../core/proof/proof-table.js";
 
 const CLAIM_FINDING_IDS_MAX = 32;
 
@@ -61,91 +61,38 @@ export function requestAsksFor(request: string | undefined, rowText: string): bo
   return row.length >= 4 && row.filter((word) => asked.has(word)).length / row.length >= 0.75;
 }
 
-// The allow list. A row is "purely about place" only when its whole sentence is one of these shapes, with a file path in it and nothing beside: a named thing is added to / lives in / is exported from / goes after something at a path.
-const PATH_MARK = "\u0001";
-const WORD = "[A-Za-z_][\\w.$-]*";
-const NAME_SLOT = `(?:the |a |an )?(?:new )?(${WORD}(?: ${WORD}){0,2})(?: (?:function|method|class|helper|handler|route|test|tests|module|file))?`;
-const PATH = `${PATH_MARK}(?: and ${PATH_MARK})*`;
-const WHERE = `(?:the )?(?:existing |new )?(?:file |module |package |class )?${PATH}`;
-const NEXT_TO = `(?: (?:after|beside|next to) (?:the )?${WORD}(?: (?:function|method|class|test))?(?: and ${WORD})?)?`;
-const PURE_PLACE: readonly RegExp[] = [
-  new RegExp(`^${NAME_SLOT} (?:is|are) (?:added|defined|exported|put|placed|created|declared|written|appended|added and exported|defined and exported) (?:to|in|into|at|inside|from) ${WHERE}${NEXT_TO}$`, "iu"),
-  new RegExp(`^${NAME_SLOT} (?:go|goes|live|lives|sit|sits) (?:in|into|at) (?:a |the )?(?:new |existing )?(?:test )?(?:file|module|class)?,? ?${PATH}$`, "iu"),
-  new RegExp(`^${NAME_SLOT} (?:is|are) (?:a |an )?(?:plain |simple |new )?(?:handler|function|method|class|module|helper|file) (?:in|at) ${PATH}$`, "iu"),
-];
-/** A second statement beside the place: a condition, a refusal, a limit, something the code does. Any of these anywhere in the sentence ends the reading as pure place. */
-const SECOND_STATEMENT = /\b(?:never|only|not|no|nothing|none|nowhere|neither|nor|cannot|\w+n['\u2019]t|must|should|when|if|unless|except|always|every|each|all|so|because|then|than|uses?|using|calls?|returns?|sends?|logs?|checks?|reads?|writes?|opens?|refuses?|rejects?|tolerates?|ignores?|throws?|raises?|handles?|catches|instead|also|still|without|before)\b/iu;
-
-/** What a purely-about-place row names: its file paths, the thing placed (its subject), the names it is placed beside, and the placing words it uses (export, import, register). Undefined when the row is anything else, or when the project's own reading does not take it for a detail either. */
-export interface PurePlace { paths: string[]; subject: string | undefined; neighbours: string[]; cues: string[] }
-const NEIGHBOUR = /\b(?:after|beside|next to) (?:the )?([A-Za-z_][\w.$-]*)(?: (?:function|method|class|test))?(?: and ([A-Za-z_][\w.$-]*))?/iu;
-const PLACING_CUE = /\b(export|import|register)(?:s|ed)?\b/giu;
-
-export function purePlaceOf(claim: Pick<PlanClaim, "text" | "children">): PurePlace | undefined {
-  if ((claim.children ?? []).length > 0 || claim.text.length > 220) return undefined;
-  const paths = filePathsIn(claim.text);
-  if (paths.length === 0 || paths.length > 2 || SECOND_STATEMENT.test(claim.text) || !isImplementationDetail({ id: "x", text: claim.text }, false)) return undefined;
-  let sentence = claim.text.trim().replace(/[.]+$/u, "");
-  for (const path of [...paths].sort((a, b) => b.length - a.length)) sentence = sentence.split(path).join(PATH_MARK);
-  for (const shape of PURE_PLACE) {
-    const match = shape.exec(sentence);
-    if (match === null) continue;
-    const next = NEIGHBOUR.exec(sentence);
-    return { paths, subject: (match[1] ?? "").split(" ")[0], neighbours: [next?.[1], next?.[2]].flatMap((name) => (name === undefined ? [] : [name])), cues: [...new Set([...sentence.matchAll(PLACING_CUE)].map((cue) => (cue[1] ?? "").toLowerCase()))] };
-  }
-  return undefined;
-}
-
 /**
- * Whether the request asks for the place a purely-about-place row says, in words that name no path: it uses the same placing word ("export it from the package entry", "register the route"), or it names a thing the row places the new
- * thing beside ("after `mean`"). Reading goes toward "asked", which only ever keeps a row: the request may ask for a place in any words, and a row that cannot be told from one is never moved.
+ * A detail row that is NOT a plain statement of where code goes: it is a safety or access rule (a row `detailSafetyFloor` fails: never, token, refuses, limit, error ...) or the text of a document (a line, a section, a mention in a README).
+ * Such a row is a requirement a test or a file check can show, so it is told to stay one, tagged `behaviour` or `file-text`. A row about a test, and every row this does not read, is left as it is.
  */
-function requestAsksForPlace(request: string | undefined, place: PurePlace): boolean {
-  if (request === undefined || request.trim() === "") return false;
-  return place.cues.some((cue) => new RegExp(`\\b${cue}`, "iu").test(request)) || place.neighbours.some((name) => hasToken(request, name, "iu"));
-}
-
-/**
- * Positive evidence that a detail row says what the code does: a verb of doing (a condition, a refusal, a limit, a thing sent or returned), or the text of a document (a line, a section, a mention in a README). Only these rows are told to stay a
- * requirement. A row about a test (its setup, its file, what it reads back) is a detail of the test, and a row the project's own reading does not take for a detail may still be one: both are left as they are (unsure is never told either).
- */
-const SAYS_BEHAVIOUR = /\b(?:never|only|must|refuses|rejects|denies|logs|tolerates|ignores|skips|unless|except|at\s+most|at\s+least|instead\s+of|returns|answers|throws|raises|sends|checks|verif(?:y|ies)|validat(?:e|es)|opens|blocks|allows|permits)\b/iu;
 const SAYS_FILE_TEXT = /(?:\.(?:md|txt|rst)\b|\breadme\b|\bdocstring\b)[^.]*\b(?:line|section|heading|mention|sentence|paragraph|bullet|text|table)\b/iu;
 const ABOUT_TESTS = /\btests?\b|\bunit-?tests?\b|\bspecs?\b|(?:^|[\s/])tests?\/|[._-]tests?\b|\b[A-Z]\w*Tests?\b/u;
-const saysWhatCodeDoes = (text: string): boolean => !ABOUT_TESTS.test(text) && (SAYS_BEHAVIOUR.test(text) || SAYS_FILE_TEXT.test(text) || !detailSafetyFloor({ id: "x", text }));
+const saysWhatCodeDoes = (text: string): boolean => !ABOUT_TESTS.test(text) && (SAYS_FILE_TEXT.test(text) || !detailSafetyFloor({ id: "x", text }));
 
-/** What `detailRowsOf` finds, by claim ID in plan order: the rows to move, the rows the request names, the rows that say what the code does. */
-export interface DetailRows { moved: string[]; asked: string[]; says: string[] }
+/** What `detailRowsOf` finds, by claim ID in plan order: the rows the request names the place of, and the rows that say a safety rule or a document's text. */
+export interface DetailRows { asked: string[]; says: string[] }
 
 /**
- * The rows the planner tagged `detail` (leaves only). A row purely about place is moved, or kept and made checkable when the request names the place; any other detail row that says what the code does (`saysWhatCodeDoes`) is told to stay a
- * requirement. Everything else is left as it is: unsure is never moved. `placeRows` is false for a plan that is not the first version (a later plan follows the owner's comments, which may ask for the place in any words): nothing is moved out of it.
+ * The rows the planner tagged `detail` (leaves only) of a task's FIRST plan (a later plan follows the owner's comments, which may ask for anything: nothing is read in it). A row that says a safety rule or a document's text goes to `says`; else
+ * a row naming a file the request names goes to `asked`. Rows another finding names (`skip`) are left to that finding.
  */
-export function detailRowsOf(plan: PlanDocument, request: string | undefined, options: { skip?: ReadonlySet<string>; placeRows?: boolean } = {}): DetailRows {
-  const found: DetailRows = { moved: [], asked: [], says: [] };
+export function detailRowsOf(plan: PlanDocument, request: string | undefined, options: { skip?: ReadonlySet<string>; firstPlan?: boolean } = {}): DetailRows {
+  const found: DetailRows = { asked: [], says: [] };
+  if (options.firstPlan === false) return found;
   for (const claim of flatClaims(plan.claims)) {
     if (claim.kind !== "detail" || (claim.children ?? []).length > 0 || options.skip?.has(claim.id) === true) continue;
-    const where = placeRowOf(claim, request, options.placeRows !== false);
-    if (where === "none" && saysWhatCodeDoes(claim.text)) found.says.push(claim.id);
-    else if (where === "moved" || where === "asked") found[where].push(claim.id);
+    if (saysWhatCodeDoes(claim.text)) found.says.push(claim.id);
+    else if (filePathsIn(claim.text).length > 0 && requestAsksFor(request, claim.text)) found.asked.push(claim.id);
   }
   return found;
 }
 
-/** What a leaf detail row is as a place: `moved` (purely place, not asked), `asked` (purely place, the request asks for it in any words), `kept` (purely place, but nothing is moved from this plan), or `none` (not purely place). */
-function placeRowOf(claim: PlanClaim, request: string | undefined, placeRows: boolean): "moved" | "asked" | "kept" | "none" {
-  const place = purePlaceOf(claim);
-  if (place === undefined) return "none";
-  if (!placeRows) return "kept";
-  return requestAsksFor(request, claim.text) || requestAsksForPlace(request, place) ? "asked" : "moved";
-}
-
-/** `structure-claim-not-requirement`, `asked-place-not-placement` and `detail-claim-says-behaviour` (A1). None asks for a deletion. */
-export function detailRowFindings(plan: PlanDocument, request: string | undefined, options: { skip?: ReadonlySet<string>; placeRows?: boolean } = {}): PlanQualityFinding[] {
-  const { moved, asked, says } = detailRowsOf(plan, request, options);
-  const finding = (code: "structure-claim-not-requirement" | "asked-place-not-placement" | "detail-claim-says-behaviour", ids: string[]): PlanQualityFinding[] => (ids.length === 0 ? [] : [planQualityFinding({ code, claimIds: ids.slice(0, CLAIM_FINDING_IDS_MAX) })]);
+/** `asked-place-not-placement` and `detail-claim-says-behaviour` (A1). Neither asks for a deletion or for a row to leave the claims. */
+export function detailRowFindings(plan: PlanDocument, request: string | undefined, options: { skip?: ReadonlySet<string>; firstPlan?: boolean } = {}): PlanQualityFinding[] {
+  const { asked, says } = detailRowsOf(plan, request, options);
+  const finding = (code: "asked-place-not-placement" | "detail-claim-says-behaviour", ids: string[]): PlanQualityFinding[] => (ids.length === 0 ? [] : [planQualityFinding({ code, claimIds: ids.slice(0, CLAIM_FINDING_IDS_MAX) })]);
   // A planner whose parser does not know the placement kind never receives the asked-place line (the delivery takes it out, `withoutNewRequirementKindsText`): such a row keeps the reading it has today.
-  return [...finding("structure-claim-not-requirement", moved), ...finding("asked-place-not-placement", asked), ...finding("detail-claim-says-behaviour", says)];
+  return [...finding("asked-place-not-placement", asked), ...finding("detail-claim-says-behaviour", says)];
 }
 
 // ---- C2: "still / keeps / as before" is a keep, not new behaviour
@@ -166,56 +113,17 @@ export function keepTaggedNewFindings(plan: PlanDocument): PlanQualityFinding[] 
 
 // ---- the memory of what a revision was sent back for
 
-/** What a revision was sent back for and must not lose: the rows to tag "keep" (by ID) and the rows to move (ID and text, so the revised plan can be read for what they said). */
-export interface RowsSentBack { keepIds: string[]; moved: Array<{ id: string; text: string }> }
-const MOVED_TEXT_MAX_CHARS = 220;
-const MOVED_ROWS_MAX = 16;
+/** What a revision was sent back to tag "keep": the rows' IDs. */
+export interface RowsSentBack { keepIds: string[] }
 
-/** The rows the findings of a send-back ask to be retagged or moved, read from the plan that was sent back. */
-export function rowsSentBackOf(findings: readonly PlanQualityFinding[], plan: PlanDocument): RowsSentBack {
-  const byId = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim]));
-  const ids = (code: string): string[] => findings.filter((finding) => finding.code === code).flatMap((finding) => finding.claimIds ?? []);
-  return {
-    keepIds: ids("keep-claim-tagged-new").slice(0, 32),
-    moved: ids("structure-claim-not-requirement").flatMap((id) => (byId.has(id) ? [{ id, text: (byId.get(id)?.text ?? "").slice(0, MOVED_TEXT_MAX_CHARS) }] : [])).slice(0, MOVED_ROWS_MAX),
-  };
-}
+/** The rows the findings of a send-back ask to be tagged "keep". */
+export const rowsSentBackOf = (findings: readonly PlanQualityFinding[]): RowsSentBack => ({
+  keepIds: findings.filter((finding) => finding.code === "keep-claim-tagged-new").flatMap((finding) => finding.claimIds ?? []).slice(0, 32),
+});
 
 /** `keep-claim-dropped`: a row that was sent back for `keep-claim-tagged-new` is no longer in the plan (by its ID, which the planner is told to keep). */
 export function keepDroppedFindings(plan: PlanDocument, keepIds: readonly string[]): PlanQualityFinding[] {
   const present = new Set(flatClaims(plan.claims).map((claim) => claim.id));
   const gone = keepIds.filter((id) => !present.has(id));
   return gone.length === 0 ? [] : [planQualityFinding({ code: "keep-claim-dropped", claimIds: gone.slice(0, CLAIM_FINDING_IDS_MAX) })];
-}
-
-/** Every word the plan says about the change, except what is only the request told back: the title, the `why` (it quotes the request) and a `quote` item of evidence. */
-export function planBodyText(plan: PlanDocument): string {
-  const out: string[] = [];
-  const walk = (value: unknown): void => {
-    if (typeof value === "string") out.push(value);
-    else if (Array.isArray(value)) value.forEach(walk);
-    else if (typeof value === "object" && value !== null) {
-      const record = value as Record<string, unknown>;
-      if (record["kind"] === "quote") return;
-      Object.values(record).forEach(walk);
-    }
-  };
-  walk({ ...plan, why: undefined, title: undefined });
-  return out.join("\n");
-}
-
-const GENERIC_SUBJECTS = new Set(["tests", "test", "cases", "case", "the", "new", "a", "an"]);
-
-/** `moved-claim-gone`: a row that was moved out of the requirements is said nowhere in the revised plan: neither one of its files nor the thing it placed appears in the plan's own text (`planBodyText`). */
-export function movedGoneFindings(plan: PlanDocument, moved: ReadonlyArray<{ id: string; text: string }>): PlanQualityFinding[] {
-  const body = planBodyText(plan);
-  const says = (path: string): boolean => body.includes(path) || hasToken(body, path.slice(path.lastIndexOf("/") + 1));
-  const gone = moved.filter((row) => {
-    const place = purePlaceOf({ text: row.text });
-    const paths = place?.paths ?? filePathsIn(row.text);
-    const subject = place?.subject;
-    const subjectSaid = subject !== undefined && subject.length >= 4 && !GENERIC_SUBJECTS.has(subject.toLowerCase()) && hasToken(body, subject, "iu");
-    return !paths.some(says) && !subjectSaid;
-  }).map((row) => row.id);
-  return gone.length === 0 ? [] : [planQualityFinding({ code: "moved-claim-gone", claimIds: gone.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }

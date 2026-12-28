@@ -117,8 +117,8 @@ describe("the finding cannot loop", () => {
       });
       const fixed = { ...doc, claims: retag(doc.claims, true) };
       expect(flaggedIds(fixed), `seed ${seed}`).toEqual([]);
-      // PLAN ROWS 1227: a detail row is sent back to be MOVED (structure-claim-not-requirement, asked-place-not-placement), which no kind rule reads: it is not a retag problem, and once the row is out of the claims no kind finding names it.
-      const after = pairsOf(planQualityFindings(fixed, { kind: "plan" })).filter((pair) => !before.has(pair) && !/^(?:structure-claim-not-requirement|asked-place-not-placement):/u.test(pair));
+      // PLAN ROWS 1227: a detail row that names the request's file or says a safety rule is sent back to be KEPT and checked (asked-place-not-placement, detail-claim-says-behaviour), which no kind rule reads: it is not a retag problem.
+      const after = pairsOf(planQualityFindings(fixed, { kind: "plan" })).filter((pair) => !before.has(pair) && !/^(?:asked-place-not-placement|detail-claim-says-behaviour):/u.test(pair));
       expect(after, `seed ${seed}: a retag raised another finding`).toEqual([]);
     }
   });
