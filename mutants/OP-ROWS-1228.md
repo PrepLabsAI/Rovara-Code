@@ -15,6 +15,10 @@ Run against `tests/unit/outside-plan-card-list-1228.test.ts`.
 | R7 | `plannedPathsOf` | the plan's cited evidence counts as planned | killed |
 | R8 | `outsidePlanCodeFiles` | the previous path of a rename is not matched against patterns | equivalent (only the new path is ever named), so the code that did it was removed |
 | R9 | `outsidePlanCodeFiles` | the change is never several repositories | killed |
+| R10 | `globOf` | `*` crosses folders | killed after a test with a deeper folder was added |
+| R11 | `globOf` | the pattern is not tied to the start of the path | killed after a test was added |
+| R12 | `globOf` | the pattern is not tied to the end of the path | killed after a test was added |
+| R13 | `plannedPathsOf` | the files the request and Understand name are dropped | killed after a test was added |
 
 ## Item 2: a keep row from a Gradle or Maven report
 

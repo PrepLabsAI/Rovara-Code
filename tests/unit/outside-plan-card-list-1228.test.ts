@@ -71,6 +71,15 @@ describe("the plan's files are the card's list, read per repository", () => {
     expect(await outside([{ path: "src/a.ts", repository: "demo" }, { path: "src/b.ts", repository: "demo" }, { path: "src/c.ts", repository: "demo" }])).toEqual(["src/c.ts"]);
   });
 
+  it("a file the request or Understand's reading names is planned too, and only that file", async () => {
+    structured({ filesChanged: ["repo/demo/src/a.ts"] });
+    const changed = { files: ["src/a.ts", "src/asked.ts", "src/understood.ts", "src/extra.ts"].map((path) => ({ path, repository: "demo" })) };
+    const asked = { requestText: "Please also fix src/asked.ts." } as never;
+    expect(await outsidePlanFilesOfBuild(deps, asked, workflow, changed)).toEqual(["src/understood.ts", "src/extra.ts"]);
+    const understood = { artifacts: [artifact], flow: undefined, intent: { assessment: { kind: "ready", restatement: "Fix src/understood.ts.", assumptions: [] } } } as never;
+    expect(await outsidePlanFilesOfBuild(deps, asked, understood, changed)).toEqual(["src/extra.ts"]);
+  });
+
   it("a plan that cannot be read says nothing (never guessed)", async () => {
     answers.loaded = undefined;
     expect(await outside([{ path: "src/a.ts" }])).toBeUndefined();
@@ -89,6 +98,16 @@ describe("what a plan covers", () => {
   it("a folder entry covers everything under it, a glob covers what it matches, a manifest covers its lock file", () => {
     expect(outsidePlanCodeFiles(planned, files("src/lib/deep/x.py", "src/app/y.ts", "package-lock.json"), false)).toEqual([]);
     expect(outsidePlanCodeFiles(planned, files("src/app/y.js", "docs/z.py"), false)).toEqual(["src/app/y.js", "docs/z.py"]);
+  });
+
+  it("one `*` stays inside its folder: a file in a deeper folder is still named", () => {
+    expect(outsidePlanCodeFiles(["repo/demo/src/*.ts"], files("src/a.ts", "src/deep/b.ts"), false)).toEqual(["src/deep/b.ts"]);
+    expect(outsidePlanCodeFiles(["repo/demo/packages/*/index.ts"], files("packages/web/index.ts", "packages/web/src/index.ts"), false)).toEqual(["packages/web/src/index.ts"]);
+  });
+
+  it("a glob matches the whole path, never a part of it: a longer path on either side is still named", () => {
+    expect(outsidePlanCodeFiles(["repo/demo/src/*.ts"], files("src/a.ts", "other/src/a.ts"), false)).toEqual(["other/src/a.ts"]);
+    expect(outsidePlanCodeFiles(["repo/demo/src/*.ts"], files("src/a.ts", "src/a.tsx"), false)).toEqual(["src/a.tsx"]);
   });
 
   it("a glob of nothing but wildcards covers nothing", () => {
