@@ -290,7 +290,7 @@ describe("a grown change on the normal flow (no steps skipped)", () => {
     // A reviewer outage that is still asked again says it could not run, and why, never "is running" (beta 2026-12-01).
     expect(growthOwedOf(withChecks([attempt("0 findings, 0 must be fixed; did not run (unavailable); runs=1")]), items)).toMatchObject({ state: "reviewing", couldNotRun: true, words: GROWTH_WORDS.retrying("standard", GROWTH_WORDS.why["reviewer"]!) });
     expect(growthOwedOf(withChecks([attempt("0 findings, 0 must be fixed; did not run (unsupported); runs=1")]), items)).toMatchObject({ state: "needs_you", words: GROWTH_WORDS.unsupported("standard"), next: GROWTH_WORDS.nextUnsupported });
-    expect(growthOwedOf(withChecks([attempt("0 findings, 0 must be fixed; did not run (malformed)")]), items)).toMatchObject({ state: "needs_you", words: GROWTH_WORDS.couldNotRun("standard") });
+    expect(growthOwedOf(withChecks([attempt("0 findings, 0 must be fixed; did not run (malformed)")]), items)).toMatchObject({ state: "needs_you", words: GROWTH_WORDS.couldNotRun("standard", GROWTH_WORDS.why["unreadable"]), reason: GROWTH_WORDS.short.unreadable("standard"), next: GROWTH_WORDS.nextRetry });
     // An attempt on another head says nothing about this one.
     expect(growthOwedOf(withChecks([`check review level=standard head=${"b".repeat(40)} 0 findings, 0 must be fixed; did not run (malformed)`]), items)).toMatchObject({ state: "reviewing" });
   });

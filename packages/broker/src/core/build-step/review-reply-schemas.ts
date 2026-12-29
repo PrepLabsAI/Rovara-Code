@@ -1,7 +1,7 @@
-// THE SHAPE OF A REVIEWER'S REPLY, as a JSON schema a Claude model can be held to (OP 1228, step 2). Only the test review's and the kind review's replies have one. The schema is the format the prompt already asks for (`testReviewPrompt`,
-// `kindReviewPrompt`), key for key and in the prompt's order; it adds nothing to it and takes nothing out that the readers accept.
+// THE SHAPE OF A REVIEWER'S REPLY, as a JSON schema a Claude model can be held to (OP 1228, step 2). The test review's, the kind review's and the grown tier's code and security reviews' (OP 1229) replies have one. The schema is the format the prompt already asks for (`testReviewPrompt`,
+// `kindReviewPrompt`, `grownReviewPrompt`), key for key and in the prompt's order; it adds nothing to it and takes nothing out that the readers accept.
 //
-// WHAT IT IS NOT  It is no reader. A reply that matches it is still read by the same strict reader (`outcomesOfReply`, `kindOutcomesOfReply`), and nothing that reader refuses becomes easier to reach: the schema only keeps a Claude model
+// WHAT IT IS NOT  It is no reader. A reply that matches it is still read by the same strict reader (`outcomesOfReply`, `kindOutcomesOfReply`, `oneReview`), and nothing that reader refuses becomes easier to reach: the schema only keeps a Claude model
 //                 from writing text that is not the format (a quote in a reason ends a string early, a sentence after the list). It sets no default, carries no description and names no value as the likely one, so it cannot lean the answer.
 // WHAT IT ADMITS  Every reply the readers accept when the model followed the prompt: any `reason`, either `pass`, a `kind` or none, a `doubt` or none, `line` a string or null, `masked` either way, empty lists, any `id` (the readers drop the
 //                 ids nobody asked), and an answer for fewer or more ids than were asked. It leaves out what the readers accept only by accident and the prompt never asks for (a `gap` the reader drops from `checks`, extra keys inside a
@@ -46,4 +46,10 @@ export const TEST_REVIEW_FORMAT: ReplyFormat = deepFreeze({
 export const KIND_REVIEW_FORMAT: ReplyFormat = deepFreeze({
   type: "json_schema" as const,
   schema: closed({ answers: list(closed({ id: { type: "string" }, kind: KIND, says: ANSWER }, ["id", "kind"])) }, ["answers"]),
+});
+
+/** The grown tier's code and security reviews' reply: `{"findings": [{text, mustFix}]}`, both keys always there (the reader refuses an answer without one). */
+export const GROWN_REVIEW_FORMAT: ReplyFormat = deepFreeze({
+  type: "json_schema" as const,
+  schema: closed({ findings: list(closed({ text: { type: "string" }, mustFix: { type: "boolean" } }, ["text", "mustFix"])) }, ["findings"]),
 });

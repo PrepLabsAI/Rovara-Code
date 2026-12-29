@@ -17,6 +17,19 @@ export const reviewAttempt = (level: TierLevel, head: string): string => `review
 /** What a review attempt that did not run says it was stopped by: `did not run (unavailable, cap)`. */
 export const failureKindsOf = (detail: string): string[] => /did not run \(([^)]*)\)/u.exec(detail)?.[1]?.split(", ") ?? [];
 
+/** The reviewer gave no answer (or no model fitted, or a limit stopped it): it is asked again by itself. */
+const NO_ANSWER_KINDS: ReadonlySet<string> = new Set(["unavailable", "refused", "cap"]);
+/**
+ * OP 1229: the separate token of an attempt whose answer could not be read and can hold no must-fix (`GrownReviewResult.askAgain`), as `limit=` is: the failure kind stays `malformed`, so an older build reads the record as it always did. An
+ * attempt without it (one that could hold a must-fix, or one recorded before the token) waits for a person.
+ */
+export const ASK_AGAIN_TOKEN = "ask=again";
+/** Whether every review of this attempt that did not run is one Rovara asks again by itself (at most `REVIEW_RUNS_MAX` runs): it was not answered, or its answer could not be read and can hold no must-fix. */
+export const askedAgainByItself = (detail: string): boolean => {
+  const kinds = failureKindsOf(detail);
+  return kinds.length > 0 && kinds.every((kind) => NO_ANSWER_KINDS.has(kind) || (kind === "malformed" && detail.includes(`; ${ASK_AGAIN_TOKEN}`)));
+};
+
 /**
  * Whose limit (or which spend stop) a review that did not run was stopped by, read from the attempt's detail (`... did not run (cap); runs=0; limit=day`). The failure KIND stays the one word `cap` for every one of them, as
  * it always was, so an older build that reads this record sees the same limit stop and re-runs it for free; `limit=` is a separate token an older build never looks at (the record's shape is unchanged). No token: the task's own.
@@ -109,17 +122,23 @@ function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): 
   if (kinds.includes("unsupported")) return stuck(GROWTH_WORDS.unsupported(level), GROWTH_WORDS.short.unsupported(level), GROWTH_WORDS.nextUnsupported);
   if (kinds.includes("no_reviewer")) return stuck(GROWTH_WORDS.noReviewer(level), GROWTH_WORDS.short.noReviewer(level), GROWTH_WORDS.nextNoReviewer);
   if (kinds.every((kind) => kind === "cap")) return capStuck(level, capLimitOf(detail), stuck);
-  const outage = kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "cap");
+  const outage = askedAgainByItself(detail);
   const runs = Number(/\bruns=(\d+)/u.exec(detail)?.[1] ?? "1");
   const why = whyOf(kinds, detail);
   if (outage && runs < REVIEW_RUNS_MAX) return { ...reviewing, words: GROWTH_WORDS.retrying(level, why), reason: GROWTH_WORDS.retryingReason(level), next: GROWTH_WORDS.nextTryingAgain, couldNotRun: true };
+  return notRun(level, kinds, outage || kinds.includes("malformed") ? why : undefined, stuck);
+}
+
+/** The reviews that did not run and are not asked again by themselves: why (where it can be said), and whether a person's Retry can help. */
+function notRun(level: TierLevel, kinds: readonly string[], why: string | undefined, stuck: (words: string, reason: string, next?: string, extra?: { retry?: true }) => GrowthOwed): GrowthOwed {
   // A reviewer that did not answer, or answered in a shape that could not be read, can answer next time; a change too large or empty for the reviewers cannot (it is a new version that helps then).
   const retryHelps = kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "malformed");
-  return stuck(GROWTH_WORDS.couldNotRun(level, outage ? why : undefined), GROWTH_WORDS.short.couldNotRun(level), retryHelps ? GROWTH_WORDS.nextRetry : GROWTH_WORDS.nextNewVersion, retryHelps ? { retry: true } : {});
+  const reason = kinds.includes("malformed") ? GROWTH_WORDS.short.unreadable(level) : GROWTH_WORDS.short.couldNotRun(level);
+  return stuck(GROWTH_WORDS.couldNotRun(level, why), reason, retryHelps ? GROWTH_WORDS.nextRetry : GROWTH_WORDS.nextNewVersion, retryHelps ? { retry: true } : {});
 }
 
 /** Why a review did not run, in the person's words: where the pass stopped (`why=<phase>`), else what the reviewer's failure kind says. */
 function whyOf(kinds: readonly string[], detail: string): string {
   const phase = /\bwhy=([a-z_]+)/u.exec(detail)?.[1];
-  return GROWTH_WORDS.why[phase ?? (kinds.includes("refused") ? "refused" : "reviewer")] ?? GROWTH_WORDS.why["reviewer"]!;
+  return GROWTH_WORDS.why[phase ?? (kinds.includes("malformed") ? "unreadable" : kinds.includes("refused") ? "refused" : "reviewer")] ?? GROWTH_WORDS.why["reviewer"]!;
 }

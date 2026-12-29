@@ -450,8 +450,13 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       throw error;
     }
   };
-  /** OP 1228: whether a review on this model would be sent a reply format (a pause aside). A read that fails answers yes: the caller that asks has no time for a first compile. */
-  const takesFormat = async (model: ModelSelection | undefined): Promise<boolean> => { const alias = await modelOf(model); return alias === undefined || isClaudeAgentModel(alias); };
+  /** OP 1228: whether a review on this model would be sent a reply format (a pause aside). A read that fails answers yes: the caller that asks has no time for a first compile. OP 1229: `now` asks what a call made at this moment would carry: no while
+   * the format is paused, or when the model cannot be named. */
+  const takesFormat = async (model: ModelSelection | undefined, options: { now?: true } = {}): Promise<boolean> => {
+    const alias = await modelOf(model);
+    if (options.now === true) return alias !== undefined && isClaudeAgentModel(alias) && !formats.paused(alias);
+    return alias === undefined || isClaudeAgentModel(alias);
+  };
   return { call, meter, takesFormat, sweep: (maxMs: number) => sweepHeldReviewCalls(settleDeps, maxMs) };
 }
 

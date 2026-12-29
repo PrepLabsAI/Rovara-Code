@@ -14,7 +14,7 @@ const tickOf = (view: { proof?: MergeProofStanding; tickBasis?: string }): { acc
 
 import { SESSION_FULL_REFRESH_MS } from "../../packages/broker/src/core/sessions/sweep.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
-import { REVIEWER_CALLS_PER_HEAD_MAX } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, reviewerCallsPk } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
 import { tierReviewTask } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { standingFactsOf } from "../../packages/broker/src/core/task-view/index.js";
@@ -55,7 +55,7 @@ const tierReviews = (flow: FlowView) => (flow.quickChecks ?? []).filter((check) 
  * wiring (`core-host/hosted-tier-review.ts`: the task's own paid call over the gateway's agent route, its meter and cap), never through a reviewer put into the core's deps. Only the network is faked.
  * `mode`: answers, is down (503), or finds something that must be fixed. `spend`: whether the task's spending limit lets a call through (false: the gateway quotes a price no task cap can hold).
  */
-interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "notes" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; /** The exact text the model answers with (for a review it answers at all), when a test needs a shape the modes do not make: a cut answer, a quoted example. */ reply?: ((purpose: string) => string | undefined) | undefined; /** Called as each review is answered (a test may move the clock there). */ onCall?: (purpose: string) => void; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined }> }
+interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "notes" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; /** The exact text the model answers with (for a review it answers at all), when a test needs a shape the modes do not make: a cut answer, a quoted example. */ reply?: ((purpose: string, format: boolean) => string | undefined) | undefined; /** OP 1229: a call that carries the reply format is sent and never answered (a first use that outlasts the call): the gateway cannot say it was not charged. */ coldFormat?: boolean; /** Called as each review is answered (a test may move the clock there). */ onCall?: (purpose: string) => void; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined; /** The request carried a reply format. */ format: boolean }> }
 const GATEWAY = "https://gateway.example";
 /** The install's agent model (the deployment parameter the hosted root reads: no model is named in product code). */
 const AGENT_MODEL = "claude-sonnet-4-6";
@@ -80,15 +80,17 @@ function installReviewer(w: JourneyWorld): Reviewer {
     const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString() || "{}") as { stp?: string; pay?: { kind?: string }; mdl?: string[]; reviewer?: { kind?: string; ceilingUsd?: number } };
     const prompt = (JSON.parse(init?.body as string) as { messages: Array<{ content: string }> }).messages[0]!.content;
     const data = /--- BEGIN UNTRUSTED DATA [^\n]*\n(.*)\n--- END/u.exec(prompt)?.[1];
+    const format = (JSON.parse(init?.body as string) as { output_config?: unknown }).output_config !== undefined;
     const purpose = prompt.includes("You are the security reviewer") ? "security_review" : "code_review";
-    reviewer.calls.push({ purpose, level: /needs (standard|risky) checks/u.exec(prompt)?.[1], files: data === undefined ? [] : (JSON.parse(data) as { files: string[] }).files, step: claims.stp, kind: claims.reviewer?.kind, ceiling: claims.reviewer?.ceilingUsd, payer: claims.pay?.kind, models: claims.mdl });
+    reviewer.calls.push({ purpose, level: /needs (standard|risky) checks/u.exec(prompt)?.[1], files: data === undefined ? [] : (JSON.parse(data) as { files: string[] }).files, step: claims.stp, kind: claims.reviewer?.kind, ceiling: claims.reviewer?.ceilingUsd, payer: claims.pay?.kind, models: claims.mdl, format });
+    if (format && reviewer.coldFormat === true) return new Response("{}", { status: 504 });
     // A gateway older than the tier_review kind refuses the grant.
     if (reviewer.mode === "old") return new Response("{}", { status: 401 });
     if (reviewer.mode === "down" || (reviewer.securityDown && purpose === "security_review")) return new Response("{}", { status: 503 });
     if (reviewer.mode === "unreadable") return new Response("not json", { status: 200 });
     reviewer.onCall?.(purpose);
     // The install's model is rated for the code review and not for the security review (the stop-gap ratings): a must-fix finding from the code review blocks, the same finding from the security review is a note ("notes": only the security review says it).
-    const said = reviewer.reply?.(purpose);
+    const said = reviewer.reply?.(purpose, format);
     if (said !== undefined) return Response.json({ content: [{ type: "text", text: said }], usage: { input_tokens: 400, output_tokens: 40 } });
     const findings = reviewer.mode === "problem" && purpose === "code_review" ? [{ text: "an off by one in the loop", mustFix: true }] : reviewer.mode === "notes" && purpose === "security_review" ? [{ text: "a secret is logged", mustFix: true }] : [];
     return Response.json({ content: [{ type: "text", text: JSON.stringify({ findings }) }], usage: { input_tokens: 400, output_tokens: 40 } });
@@ -449,6 +451,104 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(w.harness.db.find((row) => String(row.sk).startsWith("ENTRY#tier-review:")).length, "booked, never at nothing").toBeGreaterThanOrEqual(1);
     w.proof.assertAllCore();
   }, 300_000);
+
+  // OP 1229 (beta: the security review answered, not in the expected JSON, and a person had to press Retry). A quote inside a string breaks the JSON; every finding in it plainly says it need not be fixed.
+  const BROKEN = '{"findings": [{"text": "the "max" value is checked twice", "mustFix": false}]}';
+  const UNREADABLE = GROWTH_WORDS.why["unreadable"]!;
+  const unreadableLines = (w: JourneyWorld) => w.coreLogs.filter((line) => line["event"] === "tier_review.unreadable");
+
+  it("UNREADABLE, then readable: the reviews are asked with the reply format; the answer that did not read is logged without its text, the card says it could not be read, Rovara asks that review again by itself, and the change merges", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.reply = (purpose) => (purpose === "security_review" ? BROKEN : undefined);
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    expect(reviewer.calls.map((call) => [call.purpose, call.format]), "both asked once, with the format").toEqual([["code_review", true], ["security_review", true]]);
+    expect((await viewOf(w, taskId)).message).toBe(RETRYING("standard", UNREADABLE).words);
+    expect(await standingOf(w, taskId)).toEqual(RETRYING("standard", UNREADABLE).standing);
+    const marks = await w.harness.runtime.flow.deps.store.query({ pk: reviewerCallsPk(JOURNEY_COMPANY, taskId) });
+    expect(marks.items.filter((row) => row.sk.startsWith("ASK#")), "its mark went in the commit that put the round on the record").toEqual([]);
+    expect(unreadableLines(w)).toHaveLength(1);
+    expect(unreadableLines(w)[0]).toMatchObject({ taskId, purpose: "security_review", length: BROKEN.length, misread: "not_json", askAgain: 1, stopped: 0, stopWhy: "none", replyFormat: "sent", parse: "text_after_quote" });
+    expect(JSON.stringify(unreadableLines(w)), "never the reply's text").not.toContain("checked twice");
+    reviewer.reply = undefined;
+    for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.map((call) => call.purpose), "only the review that did not read is asked again").toEqual(["code_review", "security_review", "security_review"]);
+    expect(tierReviews(await flowOf(w, taskId)).map((check) => check.detail)).toEqual([`tier_review level=standard head=${pullRequest.commit}`]);
+    expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 400_000);
+
+  it("UNREADABLE three times: it is asked three times and no more, never passes, and the card says in plain words that the answer could not be read; a person's Retry asks again", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.reply = (purpose) => (purpose === "security_review" ? BROKEN : undefined);
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    for (let pass = 0; pass < 8; pass += 1) await w.runJobs(2500, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.map((call) => call.purpose)).toEqual(["code_review", "security_review", "security_review", "security_review"]);
+    const words = GROWTH_WORDS.couldNotRun("standard", UNREADABLE);
+    expect(words).toContain("the reviewer's answer could not be read");
+    const pressed = await press(w, taskId);
+    expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU("The standard reviews' answer could not be read.", GROWTH_WORDS.nextRetry));
+    expect(tierReviews(await flowOf(w, taskId))).toEqual([]);
+    expect(await offered(w, taskId)).toBe(true);
+    reviewer.reply = undefined;
+    expect((await retryPress(w, taskId)).status).toBe(200);
+    for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 600_000);
+
+  it("UNREADABLE and it could hold a must-fix (words around the list): it is never asked again by itself, and waits for a person as before", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.reply = (purpose) => (purpose === "security_review" ? 'The token is written to the log, which is serious.\n{"findings": []}' : undefined);
+    const { taskId } = await build(w, FILES(4));
+    for (let pass = 0; pass < 4; pass += 1) await w.runJobs(2500, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.map((call) => call.purpose)).toEqual(["code_review", "security_review"]);
+    expect(unreadableLines(w)[0]).toMatchObject({ askAgain: 0, stopped: 1, stopWhy: "start_not_format" });
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.unreadable("standard"), GROWTH_WORDS.nextRetry));
+    expect(await offered(w, taskId)).toBe(true);
+    w.proof.assertAllCore();
+  }, 400_000);
+
+  it("UNREADABLE beside a must-fix: the round found a problem, so nothing is asked again however long it waits, and Retry is refused", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.reply = (purpose) => (purpose === "security_review" ? BROKEN : '{"findings": [{"text": "the loop skips the last item", "mustFix": true}]}');
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    const attempts = async () => (await flowOf(w, taskId)).quickChecks?.map((check) => check.detail ?? "").filter((detail) => detail.includes("did not run"));
+    expect(await attempts()).toEqual([expect.stringContaining("1 must be fixed; did not run (malformed); runs=1; ask=again")]);
+    reviewer.reply = undefined;
+    for (let pass = 0; pass < 4; pass += 1) await w.runJobs(2500, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.map((call) => call.purpose)).toEqual(["code_review", "security_review"]);
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.foundProblems("standard")));
+    expect((await retryPress(w, taskId)).status).toBe(409);
+    expect((await press(w, taskId)).status).toBe(409);
+    expect(pullRequest.draft.state).toBe("open");
+    w.proof.assertAllCore();
+  }, 400_000);
+
+  it("COLD FORMAT: a call with the reply format that is not answered is asked again plain by the next passes, uses up no run, and the change merges", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.coldFormat = true;
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) {
+      expect((await flowOf(w, taskId)).quickChecks?.some((check) => (check.detail ?? "").includes("did not run")) ?? false, "no run is used up").toBe(false);
+      await w.runJobs(61, TIER_PASS_BUDGET_MS);
+    }
+    expect(reviewer.calls.filter((call) => !call.format).map((call) => call.purpose), "each review is answered once, plain").toEqual(["code_review", "security_review"]);
+    expect(reviewer.calls[0], "the first ask carried the format").toMatchObject({ purpose: "code_review", format: true });
+    expect(reviewer.calls.filter((call) => call.format).length, "and the format is tried at most once for each").toBeLessThanOrEqual(2);
+    expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 400_000);
 
   it("OLD GATEWAY: a gateway that does not know the tier_review kind refuses the grant (401): nothing is booked, the review never runs, the person reads could-not-run once the runs are spent, and the change never merges", async () => {
     world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });

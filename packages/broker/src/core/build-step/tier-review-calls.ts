@@ -12,7 +12,9 @@ import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import { taskChangeOfWorkspace } from "../task-flow/step-model.js";
-import type { ReplyFormat } from "./review-reply-schemas.js";
+import { emptyListIsClean } from "./grown-empty-list.js";
+import { grownStopWhyOf, grownUnreadableNote, type GrownStopWhy, type GrownUnreadableNote } from "./grown-unreadable.js";
+import { GROWN_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
 import { visibleFindings } from "./tier-review-visible.js";
 
 /** What a lighter-flow reviewer call is for: the floor's questions, or one of the grown tier's two reviews. */
@@ -91,6 +93,9 @@ export class TierReviewTimeout extends Error {
   schemaSent = false;
   constructor() { super("timeout"); this.name = "TierReviewTimeout"; }
 }
+
+/** A call that was sent with a reply format and got no answer (a deadline, or a failure after the send): see `callFailureOf` (`test-review.ts`) and `oneReview`. */
+export const unansweredWithFormat = (error: unknown): boolean => (error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry) && error.schemaSent;
 
 /**
  * Which task a reviewer call is for. The tier pass opens this scope around everything it does for one task, so an install's `tierReviewCall` (which is given only what the model is sent: the model, the prompt, the
@@ -261,7 +266,23 @@ export interface RoleKeep {
   put(role: GrownReviewRole, result: GrownReviewResult): Promise<void>;
 }
 
-/** The failure word of a round that stopped before a review because the pass had no time left for it: nothing was asked, nothing is recorded, and the next pass asks the review that is missing. */
+/**
+ * OP 1229: what is remembered of one review between its ask and the round's record (`tier-review-budget.ts` `roleAskMarks`), so a restart or a second server reads the same. `format_open`: it was asked with the reply format and no answer has
+ * come (the first use of a format can take about 90 seconds, longer than the pass; the function may even have ended in the middle of the call), so it is asked plain from then on. `unreadable`: it was answered and the answer did not read, and the
+ * round is not on the record yet (the answer came after the pass's own end): the next pass records that answer, and does not ask for another.
+ */
+export type RoleAskMark = { state: "format_open" } | { state: "unreadable"; askAgain: boolean };
+export interface RoleAsks {
+  get(role: GrownReviewRole): Promise<RoleAskMark | undefined>;
+  /** Whether the mark was written (a format is sent only once it is). */
+  put(role: GrownReviewRole, mark: RoleAskMark): Promise<boolean>;
+  clear(role: GrownReviewRole): Promise<void>;
+  /** How long a call with the reply format may take now, so that it ends inside the function that asks it; undefined: ask plain (the model takes no format now, or there is too little time for one). */
+  formatWindowMs(): Promise<number | undefined>;
+  onUnreadable: (role: GrownReviewRole, note: GrownUnreadableNote) => void;
+}
+
+/** The failure word of a round that stopped before a review because the pass had no time left for it (or whose call with the reply format was not answered in time: the next pass asks it plain): nothing is recorded, and the next pass asks the review that is missing. */
 export const DEFERRED = "deferred";
 
 export interface GrownReviewResult {
@@ -280,6 +301,8 @@ export interface GrownReviewResult {
   /** The answer could not be read in full (cut off, or one finding in the wrong shape) but visibly holds findings that must be fixed: it is kept as a review that found them (never a pass), and a model that is not rated full for the job gives
    * notes only, so for it the answer stays one that could not be read (`asGatedReview`). */
   unreadable?: true | undefined;
+  /** OP 1229: every answer that could not be read shows no must-fix and could hold none (`grownStopWhyOf`), so Rovara may ask for it again by itself. Never set beside a must-fix, seen or possible. */
+  askAgain?: true | undefined;
 }
 
 /** The words of one review's must-fix findings as they are kept: one plain line each (secrets redacted, control characters and runs of space made one space), cut at the bound; at most `GROWTH_FINDINGS_ITEMS_MAX`. */
@@ -300,30 +323,44 @@ const ROUND_STOPPING_FAILURES: ReadonlySet<string | undefined> = new Set(["cap",
 /** The one word a review call that threw is told as: the task's limit, the call count, a model that cannot be asked, or an outage. */
 export const failureOf = (error: unknown): string => error instanceof TierReviewCapError ? "cap" : error instanceof TierReviewCallLimit ? (error.scope === "task" ? "task_call_limit" : "call_limit") : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable";
 
+/** An answer that could not be read, and whether it may be asked again by itself. */
+const malformed = (askAgain: boolean): GrownReviewResult => ({ completed: false, findings: 0, mustFix: 0, failure: "malformed", ...(askAgain ? { askAgain: true as const } : {}) });
+
 /**
  * An answer that did not read as `{findings: [{text, mustFix}]}`. Never a pass: it did not complete. But when it visibly holds a finding that must be fixed, it is a review that found one (OP-MUSTFIX 1225), so the rules for a must-fix
- * that was read apply to it in the same words: the head is held, the reviewer is not asked again for a draw that could come back clean, and a person's Retry is refused. Otherwise it is "malformed", asked again as it always was.
+ * that was read apply to it in the same words: the head is held, the reviewer is not asked again for a draw that could come back clean, and a person's Retry is refused. Otherwise it is "malformed": OP 1229, asked again by itself (`askAgain`,
+ * at most `REVIEW_RUNS_MAX` runs) only when nothing in the text could be a must-fix (`grownStopWhyOf`); any other stops for a person, whose Retry asks again. `read`: why it is not taken, when the answer did read (an empty list beside something that could be a finding).
  */
-function unreadableReview(role: GrownReviewRole, text: string): GrownReviewResult {
+function unreadableReview(role: GrownReviewRole, text: string, note: (stopWhy: GrownStopWhy) => void, read?: GrownStopWhy): GrownReviewResult {
   const seen = visibleFindings(text);
   const found = seen.filter((finding) => finding.mustFix);
-  if (found.length === 0) return { completed: false, findings: 0, mustFix: 0, failure: "malformed" };
+  const stopWhy = found.length > 0 ? "shows_must_fix" : read ?? grownStopWhyOf(text);
+  note(stopWhy);
+  if (found.length === 0) return malformed(stopWhy === "none");
   return { completed: true, unreadable: true, findings: seen.length, mustFix: found.length, items: mustFixItemsOf(role, found.map((finding) => ({ text: finding.text ?? "", mustFix: true }))) };
 }
 
-/** One review, bounded in time. Fails closed: an answer that is not `{findings: [{text, mustFix}]}` did not complete. */
-async function oneReview(call: TierReviewCall, model: ModelSelection | undefined, role: GrownReviewRole, prompt: string, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<GrownReviewResult> {
+/**
+ * One review, bounded in time. Fails closed: an answer that is not `{findings: [{text, mustFix}]}` did not complete. OP 1229: with `format`, a call that was sent and not answered (or ran out of the shorter time a call with a format gets) is
+ * no outage of the reviewer: undefined, and the caller asks it again plain.
+ */
+async function oneReview(call: TierReviewCall, model: ModelSelection | undefined, role: GrownReviewRole, prompt: string, timeoutMs: number, meter?: (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>, extra: { format?: ReplyFormat; onUnreadable?: RoleAsks["onUnreadable"] | undefined } = {}): Promise<GrownReviewResult | undefined> {
   let text: string;
+  const { format, onUnreadable } = extra;
+  const trace: SchemaTrace = { schemaSent: false, format: "plain" };
   try {
-    text = await callWithDeadline(call, { model, prompt, purpose: role }, timeoutMs, meter);
+    text = await callWithDeadline(call, { model, prompt, purpose: role, ...(format === undefined ? {} : { format, trace }) }, timeoutMs, meter);
   } catch (error) {
+    if (format !== undefined && (error instanceof TierReviewTimeout || unansweredWithFormat(error))) return undefined;
     // The task's spending limit is not an outage of the reviewer: the person is told that, and the review is asked again once the limit lets it through.
     return { completed: false, findings: 0, mustFix: 0, ...(error instanceof TierReviewCapError ? { capLimit: error.limit } : {}), failure: failureOf(error) };
   }
   const answer = jsonIn(text) as { findings?: unknown } | undefined;
   const findings = answer !== null && typeof answer === "object" ? answer.findings : undefined;
+  const note = (stopWhy: GrownStopWhy): void => { onUnreadable?.(role, grownUnreadableNote(text, answer, stopWhy, trace.format)); };
+  if (Array.isArray(findings) && findings.length === 0 && !emptyListIsClean(text)) return unreadableReview(role, text, note, "beside_empty_list");
   if (!Array.isArray(findings) || findings.some((finding) => finding === null || typeof finding !== "object" || typeof (finding as { text?: unknown }).text !== "string" || typeof (finding as { mustFix?: unknown }).mustFix !== "boolean")) {
-    return unreadableReview(role, text);
+    return unreadableReview(role, text, note);
   }
   return { completed: true, findings: findings.length, mustFix: findings.filter((finding) => (finding as { mustFix: boolean }).mustFix).length, items: mustFixItemsOf(role, findings as Array<{ text: string; mustFix: boolean }>) };
 }
@@ -336,31 +373,52 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
 export function asGatedReview(result: GrownReviewResult, model: ModelSelection | undefined, job: GateJob): GrownReviewResult {
   if (model === undefined || !result.completed || result.mustFix === 0 || reviewGateFor({ provider: model.provider, modelId: model.modelId }, job) === undefined) return result;
   // Notes only is a reading of an answer that was read. One that could not be read stays what it was without the must-fix it showed: an answer that did not complete, never a pass.
-  if (result.unreadable === true) return { completed: false, findings: 0, mustFix: 0, failure: "malformed" };
+  // It showed a must-fix, so it is never asked again by itself.
+  if (result.unreadable === true) return malformed(false);
   // The words of the findings to fix (#2179) go with the count: a note-only review lists nothing to fix.
   return { ...result, mustFix: 0, ...(result.items === undefined ? {} : { items: [] }) };
 }
 
+/** OP 1229: the reply format and the time of a review's next call. With the format only when its mark could be written first (`RoleAskMark`: the ask after one that never ended is plain); plain, with the time it always had, otherwise. */
+async function askOf(asks: RoleAsks | undefined, role: GrownReviewRole, mark: RoleAskMark | undefined, plainMs: number): Promise<{ format?: ReplyFormat; timeoutMs: number }> {
+  const windowMs = mark === undefined ? await asks?.formatWindowMs() : undefined;
+  if (asks === undefined || windowMs === undefined || !(await asks.put(role, { state: "format_open" }))) return { timeoutMs: plainMs };
+  return { format: GROWN_REVIEW_FORMAT, timeoutMs: Math.min(plainMs, windowMs) };
+}
+
 /**
- * One review of the round: the one that passed on this head already, the one kept when its call returned, or a call made now (and kept the moment it returns). Undefined: not started, the pass has no time to see it through. A pass's first
- * call always starts; a later one only when `canStart` says so (a call the function's end cuts off is paid for and lost).
+ * One review of the round: the one that passed on this head already, the one kept when its call returned, or a call made now (and kept the moment it returns). Undefined: not started, the pass has no time to see it through, or (OP 1229) asked
+ * with the reply format and not answered: the next pass asks it plain. A pass's first call always starts; a later one only when `canStart` says so (a call the function's end cuts off is paid for and lost).
  */
 async function roleReview(input: Parameters<typeof runGrownReviews>[0], role: GrownReviewRole, called: { any: boolean }): Promise<GrownReviewResult | undefined> {
   if (input.passed?.includes(role) === true) return { completed: true, findings: 0, mustFix: 0 };
   const kept = await input.keep?.get(role);
   if (kept !== undefined) return asGatedReview(kept, input.model.model, role);
+  const mark = await input.asks?.get(role);
+  if (mark?.state === "unreadable") return malformed(mark.askAgain);
   if (called.any && input.canStart?.() === false) return undefined;
   called.any = true;
-  const done = await oneReview(input.call, input.model.model, role, grownReviewPrompt(role, input.level, input.files, input.patchText), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!(role, prompt));
+  const { timeoutMs, ...asked } = await askOf(input.asks, role, mark, input.timeoutMs ?? REVIEW_TIMEOUT_MS);
+  const done = await oneReview(input.call, input.model.model, role, grownReviewPrompt(role, input.level, input.files, input.patchText), timeoutMs, input.meter === undefined ? undefined : (prompt, format) => input.meter!(role, prompt, format), { ...asked, onUnreadable: input.asks?.onUnreadable });
+  if (done === undefined) return undefined;
   // Kept as the gate reads it, as the round's own row is: the task page lists the kept words of each role's row (`keptReviewItems`), and a notes-only review has nothing to fix there, even beside another review's real findings.
   const gated = asGatedReview(done, input.model.model, role);
   await input.keep?.put(role, gated);
+  if (gated.failure === "malformed") await input.asks?.put(role, { state: "unreadable", askAgain: gated.askAgain === true });
+  else if (asked.format !== undefined) await input.asks?.clear(role);
   return gated;
 }
 
+/** Whether a round with an answer that could not be read may be asked again by itself: every such answer of it may. */
+function askAgainOf(results: readonly GrownReviewResult[]): { askAgain?: true } {
+  const unread = results.filter((result) => result.failure === "malformed");
+  return unread.length > 0 && unread.every((result) => result.askAgain === true) ? { askAgain: true } : {};
+}
+
 /** The reviews of a grown tier (code and security) on exactly the patch given (the gate's read at the current head). Both must complete; what cannot be put to them does not complete. */
-export async function runGrownReviews(input: { call: TierReviewCall; model: CheckingModel; level: "standard" | "risky"; files: readonly string[]; patchText: string; timeoutMs?: number; meter?: (purpose: TierReviewPurpose, prompt: string) => Promise<TierMeterAnswer>; /** Reviews that already passed on this head: not asked, not paid for, again. */ passed?: readonly GrownReviewRole[];
+export async function runGrownReviews(input: { call: TierReviewCall; model: CheckingModel; level: "standard" | "risky"; files: readonly string[]; patchText: string; timeoutMs?: number; meter?: (purpose: TierReviewPurpose, prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>; /** Reviews that already passed on this head: not asked, not paid for, again. */ passed?: readonly GrownReviewRole[];
   /** Each review's answer, kept the moment it returns and read before it is asked: a round that is cut off after one review pays for the other one only. */ keep?: RoleKeep;
+  /** OP 1229: what is remembered of each review's ask, and whether it may carry the reply format. Absent: every review is asked plain, and nothing is remembered. */ asks?: RoleAsks;
   /** Asked before a call that follows another call of this round: false (the pass has no time left to see an answer through) leaves it for the next pass, unrecorded. */ canStart?: () => boolean }): Promise<GrownReviewResult> {
   if (input.model.refused !== undefined) return { completed: false, findings: 0, mustFix: 0, failure: "refused" };
   if (input.patchText.trim() === "") return { completed: false, findings: 0, mustFix: 0, failure: "empty" };
@@ -386,7 +444,7 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
   return {
     completed: failures.length === 0, findings: results.reduce((sum, result) => sum + result.findings, 0), mustFix: results.reduce((sum, result) => sum + result.mustFix, 0),
     items: results.flatMap((result) => result.items ?? []),
-    ...(failures.length === 0 ? {} : { failure: failures.join(", ") }), ...(capLimit === undefined ? {} : { capLimit }), roles,
+    ...(failures.length === 0 ? {} : { failure: failures.join(", ") }), ...askAgainOf(results), ...(capLimit === undefined ? {} : { capLimit }), roles,
   };
 }
 
@@ -394,5 +452,6 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
 export async function runCodeReview(input: { call: TierReviewCall; model: CheckingModel; files: readonly string[]; patchText: string; timeoutMs?: number; meter?: (purpose: TierReviewPurpose, prompt: string) => Promise<TierMeterAnswer> }): Promise<GrownReviewResult> {
   if (input.model.refused !== undefined) return { completed: false, findings: 0, mustFix: 0, failure: "refused" };
   if (input.patchText.trim() === "" || input.patchText.length > REVIEW_PATCH_MAX_CHARS) return { completed: false, findings: 0, mustFix: 0, failure: input.patchText.trim() === "" ? "empty" : "too_large" };
-  return asGatedReview(await oneReview(input.call, input.model.model, "code_review", grownReviewPrompt("code_review", "standard", input.files, input.patchText).replace("now needs standard checks", "is small"), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!("code_review", prompt)), input.model.model, "code_review");
+  // Asked plain (OP 1229 gave the reply format to the grown tier's two reviews only), so it always has a result.
+  return asGatedReview((await oneReview(input.call, input.model.model, "code_review", grownReviewPrompt("code_review", "standard", input.files, input.patchText).replace("now needs standard checks", "is small"), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!("code_review", prompt)))!, input.model.model, "code_review");
 }
