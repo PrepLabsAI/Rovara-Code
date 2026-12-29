@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { AgentXError, CANDIDATE_CAPTURE_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, agentXError, createCandidateManifest, isSafeE2ESourcePath, type CandidateCaptureCause, type CandidateManifest } from "@agentx/contracts";
+import { AgentXError, CANDIDATE_CAPTURE_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, agentXError, createCandidateManifest, isSafeE2ESourcePath, type CandidateCaptureCause, type CandidateManifest, type CandidateRepository } from "@agentx/contracts";
 import { commitLock, isLockHeldError, lockIn, openDirectory, readFileIn, releaseLock, type DirectoryLock, type HeldDirectory } from "../candidate-fs.js";
 import { DETERMINISTIC_CAUSES, captureCauseOf, logDeterministicFailure, logSelfRepair, repairBeforeRetry, type CandidateRepair } from "../candidate-self-repair.js";
 import { CANDIDATE_EXCLUDE_PATHSPEC, snapshotTree, withIsolatedGit, type IsolatedGit } from "../isolated-git.js";
@@ -65,6 +65,27 @@ export interface CandidateRepositoryInput {
   installBaselineRoot?: string;
   /** What this snapshot may do beyond the repository's folder when it fails for a repairable cause (a full disk, a file Git was not allowed to read). Absent: those causes go to the person. */
   repair?: CandidateRepair;
+  /**
+   * Set only for a hosted worker (`ec2WorkerRuntime`), where the workspace is Rovara's own clone: what is staged in it was staged by the coder or the project's commands, never by a person, so a commit
+   * replaces the index with the snapshot's instead of refusing. Absent (a person's own checkout): staged work the snapshot would lose is refused.
+   */
+  ownsIndex?: boolean;
+  /** Told the staged files this repository ignores (`git add -f`) when `ownsIndex` replaces the index: the snapshot does not hold them. */
+  onIgnoredStaged?: (paths: readonly string[]) => void;
+}
+
+/** The refusal of a commit that would replace staged work (only without `ownsIndex`). */
+export const STAGED_FILES_DIFFER_MESSAGE = "the staged files differ from the implementation snapshot; preserve or resolve those staged changes before continuing";
+
+/** The most added index entries asked about, and the most named, when looking for staged files the repository ignores. */
+const IGNORED_STAGED_ASKED = 200;
+const IGNORED_STAGED_NAMED = 5;
+
+/** The progress line for `onIgnoredStaged`: a few names, each short and on one line. */
+export function ignoredStagedLine(paths: readonly string[]): string {
+  const names = paths.slice(0, IGNORED_STAGED_NAMED).map((path) => path.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 120));
+  const more = paths.length - names.length;
+  return `Rovara left out of the change what was added to Git although this repository ignores it: ${names.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}.`;
 }
 
 /** What a candidate snapshot is told besides the commits: the root its install record is read from, when the caller names one. */
@@ -164,6 +185,16 @@ export async function readCommittedCandidateSourceExport(
   return { schemaVersion: "workflow-candidate-source/v1", candidate, repositories };
 }
 
+/** Whether any repository's files (as `candidate` read them) are not the files of the commit it names: the checks run on a clean copy of that commit, and they never commit. */
+export async function filesDifferFromCommit(inputs: ReadonlyArray<CandidateRepositoryInput>, candidate: ReadonlyArray<CandidateRepository>): Promise<boolean> {
+  for (const { repositoryId, commitSha, treeSha } of candidate) {
+    const directory = inputs.find((input) => input.repositoryId === repositoryId)!.directory;
+    const committed = await withIsolatedGit(directory, "read", async (git) => (await git.text(["rev-parse", `${commitSha}^{tree}`], { index: "none" })).trim());
+    if (committed !== treeSha) return true;
+  }
+  return false;
+}
+
 /**
  * Captures the Git candidate without touching the worktree's real index. A temporary index starts
  * from HEAD, then stages the current tracked and untracked files solely to compute a tree object.
@@ -233,6 +264,15 @@ export async function commitCandidateWorktree(
   return committed;
 }
 
+/** The paths the real index adds to `tree` that this repository ignores. The temporary index holds `tree`, so Git lists such a file as untracked and ignored. */
+async function ignoredAmongStaged(git: IsolatedGit, tree: string): Promise<string[]> {
+  const added = (await git.text(["diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z", tree], { index: "real", maxBuffer: 16 * 1024 * 1024 }))
+    .split("\0").filter((path) => path !== "").slice(0, IGNORED_STAGED_ASKED);
+  if (added.length === 0) return [];
+  const ignored = await git.text(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--full-name", "--", ...added.map((path) => `:(top,literal)${path}`)], { index: "temporary", maxBuffer: 16 * 1024 * 1024 });
+  return ignored.split("\0").filter((path) => path !== "");
+}
+
 async function commitRepository(git: IsolatedGit, input: CandidateRepositoryInput): Promise<CandidateRepositoryIdentity> {
   // `.git` is opened once without following a symlink, and the real index and its lock are read and written through that descriptor (candidate-fs.ts).
   const gitDirectory = await openDirectory(git.layout.gitDirectory);
@@ -268,14 +308,10 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
       throw error;
     }
   };
-  if (!(await indexMatches(oldHead)) && !(await indexMatches(tree))) {
-    throw agentXError("CONFIG_INVALID", "the staged files differ from the implementation snapshot; preserve or resolve those staged changes before continuing");
-  }
-  if (tree === oldTree) return identityOf(oldHead, oldTree);
-  const commit = await run([
-    "-c", "user.name=AgentX", "-c", "user.email=agentx@localhost",
-    "commit-tree", tree, "-p", oldHead, "-m", "AgentX IMPLEMENT candidate snapshot",
-  ], "none");
+  const diverged = !(await indexMatches(oldHead)) && !(await indexMatches(tree));
+  const replaced = await replaceableStaging(git, input, tree, diverged);
+  if (replaced === undefined && tree === oldTree) return identityOf(oldHead, oldTree);
+  const commit = await snapshotCommit(run, oldHead, oldTree, tree);
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("candidate commit is invalid");
 
   const candidateIndex = await readFile(git.temporaryIndex);
@@ -296,8 +332,7 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
     }
     // The commit and trees are in the candidate's object directory before HEAD names the commit.
     await git.exportObjects();
-    await git.advanceHead(oldHead, commit);
-    refAdvanced = true;
+    refAdvanced = await advancedTo(git, oldHead, commit);
     // The index carries the modification time of the worker's temporary one: Git judges which entries may be "racily clean" by comparing them with it.
     const stamp = await stat(git.temporaryIndex);
     await commitLock(lock, candidateIndex, { atime: stamp.atime, mtime: stamp.mtime });
@@ -318,6 +353,7 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
     if (worktreeTreeAfter !== tree) {
       throw agentXError("OPERATION_INTERRUPTED", "the repository changed while Rovara was verifying its implementation snapshot");
     }
+    tellIgnored(input, replaced);
     return identityOf(newHead, newTree);
   } catch (error) {
     if (lock !== undefined) await releaseLock(lock);
@@ -326,6 +362,33 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
     }
     throw error;
   }
+}
+
+/** Staged work that matches neither HEAD nor the files (`diverged`): refused unless the index is Rovara's own, and then the ignored files it held are returned to be named. Undefined when there is none. */
+async function replaceableStaging(git: IsolatedGit, input: CandidateRepositoryInput, tree: string, diverged: boolean): Promise<string[] | undefined> {
+  if (!diverged) return undefined;
+  if (input.ownsIndex !== true) throw agentXError("CONFIG_INVALID", STAGED_FILES_DIFFER_MESSAGE);
+  return ignoredAmongStaged(git, tree);
+}
+
+function tellIgnored(input: CandidateRepositoryInput, paths: readonly string[] = []): void {
+  if (paths.length > 0) input.onIgnoredStaged?.(paths);
+}
+
+/** The commit that holds `tree`: a new one on `oldHead`, or `oldHead` itself when there is nothing new and only a diverged index is left to replace. */
+async function snapshotCommit(run: (args: string[], index: "none") => Promise<string>, oldHead: string, oldTree: string, tree: string): Promise<string> {
+  if (tree === oldTree) return oldHead;
+  return run([
+    "-c", "user.name=AgentX", "-c", "user.email=agentx@localhost",
+    "commit-tree", tree, "-p", oldHead, "-m", "AgentX IMPLEMENT candidate snapshot",
+  ], "none");
+}
+
+/** HEAD moved from `from` to `to`; false when there was no new commit to move it to. */
+async function advancedTo(git: IsolatedGit, from: string, to: string): Promise<boolean> {
+  if (from === to) return false;
+  await git.advanceHead(from, to);
+  return true;
 }
 
 function sameOptionalBytes(left: Buffer | undefined, right: Buffer | undefined): boolean {

@@ -42,6 +42,14 @@ export const WORKFLOW_NO_CODE_CHANGE_MESSAGE = "the coding run left the code as 
 /** The worker's one fixed reason when a base commit was sent but its rule files could not be checked against the commit's own object ids. */
 export const WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE = "couldn't verify the base rule files";
 
+/** A hosted worker's words when its checks find files that are not what Git has saved; the checks never commit, so the files are left as they are. */
+export const WORKFLOW_FILES_NOT_SAVED_MESSAGE = "the files differ from what Git has saved";
+
+/** Whether the checks stopped because the files differ from the saved commit: the checks never commit, so only coding again moves it. */
+function workflowChecksFoundUnsavedFiles(workflow: { stage: string; blockReason?: string | undefined }): boolean {
+  return workflow.stage === "VERIFY" && workflow.blockReason === WORKFLOW_BLOCK_REASONS.filesNotSaved;
+}
+
 /**
  * The worker's one fixed reason when a step that only reads the workspace (the reviews, the plan check, Understand, the PR feedback review) could not first stop every program and container the
  * earlier work left running. The step reads nothing over live programs; the reason carries no detail from the failure.
@@ -279,6 +287,7 @@ const STEP_RETRY_STAGES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "P
 export function workflowStepRetryOffered(workflow: { stage: string; state: string; blockReason?: string | undefined; revision: number }): boolean {
   if (workflow.state !== "BLOCKED" || !STEP_RETRY_STAGES.has(workflow.stage)) return false;
   if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason)) return false;
+  if (workflowChecksFoundUnsavedFiles(workflow)) return false;
   if (workflow.stage === "WAIT_FOR_MERGE" && workflow.blockReason !== WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed && !workflowMergeWaitRetryOffered(workflow.blockReason)) return false;
   return Number.isSafeInteger(workflow.revision) && workflow.revision >= 1;
 }
@@ -2592,6 +2601,7 @@ export function workflowSendBackOffered(workflow: {
     // Plan-checked test changes: the change touched existing tests the plan did not name; sending it back to coding is the way on.
     // N4: the change adds a way past sign-in: the owner may send it back too, to have it removed.
     if ([WORKFLOW_BLOCK_REASONS.regressionFound, WORKFLOW_BLOCK_REASONS.unplannedTestChanges, WORKFLOW_BLOCK_REASONS.loginBypassAdded, WORKFLOW_BLOCK_REASONS.loginBypassStopped, WORKFLOW_BLOCK_REASONS.loginBypassUnchecked].includes(workflow.blockReason as never)) return true;
+    if (workflowChecksFoundUnsavedFiles(workflow)) return true;
     // The base branch was merged into the pull request and the merged code needs its checks again: a coding run on the workspace that holds the merge may leave the code as it is, and exports it so the checks (a
     // required E2E round included) can run on it. It is the way on where Retry checks cannot.
     if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.baseMergedRecheck) return true;
@@ -2727,7 +2737,7 @@ export function workflowAutoFixCounts(decisions: readonly WorkflowDecision[]): W
 function personOnlyBlock(blockReason: string | undefined): boolean {
   // A snapshot the worker could not take, after it repaired what it can and tried again (REPORTS-FOLLOWUPS): new code does not fix it, and the same workspace gives the same answer, so a retry is a person's choice.
   const now = rovaraWords(blockReason);
-  return now === WORKFLOW_HISTORY_REWRITTEN_MESSAGE || now === WORKFLOW_BLOCK_REASONS.leftoverProcesses || blockReason === WORKFLOW_BLOCK_REASONS.setupChangedFiles
+  return now === WORKFLOW_HISTORY_REWRITTEN_MESSAGE || now === WORKFLOW_BLOCK_REASONS.leftoverProcesses || now === WORKFLOW_BLOCK_REASONS.filesNotSaved || blockReason === WORKFLOW_BLOCK_REASONS.setupChangedFiles
     || isCandidateCaptureBlockReason(blockReason) || blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped || blockReason === WORKFLOW_BLOCK_REASONS.loginBypassUnchecked
     || [WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX]
       .some((prefix) => blockReason?.startsWith(prefix) === true);

@@ -554,6 +554,15 @@ function reviewBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
   return { text, buttons: [...exits.retryReviews(), exits.close] };
 }
 
+/** A stop at verification: the files that are not what Git has saved have their own words (the checks never commit, so coding again is the move). */
+function verifyStopped(context: WorkflowMessageContext, exits: ReturnType<typeof exitButtons>): { text: string; buttons: Button[] } {
+  return context.workflow.blockReason === WORKFLOW_BLOCK_REASONS.filesNotSaved ? unsavedFiles(context, exits) : verifyBlocked(context, exits);
+}
+
+function unsavedFiles(context: WorkflowMessageContext, exits: ReturnType<typeof exitButtons>): { text: string; buttons: Button[] } {
+  return { text: `${plainBlockReason(context.workflow.blockReason)} Nothing was sent to GitHub.`, buttons: [exits.button("agentx_workflow_send_back", "Retry coding", { primary: true }), exits.close] };
+}
+
 function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof exitButtons>): { text: string; buttons: Button[] } {
   const { workflow } = context;
   const e2eFailure = sendBackProblems(workflow).some((problem) => problem.source === "check"
@@ -877,7 +886,7 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
     case "IMPLEMENT/RUNNING": return plain(implementRunning(context));
     case "IMPLEMENT/BLOCKED": return implementBlocked(context, exits);
     case "VERIFY/RUNNING": return plain(`Running the selected checks${checksRunBefore(workflow) ? " again" : ""} on the current code. No code is being changed.`);
-    case "VERIFY/BLOCKED": return withAutoFix(context, verifyBlocked(context, exits));
+    case "VERIFY/BLOCKED": return withAutoFix(context, verifyStopped(context, exits));
     // One message for the one stage: the review starts by itself, so waiting to start and running are said once (`workflowMessageKey` keys both by the run's revision).
     case "REVIEW/WAITING":
     case "REVIEW/RUNNING": return plain(`${allPassed} Code and security reviews are running on the ${reviewOnly ? "current" : "checked"} code.`);
