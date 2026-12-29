@@ -4,7 +4,7 @@ import { WORKFLOW_PLAN_MAX_BYTES, PLANNED_TEST_NAMES_HEADING, ownerPlanInstructi
 import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { approvedCodingPlan, type ApprovedPlan } from "./plan-input.js";
-import { withPlannedTestNames } from "./prompts.js";
+import { withPlannedTestNames, withoutNamesOverLimit } from "./prompts.js";
 
 /** The worker reads the last section of this heading as Rovara's own: where Rovara added none, a plan written as Markdown must not hold one. */
 export const withoutForeignNames = (plan: { text: string; testNames?: unknown }): string => (plan.testNames !== undefined ? plan.text : plan.text.replaceAll(`\n## ${PLANNED_TEST_NAMES_HEADING}`, `\n### ${PLANNED_TEST_NAMES_HEADING}`));
@@ -28,5 +28,7 @@ export async function planOfOtherRound(deps: TaskFlowDeps, workflow: WorkflowSna
 /** The words of a checks run with the plan's test names under them. No model reads these words: the protocol gives a checks run no plan, and the worker reads the names from here for the order of the kept tests alone. */
 export async function checksPrompt(deps: TaskFlowDeps, workflow: WorkflowSnapshot, words: string): Promise<string> {
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-  return plan === undefined ? words : `${words}${withAllNames(plan, plan.keepRows ?? { ids: [], only: false }).testNames?.section ?? ""}`;
+  const section = plan === undefined ? undefined : withAllNames(plan, plan.keepRows ?? { ids: [], only: false }).testNames?.section;
+  // The names never cost a rerun its start: with an owner's long note beside them they are left out, and the rerun orders the kept tests without them.
+  return withoutNamesOverLimit(`${words}${section ?? ""}`, section);
 }

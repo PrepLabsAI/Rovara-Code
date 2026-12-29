@@ -333,12 +333,13 @@ describe("no paid round for details alone (review 1229, item 5)", () => {
   const claims: PlanClaim[] = [{ id: "1", text: "Callers can turn text into a lowercase, hyphen-separated slug by importing slugify from the package.", children: [
     { id: "1.1", text: "Runs of characters that are not letters or digits become a single hyphen." }, { id: "1.2", text: "Hyphens at the start and end of the result are removed." },
     { id: "1.3", text: "slugify is defined in src/index.js and exported next to greet." }] }];
-  const ids = ["1", "1.1", "1.2", "1.3"];
-  const planDoc: PlanDocument = { ...PLAN, claims, checks: { proposed: [SUITE], proves: { "proposed-1": ids }, expectOnBase: { "proposed-1": "fail" } }, provesTests: Object.fromEntries(ids.map((id) => [id, ["test/index.test.js::slugify"]])) };
+  const planOf = (own: PlanClaim[]): PlanDocument => { const ids = flat(own).map((claim) => claim.id); return { ...PLAN, claims: own, checks: { proposed: [SUITE], proves: { "proposed-1": ids }, expectOnBase: { "proposed-1": "fail" } }, provesTests: Object.fromEntries(ids.map((id) => [id, ["test/index.test.js::slugify"]])) }; };
   const files = { files: [{ repository: "app", path: "src/index.js", added: 6, removed: 1 }, { repository: "app", path: "test/index.test.js", added: 9, removed: 0 }], complete: true };
   const patched = [{ path: "test/index.test.js", status: "modified", patch: "@@ -1 +1,2 @@\n+test(\"slugify\", () => { assert.equal(slugify(\"A b\"), \"a-b\"); });" }];
   /** The task whose reviews failed exactly `failed`, and the proof of its code. */
-  async function detailWorld(failed: string[]) {
+  async function detailWorld(failed: string[], own: PlanClaim[] = claims) {
+    const ids = flat(own).map((claim) => claim.id);
+    const planDoc = planOf(own);
     const asked = Object.fromEntries(ids.map((id) => [key(id), failed.includes(id) ? noCheck() : passed]));
     const w = await world({ planDoc, reviews: asked });
     const proof = {
@@ -363,6 +364,14 @@ describe("no paid round for details alone (review 1229, item 5)", () => {
   });
   it("starts the round as before when a requirement that decides needs it too", async () => {
     expect(await (await detailWorld(["1.2", "1.3"])).hook()).toEqual({ started: true });
+  });
+  it("names a requirement that decides before the details, however many come first in the plan", async () => {
+    const details = Array.from({ length: 6 }, (_, index) => ({ id: `1.${String(index + 1)}`, text: `helper${String(index)} is defined in src/index.js and exported next to greet.` }));
+    const many: PlanClaim[] = [{ ...claims[0]!, children: [...details, { id: "1.7", text: "Hyphens at the start and end of the result are removed." }] }];
+    const w = await detailWorld([...details.map((claim) => claim.id), "1.7"], many);
+    expect((await w.summary()).requirements.filter((row) => row.implementationDetail === true)).toHaveLength(6);
+    expect(await w.hook()).toEqual({ started: true });
+    expect((await w.read()).workflow!.fixProblems!.map((line) => line.split(":")[0])).toEqual(["1.7", "1.1", "1.2", "1.3", "1.4"]);
   });
   it("starts the round as before when the proof or the changed files cannot be read", async () => {
     const w = async () => await detailWorld(["1.3"]);

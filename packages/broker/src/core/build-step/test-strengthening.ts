@@ -71,18 +71,17 @@ function missingCaseReasonOf(outcomes: readonly TestReviewOutcome[]): string | u
 }
 
 /**
- * Whether every requirement a round would be for is a detail that decides neither its parent nor the merge (`detailNotDeciding`: the same rule Merge reads): a stronger test would change nothing the person waits for, so it is not
- * paid for. Read from the proof record of this very code; a record that cannot be read whole, or that does not name a requirement, says no.
+ * The requirements that are a detail deciding neither its parent nor the merge (`detailNotDeciding`: the same rule Merge reads): a stronger test for one would change nothing the person waits for. Read from the proof record of this
+ * very code; none when the record cannot be read whole, so a round then starts, and names its requirements, as it did without this.
  */
-function onlyDetails(workflow: WorkflowSnapshot, claimIds: readonly string[], proof: ProofContext | undefined, files: ChangedFilesRead | undefined): boolean {
-  if (proof === undefined || proof.readsFailed === true || files === undefined) return false;
+function detailIdsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, files: ChangedFilesRead | undefined): ReadonlySet<string> {
+  if (proof === undefined || proof.readsFailed === true || files === undefined) return new Set();
   try {
     const parts = proofParts(workflow, proof, files);
-    if (parts === undefined || parts.stale === true) return false;
-    const rows = new Map(consistentProof(proofSummaryOfParts(workflow, parts, proof, files)).requirements.map((row) => [row.id, row]));
-    return claimIds.every((id) => { const row = rows.get(id); return row !== undefined && detailNotDeciding(row); });
+    if (parts === undefined || parts.stale === true) return new Set();
+    return new Set(consistentProof(proofSummaryOfParts(workflow, parts, proof, files)).requirements.filter(detailNotDeciding).map((row) => row.id));
   } catch {
-    return false;
+    return new Set();
   }
 }
 
@@ -188,9 +187,13 @@ export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<
     const needed = kept === undefined ? [] : strengthenNeedsOf(kept.reviews, texts, [], texts.size);
     if (kept === undefined || needed.length === 0) return { started: false, why: "no_need" };
     const proof = await input.proof?.().catch(() => undefined);
-    if (onlyDetails(workflow, needed.map((need) => need.claimId), proof, input.files)) return { started: false, why: "no_need" };
+    const details = detailIdsOf(workflow, proof, input.files);
+    if (needed.every((need) => details.has(need.claimId))) return { started: false, why: "no_need" };
     const keepIds = keepRowsOf({ plan: plan?.structured, testProof: proof?.testProof, recordedCheckIds: recordedCheckIdsOf(workflow) }, input.candidateDigest).ids;
-    return await startTestStrengthening(deps, fresh, { workflow, candidateDigest: input.candidateDigest, needs: strengthenNeedsOf(kept.reviews, texts, keepIds), keepIds });
+    // A round names only the first few: the requirements that decide come first, each group in the plan's order, so details never take the place of one the person waits for.
+    const all = strengthenNeedsOf(kept.reviews, texts, keepIds, texts.size);
+    const needs = [...all.filter((need) => !details.has(need.claimId)), ...all.filter((need) => details.has(need.claimId))].slice(0, TEST_STRENGTH_REQUIREMENTS_MAX);
+    return await startTestStrengthening(deps, fresh, { workflow, candidateDigest: input.candidateDigest, needs, keepIds });
   } catch (error) {
     log(deps, { event: "build_step.test_strengthening_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return { started: false, why: "stale" };

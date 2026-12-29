@@ -8,7 +8,7 @@ import { testChangeAsking } from "./test-change-gate.js";
 import { reviewRequestId } from "./review-origin.js";
 import { createHash } from "node:crypto";
 import {
-  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanQuestion, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
+  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanQuestion, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, withoutOnlyKeep, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
   type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
 import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
@@ -163,7 +163,10 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
   feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = [], ownerWords = ownerRound): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined; testNames: { section: string; count: PlannedTestNamesCount } | undefined }> {
   if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: await planOfOtherRound(deps, workflow), testNames: undefined };
   const fixPrompt = found2.length === 0 && !ownerRound ? await fixRoundPrompt(deps, task, workflow) : undefined;
-  if (fixPrompt !== undefined) return { ...fixPrompt, testNames: undefined };
+  if (fixPrompt !== undefined) {
+    const plan = fixPrompt.approvedPlan;
+    return { prompt: fixPrompt.prompt, approvedPlan: plan === undefined || !ownerWords ? plan : { ...plan, markdown: withoutOnlyKeep(plan.markdown) }, testNames: undefined };
+  }
   const approvedText = await approvedCodingPlan(deps.artifacts, workflow);
   // The owner's own words can ask for behaviour the plan does not name: such a round is never said to write tests of behaviour to keep alone.
   const keep = { ids: approvedText.keepRows?.ids ?? [], only: approvedText.keepRows?.only === true && !ownerWords };

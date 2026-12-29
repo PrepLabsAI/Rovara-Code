@@ -47,5 +47,11 @@ export function plannedTestsIn(markdown: string | undefined): PlannedTests {
   return { requirements, onlyKeep: lines.includes(ONLY_KEEP_LINE) && requirements.some((entry) => entry.keep) };
 }
 
+/** The plan without the word that the run writes tests of behaviour to keep alone: for a run that is also given a person's own words, which may ask for more than the plan. The marks and the names stay. */
+export function withoutOnlyKeep(markdown: string): string {
+  const at = markdown.lastIndexOf(`\n${ONLY_KEEP_LINE}\n`);
+  return at < 0 ? markdown : `${markdown.slice(0, at)}${markdown.slice(at + ONLY_KEEP_LINE.length + 1)}`;
+}
+
 /** Every test the plan names, those of requirements to keep first: the order the kept tests are written in starts with them (`kept-test-order.ts`). */
 export const plannedLinksOf = (planned: PlannedTests): string[] => [...new Set([...planned.requirements.filter((entry) => entry.keep), ...planned.requirements.filter((entry) => !entry.keep)].flatMap((entry) => entry.tests))];
