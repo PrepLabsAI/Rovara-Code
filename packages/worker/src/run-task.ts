@@ -12,9 +12,10 @@ import { guardedWorkTreeProof, hasCoderEnvironment } from "./work-tree-proof-gua
 import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
+import { ec2WorkerRuntime } from "./worker-scratch.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { stopSentence, WORKFLOW_CODING_SANDBOX_NOT_STARTED_MESSAGE, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type TestProof, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
+import { stopSentence, WORKFLOW_CODING_SANDBOX_NOT_STARTED_MESSAGE, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WORKFLOW_FILES_NOT_SAVED_MESSAGE, AGENTX_PREAMBLE_VERSION, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type TestProof, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
 import { readSetupProposalAnswer, setupProposalInstructions, setupProposalRetryPrompt } from "./setup-draft.js";
 import { testEnvDraftResult } from "./test-env-detect.js";
 import { applyTestEnvironmentPlan } from "./verification/test-env-plan.js";
@@ -85,7 +86,7 @@ import { ownerRedirectPrompt, reapprovalStop, steerStreaming } from "./steer-inv
 import type { FeedbackApprovalAuthorizer, FeedbackBundleReader } from "./callback-client.js";
 import { readCheckHistory, restoreCheckHistory } from "./verification/check-history.js";
 import { measureProjectBefore, type MeasuredBefore } from "./verification/project-before.js";
-import { candidateUnchangedSinceBase, commitCandidateWorktree, readCandidateRepositories, readCommittedCandidateSourceExport, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
+import { candidateUnchangedSinceBase, commitCandidateWorktree, filesDifferFromCommit, ignoredStagedLine, readCandidateRepositories, readCommittedCandidateSourceExport, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
 import { exportCandidateBuildSourceInScratch, type CandidateBuildSourceExport } from "./e2e-build-source-export.js";
 import { exportBaselineSource, type BaselineSourceExport } from "./baseline-source-export.js";
 import { planDryRunScope, planDryRunWords, proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
@@ -784,7 +785,7 @@ async function runTask(
         candidateCheckDrift = false;
         // A new round of checks on the candidate: the reports of the last one are not this code's (workspace-reports.ts).
         workspaceReports?.newRound();
-        await commitCandidateWorktree(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep));
+        await commitCandidateWorktree(tellingIgnoredStaged(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), onDiagnostic));
       },
       candidateIdentity: async () => JSON.stringify(await readCandidateRepositories(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep))),
       onCandidateDrift: () => { candidateCheckDrift = true; reportedChecksCandidate = undefined; },
@@ -1577,7 +1578,7 @@ async function runTask(
         const completeRetainedPrefix = builtByParts || (execution.progress.length === 0 && taskGraphOrder(graph).every((itemId) => resumedItems.has(itemId)));
         if (completeRetainedPrefix) {
           completedRetainedPrefix = true;
-          const finalized = await commitCandidateWorktree(repositoryInputs);
+          const finalized = await commitCandidateWorktree(tellingIgnoredStaged(repositoryInputs, onDiagnostic));
           if (finalized.length !== 1 || finalized[0]?.treeSha !== execution.finalTreeSha) {
             throw agentXError("OPERATION_INTERRUPTED", "the retained ordered-work candidate changed before its final checks");
           }
@@ -1927,6 +1928,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       packageCache: dependencies.packageCache,
     });
     closeProofRound = () => proof.close();
+    // A clean copy of the commit refuses every check when the files differ from it; the task says why instead.
+    await assertSavedForCleanChecks(proof.clean, readiness.length, repositories, candidateBefore);
     // CLEAN-PROOF-2: a task with test services checks in the services' sealed rounds; they mount the clean checkout the proof round makes, or, when this stage cannot make one, their results say they were not on a clean copy.
     bindTestServicesToProof(testServices, proof);
     // Hotfix H2: with no proof round, the work tree's untracked regenerable caches go before the checks run in it (work-tree-proof-guard.ts).
@@ -2945,6 +2948,17 @@ interface CandidateHelpers {
   repair?: (directory: string) => CandidateRepair;
 }
 
+/** The inputs of a commit, saying in the task's progress which staged files the repository ignores and the snapshot so left out. */
+const filesNotSavedError = () => agentXError("CONFIG_INVALID", `Rovara found that ${WORKFLOW_FILES_NOT_SAVED_MESSAGE}. Your files are kept`);
+
+const tellingIgnoredStaged = (inputs: readonly CandidateRepositoryInput[], say: (message: string) => void): CandidateRepositoryInput[] =>
+  inputs.map((input) => ({ ...input, onIgnoredStaged: (paths) => say(ignoredStagedLine(paths)) }));
+
+/** A hosted worker's clean round checks only the committed files and never commits: where the files differ, the task says why instead of each check refusing. A person's own computer ends as it always did. */
+export async function assertSavedForCleanChecks(clean: boolean, checks: number, repositories: ReadonlyArray<CandidateRepositoryInput>, candidate: ReadonlyArray<CandidateRepository>): Promise<void> {
+  if (clean && checks > 0 && ec2WorkerRuntime(process.env) && await filesDifferFromCommit(repositories, candidate)) throw filesNotSavedError();
+}
+
 /**
  * The candidate inputs for every prepared repository, each with the task's base commit: the base the broker pinned
  * when it sent one, otherwise the commit preparation resolved (absent for an old manifest without a usable commit).
@@ -2966,6 +2980,8 @@ function candidateInputs(
       ...(baseCommitSha === undefined ? {} : { baseCommitSha }),
       ...(helpers?.sweep === undefined ? {} : { sweep: () => helpers.sweep!(directory) }),
       ...(helpers?.repair === undefined ? {} : { repair: helpers.repair(directory) }),
+      // Only a hosted worker's workspace is Rovara's alone (the same marker that forbids the local shell there); a person's own checkout keeps the refusal to replace staged work.
+      ...(ec2WorkerRuntime(process.env) ? { ownsIndex: true } : {}),
     };
   });
 }

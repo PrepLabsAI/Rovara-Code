@@ -1,6 +1,6 @@
 // The retired developer action schemas over the core's existing steps. Authority and the round's money are checked before writes.
 import {
-  AgentXError, ContinueDeveloperTaskRequestSchema, WorkflowPublishRetryRequestSchema, agentXError, when, workflowPublicationRetryable, workflowReadmitsApplicationRound, workflowSelectedChecks,
+  AgentXError, ContinueDeveloperTaskRequestSchema, WORKFLOW_BLOCK_REASONS, WorkflowPublishRetryRequestSchema, agentXError, when, workflowPublicationRetryable, workflowReadmitsApplicationRound, workflowSelectedChecks,
   type ContinueDeveloperTaskRequest, type DocumentStore, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { reviewTaskOnRequest } from "../core/task-flow/manual-review.js";
@@ -107,6 +107,7 @@ async function retryStep(deps: TaskFlowDeps, options: TaskActionsOptions, caller
   const asked = retryActivityLine(caller.principal.displayName, workflow.stage);
   if (request.expectedRevision !== undefined && request.expectedRevision !== workflow.revision) stale("this retry is out of date; refresh the task and try again");
   if (verificationRetryOffered(workflow)) {
+    refuseUnsavedRecheck(workflow);
     await retryChecks(deps, options, caller, task, request, actorId);
     return;
   }
@@ -139,6 +140,11 @@ async function publishRetryReplayed(deps: TaskFlowDeps, task: TaskRecord, expect
   const digest = task.workflow?.candidate?.digest;
   if (expectedRevision === undefined || digest === undefined) return false;
   return (await workspaceOperations(deps, task.workspaceId)).some((operation) => operation.kind === "publish" && operation.publication?.workflowRevision === expectedRevision && operation.workflowRevision === expectedRevision + 1 && operation.publication.candidateDigest === digest);
+}
+
+/** Checks never commit, so another round would stop the same way: only coding again saves the files. */
+function refuseUnsavedRecheck(workflow: WorkflowSnapshot): void {
+  if (workflow.stage === "VERIFY" && workflow.blockReason === WORKFLOW_BLOCK_REASONS.filesNotSaved) throw agentXError("CONFIG_INVALID", `${workflow.blockReason} Use Retry coding.`);
 }
 
 function verificationRetryOffered(workflow: WorkflowSnapshot): boolean {

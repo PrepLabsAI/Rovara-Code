@@ -1,7 +1,7 @@
 // S1: the task action registry's entries, one plain exported array (4.2). An entry says who may take the action (a named rule), when it is offered (pure over the stored task and the host's capability), what it asks of the person
 // (its form and confirm), and how it is performed (ONE call into the function the web already uses). There is no registration function and no hook; the feature interface of F4 later adds a feature's entries to this list.
 // The held entries (people add and role) are declared here so every surface lists them as excluded with their reason (`TASK_ACTION_NOTES`).
-import { ACTION_WORDS, mergeWaitRetryLabel, planCardApproveLabel, stepRetryLabel, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
+import { ACTION_WORDS, WORKFLOW_BLOCK_REASONS, mergeWaitRetryLabel, planCardApproveLabel, stepRetryLabel, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
 import { currentDocumentType } from "../decisions/workflow-subject.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { closeRisk, closeWhen, describeClose, performClose } from "./effects/close.js";
@@ -27,6 +27,8 @@ const wordsOf = (id: TaskActionId) => (): string => ACTION_WORDS[id].label;
 /** "Approve and build" only on a plan; "Approve" on a design and on the requirements (what Approve does next is the line under the button). */
 const approveLabel = (task: TaskRecord): string => (task.workflow === undefined ? ACTION_WORDS["plan.approve"].label : planCardApproveLabel(currentDocumentType(task.workflow)));
 const retryLabel = (task: TaskRecord): string => mergeWaitRetryLabel(task.workflow?.state === "BLOCKED" && task.workflow.stage === "WAIT_FOR_MERGE" ? task.workflow.blockReason : undefined) ?? (task.workflow === undefined || retryKindOf(task.workflow) === "publish" ? stepRetryLabel("PULL_REQUEST") : stepRetryLabel(task.workflow.stage, checkChoiceOf(task.workflow) !== undefined));
+/** Where the checks found unsaved files, sending back IS the coding retry, and the block's own words say "Retry coding". */
+const sendBackLabel = (task: TaskRecord): string => (task.workflow?.blockReason === WORKFLOW_BLOCK_REASONS.filesNotSaved ? stepRetryLabel("IMPLEMENT") : ACTION_WORDS["work.send-back"].label);
 
 export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "plan.approve", who: "plan-decider", risk: planApproveRisk, dialog: () => false, label: approveLabel, when: (env, task, caller) => planApproveWhen(env, task, caller), describe: (env, caller, task) => describeApprove(env, caller, task), perform: performApprove },
@@ -37,7 +39,7 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "step.retry", who: "owner", risk: money, label: retryLabel, dialog: (task) => task.workflow !== undefined && retryKindOf(task.workflow) === "checks" && checkChoiceOf(task.workflow) !== undefined, when: (_env, task) => stepRetryWhen(task), describe: (env, _caller, task) => describeStepRetry(env, task), perform: performStepRetry },
   { id: "task.review", who: "owner", risk: money, label: () => stepRetryLabel("REVIEW"), dialog: () => false, when: (_env, task) => reviewWhen(task), describe: describeReview, perform: performReview },
   { id: "task.retry-reviews", who: "owner", risk: money, label: wordsOf("task.retry-reviews"), when: (env, task) => retryReviewsWhen(env, task), perform: performRetryReviews },
-  { id: "work.send-back", who: "owner", risk: money, label: wordsOf("work.send-back"), when: (_env, task) => sendBackWhen(task), describe: describeSendBack, perform: performSendBack },
+  { id: "work.send-back", who: "owner", risk: money, label: sendBackLabel, when: (_env, task) => sendBackWhen(task), describe: describeSendBack, perform: performSendBack },
   { id: "findings.resolve", who: "owner", risk: findingsRisk, label: wordsOf("findings.resolve"), when: (_env, task) => findingsWhen(task), describe: describeFindings, perform: performFindings },
   { id: "feedback.fix", who: "owner", risk: money, label: wordsOf("feedback.fix"), when: (_env, task) => feedbackChoiceWhen(task), describe: describeFix, perform: performFix },
   { id: "feedback.dismiss", who: "owner", risk: routine, label: wordsOf("feedback.dismiss"), when: (_env, task) => feedbackChoiceWhen(task), perform: performDismiss },
