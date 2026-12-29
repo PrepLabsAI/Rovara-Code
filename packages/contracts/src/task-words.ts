@@ -229,6 +229,7 @@ export const GROWTH_WORDS = {
     notice: "the result could not be told to you",
     reviewer: "the reviewer did not answer",
     refused: "no model fits the checking stage",
+    unreadable: "the reviewer's answer could not be read",
   } as Readonly<Record<string, string>>,
   /**
    * A spending limit, or a spend that could not be read, stopped them. Each cause has its own sentence, so the person knows who can lift it: the task's own limit (the default), its project's per-task limit, the company's limit
@@ -261,6 +262,7 @@ export const GROWTH_WORDS = {
   short: {
     foundProblems: (level: string): string => `The ${level} reviews found problems to fix.`,
     couldNotRun: (level: string): string => `The ${level} reviews could not run on this version.`,
+    unreadable: (level: string): string => `The ${level} reviews' answer could not be read.`,
     taskCallLimit: (): string => "Rovara asked the reviewer as often as it will for this task.",
     callLimit: (): string => "Rovara asked the reviewer as often as it will for this version.",
     unsupported: (level: string): string => `The chosen checking model cannot run the ${level} reviews.`,

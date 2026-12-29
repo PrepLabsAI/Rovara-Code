@@ -19,7 +19,7 @@ import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
 import { shapeOf, unreadableAskOf, type UnreadableNote } from "./unreadable-ask.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
-import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type SchemaTrace, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, unansweredWithFormat, type CheckingModel, type SchemaTrace, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
 /** The failure of a review call that was sent and not answered (a timeout, or a failure after the request went out): it may have been paid for, so the review is not asked again for the same code. */
 export const SENT_UNANSWERED = "sent_unanswered";
@@ -594,9 +594,6 @@ export function reviewCallPromptBytes(input: Omit<TestReviewInput, "call" | "met
  */
 export const callFailureOf = (error: unknown, cutByPass: boolean): string =>
   error instanceof TierReviewAnswerCut ? ANSWER_CUT : unansweredWithFormat(error) ? FORMAT_UNANSWERED : cutByPass ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error);
-
-/** A call that was sent with a reply format and got no answer (a deadline, or a failure after the send): see `callFailureOf`. */
-export const unansweredWithFormat = (error: unknown): boolean => (error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry) && error.schemaSent;
 
 /** One call of a review: the requirements it shows, answered by id. */
 async function reviewChunk(input: TestReviewInput, requirements: readonly ReviewedRequirement[]): Promise<TestReviewAnswers> {

@@ -14,8 +14,8 @@ import {
   DOCS_ROUTE_LINES_MAX, TIER_RULES_VERSION, capReasons, higherLevel, raiseTier, tierGrowthPhrase, type TierReason, plannedPathsExceeded, planningLevelOf, recordGrowth, recordTier, recordTierReview, skippedPlanning, tierFromDiff, tierGrowthSentence, tierRank, tierReviewRecorded, type ChangeTier, type TierFile, type TierLevel,
 } from "../decisions/change-tier.js";
 import { floorOwed, reviewTextOf, withoutTierReviews } from "../decisions/tier-floor-state.js";
-import { applyReviewerFloor, recordReviewerFloor, type ReviewerFloorResult } from "../decisions/tier-reviewer.js";
-import { REVIEW_RUNS_MAX, failureKindsOf, owedLevelOf, reviewAttempt, type CapLimit } from "../merge/grown-owed.js";
+import { REVIEW_TIMEOUT_MS, applyReviewerFloor, recordReviewerFloor, type ReviewerFloorResult } from "../decisions/tier-reviewer.js";
+import { ASK_AGAIN_TOKEN, REVIEW_RUNS_MAX, askedAgainByItself, failureKindsOf, owedLevelOf, reviewAttempt, type CapLimit } from "../merge/grown-owed.js";
 import { baseCommitsOf, boundCommits, readTierInput, seenHeadsOf, unseenCommits, type TierReadTarget, type UnseenCommitsRead } from "../merge/change-tier-read.js";
 import { changeRequestRef } from "../merge/host-port.js";
 import { inertLine } from "../proof/inert-text.js";
@@ -35,8 +35,9 @@ import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { changeDescription, pushDescription, type DescriptionSink } from "./description-text.js";
 import { fileListsOf } from "./repository-coverage.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
-import { DEFERRED, checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
-import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall, roleReviewKeep } from "./tier-review-budget.js";
+import { DEFERRED, checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose, type RoleAsks } from "./tier-review-calls.js";
+import type { ReplyFormat } from "./review-reply-schemas.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall, roleAskMarks, roleReviewKeep } from "./tier-review-budget.js";
 import { createHash } from "node:crypto";
 
 /** `deferred`: a review was left for the next pass because this pass had no time left to see its call through (nothing was recorded for it). */
@@ -44,6 +45,13 @@ export type TierChecksOutcome = "not_owed" | "checked" | "unavailable" | "deferr
 
 /** The least time a pass must have left to start a review call that follows another one in the same round (a call the function's end cuts off is paid for and lost; the first call of a pass always starts). */
 export const REVIEW_START_MIN_MS = 10_000;
+/**
+ * OP 1229: how far past the pass's end a review call with the reply format may run. The job leaves its function 10 s after the pass (`exitMarginMs`, core-host/jobs.ts), so such a call always ends inside the function that asked it, with time
+ * to keep what it answered; a first use of a format can take about 90 seconds, longer than any pass, and would otherwise end with the function in the middle of the call. A call without a format has the time it always had.
+ */
+export const FORMAT_CALL_PAST_PASS_MS = 6_000;
+/** The least time a review call with the reply format is given: with less, the review is asked plain. */
+export const FORMAT_CALL_MIN_MS = 15_000;
 
 /** How many times the record is written before the pass gives up (the next pass reads it again). */
 const WRITE_ATTEMPTS = 5;
@@ -287,8 +295,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     const paying = payingDeps(deps, paidStore);
     // Every reviewer call is counted against the task's spend when the install meters it; a refusal is an unavailable reviewer (fail closed).
     // Every call is also COUNTED, before it is made and whether or not this pass can write its result (`tier-review-budget.ts`): a pass whose result never lands pays again on the next tick, and only a count stops that.
-    const meterFor = (purpose: TierReviewPurpose) => async (prompt?: string): Promise<TierMeterAnswer> => {
-      const room = deps.tierReviewMeter === undefined ? true : await deps.tierReviewMeter({ taskId: task.taskId, purpose, model: checking.model, promptChars: input.patchText.length, ...(prompt === undefined ? {} : { prompt }) });
+    const meterFor = (purpose: TierReviewPurpose) => async (prompt?: string, format?: ReplyFormat): Promise<TierMeterAnswer> => {
+      const room = deps.tierReviewMeter === undefined ? true : await deps.tierReviewMeter({ taskId: task.taskId, purpose, model: checking.model, promptChars: input.patchText.length, ...(prompt === undefined ? {} : { prompt }), ...(format === undefined ? {} : { format }) });
       if (room !== true) return room;
       const reserved = await reserveReviewerCall(paying, { taskId: task.taskId, head });
       if (reserved === "ok") return true;
@@ -331,6 +339,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // The grow-after-build stop: the grown tier's reviews on this head, once.
     let grown: { level: TierLevel; result: GrownReviewResult } | undefined;
     let deferred = false;
+    let settleAsks: () => Promise<void> = async () => undefined;
     const level = draft?.tier?.level;
     const grew = level !== undefined && (tierRank(level) > tierRank(planned) || draft?.grewAfterBuild !== undefined);
     noteLevel(where, level, grew);
@@ -342,8 +351,10 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // An install with no reviewer to call (Code's laptop) cannot run them: for a task that ran its whole plan that is recorded for the head, so the person is told and the task never waits on a run that cannot happen.
     if (grew && level !== "small" && draft?.tier?.headSha === head && !tierReviewRecorded(draft, level, head) && !attempted && blockingFailure(draft, head) === undefined && (call !== undefined || !lighter)) {
       // Reviews of this head and level that already RAN and were paid for (a pass whose write of their result did not land) are used as they were, never asked again; a fresh run is kept at once, before the record is written.
+      const asks = await grownAsksOf(deps, paying, { task, head, level, model: checking.model, endsAt });
+      settleAsks = asks.settle;
       const result = await grownReviewsOnce(paying, { taskId: task.taskId, head, level }, () => grownReviewsOf({
-        call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head),
+        call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt, format) => meterFor(purpose)(prompt, format), asks, passed: passedRolesOf(draft, level, head),
         keep: roleReviewKeep(paying, { taskId: task.taskId, head, level }), canStart: timeForAnotherCall(deps, endsAt),
       }, input.diff.files, lighter));
       // Left for the next pass (no time to see the second review through): nothing is recorded for the round, and the review that answered is already kept.
@@ -360,7 +371,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
         // The task's spending limit is not a run of the reviewer: it does not use up the runs (the review is asked again once the limit lets it through).
         const runs = (earlier === undefined ? 0 : runsOf(earlier)) + (grown.result.failure === "cap" ? 0 : 1);
         const noted = withQuickChecks(current, [...rolePassEntries(current, grown.result, grown.level, head, at), quickCheckEntry({ kind: "code_config", outcome: "failed", at,
-          detail: `${reviewAttempt(grown.level, head)} ${String(grown.result.findings)} findings, ${String(grown.result.mustFix)} must be fixed${grown.result.completed ? "" : `; did not run (${grown.result.failure ?? "unknown"}); runs=${String(runs)}${limitToken(grown.result)}`}` })]);
+          detail: `${reviewAttempt(grown.level, head)} ${String(grown.result.findings)} findings, ${String(grown.result.mustFix)} must be fixed${grown.result.completed ? "" : `; did not run (${grown.result.failure ?? "unknown"}); runs=${String(runs)}${limitToken(grown.result)}${askAgainToken(grown.result)}`}` })]);
         return withoutTierReviews(noted, head);
       }
       const noted = withQuickChecks(current, [quickCheckEntry({ kind: "code_config", outcome: passed ? "passed" : "failed", at,
@@ -399,6 +410,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
       }
     }
     if (!written) return logTierStop(deps, task, where, { kind: "record_busy", message: "the task's record kept changing under the write (or the task closed)" });
+    // The round is on the record: an answer it could not read is counted there, and the next run asks for a new one.
+    await settleAsks();
     where.phase = "notice";
     // A small change that grew to risky: the scope question (from the head's own deterministic reasons), the banner on the pull request, and the notice, once per question.
     if (finalFlow !== undefined && scoped.question !== undefined) await scopeNotice(deps, task, { flow: finalFlow, question: scoped.question, asked: scoped.asked, at, targets });
@@ -415,6 +428,23 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
 
 /** Whether a pass that ends at `endsAt` has the time to start another review call (`REVIEW_START_MIN_MS`); a pass with no end known always has. */
 const timeForAnotherCall = (deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined) => (): boolean => endsAt === undefined || endsAt - (deps.now?.() ?? new Date()).getTime() >= REVIEW_START_MIN_MS;
+
+/**
+ * OP 1229: what the grown tier's two reviews are asked with: the mark of each review's ask (`roleAskMarks`, kept in the store a paid answer is kept in), the time a call with the reply format has in this pass (none for a model that takes no
+ * format, `tierReviewTakesFormat`: it is asked as it always was), and the log line of an answer that could not be read.
+ */
+export async function grownAsksOf(deps: Pick<TaskFlowDeps, "tierReviewTakesFormat" | "now" | "log" | "companyId">, paying: Pick<TaskFlowDeps, "store" | "companyId" | "now">, at: { task: Pick<TaskRecord, "taskId">; head: string; level: TierLevel; model: CheckingModel["model"]; endsAt: number | undefined }): Promise<RoleAsks & { settle: () => Promise<void> }> {
+  const takesFormat = await deps.tierReviewTakesFormat?.(at.model).catch(() => false) === true;
+  return {
+    ...roleAskMarks(paying, { taskId: at.task.taskId, head: at.head, level: at.level }),
+    formatWindowMs: () => {
+      if (!takesFormat) return undefined;
+      const left = (at.endsAt ?? Number.POSITIVE_INFINITY) + FORMAT_CALL_PAST_PASS_MS - (deps.now?.() ?? new Date()).getTime();
+      return left < FORMAT_CALL_MIN_MS ? undefined : Math.min(REVIEW_TIMEOUT_MS, left);
+    },
+    onUnreadable: (role, note) => { log(deps, { event: "tier_review.unreadable", taskId: at.task.taskId, purpose: role, level: at.level, head: at.head, ...note }); },
+  };
+}
 
 /** The pass's one line of what it did: the floor, the grown reviews, and whether a reviewer is wired. */
 function logDone(deps: TaskFlowDeps, task: TaskRecord, done: { level: TierLevel | undefined; floor: ReviewerFloorResult | undefined; grown: { result: GrownReviewResult } | undefined; reviewer: "missing" | "wired" }): void {
@@ -582,7 +612,7 @@ function rolePassEntries(flow: WorkflowFlow, result: GrownReviewResult, level: T
 
 /**
  * Whether the grown review of this level and head has been asked and is not to be asked again now. A review that could not run (an outage, nothing found) is run again on a later pass, once the reviewer is back: it gave no
- * answer, so running it again cannot shop for one. One that ran is not. At most `REVIEW_RUNS_MAX` runs on one head, each a while after the one before (10, 20, 40 minutes...); then only Retry or a new push runs it again. A
+ * answer, so running it again cannot shop for one. So is one whose answer could not be read and can hold no must-fix (OP 1229). One that ran is not. At most `REVIEW_RUNS_MAX` runs on one head, each a while after the one before (10, 20, 40 minutes...); then only Retry or a new push runs it again. A
  * spending-limit stop is asked again, for free (nothing is called while the limit holds), with no count: the person has been told, and the review runs once the limit lets it through.
  */
 function reviewAttempted(flow: WorkflowFlow | undefined, level: TierLevel, head: string, nowMs: number): boolean {
@@ -599,6 +629,9 @@ function reviewAttempted(flow: WorkflowFlow | undefined, level: TierLevel, head:
 /** The separate `limit=` token of an attempt's detail: whose limit (or which unreadable spend) stopped the reviews. Only for a stop by a limit; the failure kind stays `cap`, so an older build reads the record as it always did. */
 const limitToken = (result: GrownReviewResult): string => (result.failure === "cap" && result.capLimit !== undefined ? `; limit=${result.capLimit}` : "");
 
+/** The separate token of an attempt whose answer could not be read and may be asked again by itself (`ASK_AGAIN_TOKEN`). */
+const askAgainToken = (result: GrownReviewResult): string => (result.askAgain === true ? `; ${ASK_AGAIN_TOKEN}` : "");
+
 /** The words of a stop for the person's status line, one per cause. */
 const stopWords: Readonly<Record<CapLimit, string>> = {
   task: "The task's spending limit", project: "The project's per-task spending limit", day: "The company's spending limit for today",
@@ -610,6 +643,7 @@ function growthOutcome(level: TierLevel, result: GrownReviewResult): string {
   if (result.completed) return result.mustFix === 0 ? `The ${level} reviews ran on the current version and found nothing that must be fixed.` : `The ${level} reviews found ${String(result.mustFix)} things that must be fixed before it can merge.`;
   if (result.failure === "task_call_limit") return `Rovara has already asked the reviewer as many times as it will for this task by itself, so the ${level} reviews were not run. Retry the reviews to let it ask again, send the change back to coding, or close the task.`;
   if (result.failure === "call_limit") return `Rovara has already asked the reviewer as many times as it will for this version, so the ${level} reviews were not run again. It can't be merged until a new version is reviewed.`;
+  if (result.mustFix === 0 && result.failure?.split(", ").includes("malformed") === true) return `The reviewer's answer could not be read, so it can't be merged until the ${level} reviews have run.`;
   return result.failure === "cap" ? `${stopWords[result.capLimit ?? "task"]} stopped the ${level} reviews, so it can't be merged until they have run.` : `The ${level} reviews could not run, so it can't be merged until a new version is reviewed.`;
 }
 
@@ -622,11 +656,10 @@ async function growthNotice(deps: TaskFlowDeps, task: TaskRecord, input: { tier:
     .catch((error: unknown) => log(deps, { event: "tier_checks.notice_not_written", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
 }
 
-/** A grown review that could not run (an outage) and found nothing that must be fixed: it holds nothing by itself, and is run again. */
+/** A grown review that could not run (an outage, or an answer that could not be read and can hold no must-fix: `askedAgainByItself`) and found nothing that must be fixed: it holds nothing by itself, and is run again. */
 function isOutageEntry(check: FlowQuickCheck): boolean {
   const detail = check.detail ?? "";
-  const kinds = failureKindsOf(detail);
-  return check.outcome === "failed" && /\breview level=/u.test(detail) && kinds.length > 0 && kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "cap") && /\b0 must be fixed/u.test(detail);
+  return check.outcome === "failed" && /\breview level=/u.test(detail) && askedAgainByItself(detail) && /\b0 must be fixed/u.test(detail);
 }
 
 /** A failed check of this head that blocks it: every failed own entry except an outage of a review (which is run again). */

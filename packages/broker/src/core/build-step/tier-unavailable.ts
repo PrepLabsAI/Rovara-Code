@@ -4,7 +4,7 @@
 import { change, when, type WorkflowFlow } from "@agentx/contracts";
 import { tierReviewRecorded, type TierLevel } from "../decisions/change-tier.js";
 import { withoutTierReviews } from "../decisions/tier-floor-state.js";
-import { REVIEW_RUNS_MAX, failureKindsOf, reviewAttempt } from "../merge/grown-owed.js";
+import { REVIEW_RUNS_MAX, askedAgainByItself, failureKindsOf, reviewAttempt } from "../merge/grown-owed.js";
 import { inertLine } from "../proof/inert-text.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { flowIs } from "../task-flow/flow-guard.js";
@@ -42,6 +42,10 @@ function runsSoFar(flow: WorkflowFlow | undefined, level: TierLevel, head: strin
   return earlier === undefined ? 0 : Number(/\bruns=(\d+)/u.exec(earlier.detail ?? "")?.[1] ?? "1");
 }
 
+/** OP 1229: whether the head's attempt is an answer that could not be read and could hold a must-fix: it waits for a person, and a pass that could not run never writes over it (that would ask for another answer by itself). */
+const waitsForPerson = (flow: WorkflowFlow | undefined, level: TierLevel, head: string): boolean =>
+  ownQuickChecks(flow).some((check) => check.detail?.includes(reviewAttempt(level, head)) === true && failureKindsOf(check.detail).includes("malformed") && !askedAgainByItself(check.detail));
+
 /** The attempt as the pass writes one: no findings, did not run, and why (the phase). `limit=` and the review's own tokens are never in it. */
 export const unavailableAttempt = (level: TierLevel, head: string, runs: number, phase: TierPhase): string => `${reviewAttempt(level, head)} 0 findings, 0 must be fixed; did not run (unavailable); runs=${String(runs)}; why=${phase}`;
 
@@ -67,7 +71,7 @@ export async function noteTierUnavailable(deps: TaskFlowDeps, task: TaskRecord, 
       if (current === undefined || current.closedAt !== undefined || flow === undefined || tierReviewRecorded(flow, level, head)) return;
       const runs = runsSoFar(flow, level, head);
       // A head whose runs are spent stays as it is (only a new push runs it again); the entry is kept as written.
-      if (runs >= REVIEW_RUNS_MAX) return;
+      if (runs >= REVIEW_RUNS_MAX || waitsForPerson(flow, level, head)) return;
       const noted = withoutTierReviews(withQuickChecks(flow, [quickCheckEntry({ kind: "code_config", outcome: "failed", at: iso(deps), detail: unavailableAttempt(level, head, runs + 1, where.phase) })]), head);
       const written = await deps.store.update({ key: taskKey(task.taskId), ops: [change.set(["workflow", "flow"], JSON.parse(JSON.stringify(noted)) as never)], condition: when.and(when.notExists("closedAt"), flowIs(flow)) });
       if (written.applied) return;

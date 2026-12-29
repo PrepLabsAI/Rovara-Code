@@ -9,11 +9,12 @@
 import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, change, companyScoped, when, type OrgId } from "@agentx/contracts";
 import { stageAudit } from "../task-flow/admission.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import type { GrownReviewResult, GrownReviewRole, RoleKeep } from "./tier-review-calls.js";
+import type { GrownReviewResult, GrownReviewRole, RoleAskMark, RoleAsks, RoleKeep } from "./tier-review-calls.js";
 
 /**
  * The most calls one head of a pull request is reviewed with. A head needs the floor's questions (1) or the grown tier's two reviews (2); a reviewer that is down is asked again at most `REVIEW_RUNS_MAX` (3) times, each
- * run asking two reviews with one retry before anything was sent: 2 + 3 x 4 = 14. A call that is refused before it is sent costs nothing, so the cap is above what an honest head can use.
+ * run asking two reviews with one retry before anything was sent: 2 + 3 x 4 = 14. A call that is refused before it is sent costs nothing, so the cap is above what an honest head can use. OP 1229: a call with the reply format that was not
+ * answered is asked again plain in the same run, and the review stays plain on that head after it: one more call for each of the two reviews, 16.
  */
 export const REVIEWER_CALLS_PER_HEAD_MAX = 16;
 /** The most background reviewer calls one task makes in all (about fifteen heads' worth of honest reviews). A task that reaches it is not reviewed again by itself; a person decides. */
@@ -123,6 +124,31 @@ export const roleReviewKeep = (deps: Pick<TaskFlowDeps, "store" | "companyId" | 
   const levelOf = (role: GrownReviewRole): string => `${input.level}#${role}`;
   return { get: (role) => keptReviewResult(deps, { ...input, level: levelOf(role) }), put: (role, result) => keepReviewResult(deps, { ...input, level: levelOf(role), result }) };
 };
+
+/**
+ * OP 1229: the mark of each review's ask (`RoleAskMark`), in a row of its own beside its kept answer (`ASK#<head>#<level>#<role>`). Never throws: a mark that cannot be read or written means the review is asked plain, as it always was.
+ * `clear` takes away whatever mark is there; `settle` only the marks of answers that could not be read, once the round they belong to is on the task's record.
+ */
+export function roleAskMarks(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now">, input: { taskId: string; head: string; level: string }): Pick<RoleAsks, "get" | "put" | "clear"> & { settle: () => Promise<void> } {
+  const pk = reviewerCallsPk(deps.companyId, input.taskId);
+  const keyOf = (role: GrownReviewRole) => ({ pk, sk: `ASK#${input.head}#${input.level}#${role}` });
+  return {
+    get: async (role) => {
+      try {
+        const row = await deps.store.get(keyOf(role));
+        // A row that is there and does not say more is an ask that never ended: the next one is plain.
+        return row === undefined ? undefined : row["state"] === "unreadable" ? { state: "unreadable", askAgain: row["askAgain"] === true } : { state: "format_open" };
+      } catch { return { state: "format_open" }; }
+    },
+    put: async (role, mark: RoleAskMark) => {
+      const item = { ...keyOf(role), entityType: ROW.entityType, companyId: String(deps.companyId), taskId: input.taskId, head: input.head, level: input.level, ...mark, at: (deps.now?.() ?? new Date()).toISOString() };
+      // A format is opened only where no mark stands: two passes at once never both wait on it.
+      try { return (await deps.store.put({ item, ...(mark.state === "format_open" ? { condition: when.absent() } : {}) })).applied; } catch { return false; }
+    },
+    clear: async (role) => { await deps.store.delete({ key: keyOf(role) }).catch(() => undefined); },
+    settle: async () => { await Promise.all((["code_review", "security_review"] as const).map((role) => deps.store.delete({ key: keyOf(role), condition: when.eq("state", "unreadable") }).catch(() => undefined))); },
+  };
+}
 
 /**
  * The reviews of this head and level: the kept answer when they already ran, else `run` (and its answer is kept at once, when it ran, before the caller writes it anywhere). The one place the tier pass pays for the grown
