@@ -12,13 +12,13 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { KIND_REVIEW_CHECK_ID, kindReviewKeyFor } from "../proof/row-kind.js";
-import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
+import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
 import { kindReviewPromptBytes, kindReviewRequirementsOf, reviewKinds, type KindReviewedRequirement } from "./kind-review.js";
 import type { TestReviewAnswers } from "./test-review.js";
 import { fileHeadOf, severalRepositoriesIn } from "./test-review-context.js";
 import {
-  TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReviewNoting, formatOffForAny, outcomeAfterCut, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
+  TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReviewNoting, formatOffForAny, outcomeAfterCut, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
   type TestReviewRunInput, type TestReviewRunOutcome,
 } from "./test-review-run.js";
 
@@ -135,7 +135,7 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input
   const fresh = await readKeptRow(paying, workspace, digest, proofRulesOf(input.proof?.testProof), at.texts);
   const asking = at.owed.filter((requirement) => fresh === undefined || !isSettledIn(fresh, kindReviewKeyFor(requirement.id)));
   if (asking.length === 0) return "already";
-  const answers = at.givingUp ? givenUp(asking) : await kindAnswersOf(paying, task, { asking, addedText: addedNonTestTextOf(input.files), digest, formatOff: formatOffForAny(fresh, asking.map((requirement) => kindReviewKeyFor(requirement.id)), at.tookOver) });
+  const answers = at.givingUp ? givenUp(asking) : await kindAnswersOf(paying, task, { asking, addedText: addedNonTestTextOf(input.files), digest, endsAt: input.endsAt, formatOff: formatOffForAny(fresh, asking.map((requirement) => kindReviewKeyFor(requirement.id)), at.tookOver) });
   await keepReview(paying, workspace, digest, {
     answers: asking.map((requirement) => {
       const key = kindReviewKeyFor(requirement.id);
@@ -150,12 +150,14 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input
 const givenUp = (asking: readonly KindReviewedRequirement[]): TestReviewAnswers => Object.fromEntries(asking.map((requirement) => [requirement.id, { ran: false as const, failure: TEST_REVIEW_GAVE_UP }]));
 
 /** The kind review's answers: the call, or for every requirement the reason it could not be made (no reviewer, no meter, no model, an error). Never a pass without a call. */
-async function kindAnswersOf(paying: TaskFlowDeps, task: TaskRecord, at: { asking: readonly KindReviewedRequirement[]; addedText: string; digest: string; formatOff: boolean }): Promise<TestReviewAnswers> {
+async function kindAnswersOf(paying: TaskFlowDeps, task: TaskRecord, at: { asking: readonly KindReviewedRequirement[]; addedText: string; digest: string; formatOff: boolean; endsAt: number | undefined }): Promise<TestReviewAnswers> {
   const all = (failure: string): TestReviewAnswers => Object.fromEntries(at.asking.map((requirement) => [requirement.id, { ran: false as const, failure }]));
   const checking = await checkingModelOf(paying, task.workspaceId).catch(() => undefined);
   const call = paying.tierReviewCall;
   if (call === undefined) return all("no_reviewer");
   if (paying.tierReviewMeter === undefined) return all("no_meter");
   if (checking === undefined) return all("no_model");
-  return reviewKinds({ call, model: checking, requirements: at.asking, ...(at.formatOff ? { formatOff: true as const } : {}), addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length), onUnreadable: (note) => { log(paying, { event: "kind_review.unreadable", taskId: task.taskId, ...note }); } }).catch(() => all("review_error"));
+  // The pass's own end cuts the call (as the test reviews' `answersOf`): the function never ends in the middle of it.
+  const callMs = at.endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, at.endsAt - (paying.now?.() ?? new Date()).getTime() - TEST_REVIEW_COMMIT_MARGIN_MS);
+  return reviewKinds({ call, model: checking, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), requirements: at.asking, ...(at.formatOff ? { formatOff: true as const } : {}), addedText: at.addedText, meter: meterOf(paying, task, checking, at.digest, at.addedText.length), onUnreadable: (note) => { log(paying, { event: "kind_review.unreadable", taskId: task.taskId, ...note }); } }).catch(() => all("review_error"));
 }

@@ -363,7 +363,7 @@ async function readPublicationHead(deps: TaskFlowDeps, operation: OperationRecor
 /**
  * OP 1228: where the checking model is sent a reply format, the publication does not ask the reviews: it has no end time of its own inside a function that lives 60 seconds, and a first use of a format can take longer, which froze the
  * function in the middle of the call. The task goes on the review pass's due list (due at once, never looked at, so it is taken first), exactly as the merge job leaves them; the pull request says "being reviewed" until the pass keeps the
- * answers. Any other model: asked here, as before. A model that cannot be read is left to the pass too.
+ * answers. Any other model: asked here, as before; so is a checking model that cannot be read (`checking` undefined: no call can be made). A transport that cannot say whether the model is sent a format leaves it to the pass.
  */
 async function reviewsLeftToPass(deps: TaskFlowDeps, task: TaskRecord): Promise<VerifyPassOptions> {
   if (deps.tierReviewTakesFormat === undefined) return {};

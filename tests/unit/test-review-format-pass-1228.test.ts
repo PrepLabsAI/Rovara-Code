@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { TierReviewAnswerCut, TierReviewNoRetry, type SchemaTrace } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { TEST_REVIEW_FORMAT, KIND_REVIEW_FORMAT } from "../../packages/broker/src/core/build-step/review-reply-schemas.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PROOF_RULES_VERSION, queryAll, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
 import { replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
@@ -296,6 +296,32 @@ describe("OP 1228: the reply format in the review pass and in the publication", 
     await w.store.put({ item: { ...(await w.workspace()), sk: `TEST_REVIEW_CLAIM#${CODE.digest}#${KIND_REVIEW_CHECK_ID}`, entityType: "TEST_REVIEW_CLAIM", taskId: "gone", token: "old", claimedAt: w.clock() - TEST_REVIEW_CLAIM_STALE_MS - 1 } });
     await runKindReviews(w.deps, task, { workflow: (task as { workflow: WorkflowSnapshot }).workflow, proof: { ...proof, plan: { ...PLAN, claims } }, read: files, files: w.patched, endsAt: w.clock() + TEST_REVIEW_PASS_MAX_MS });
     expect(w.calls.map((call) => call.format)).toEqual([undefined]);
+  });
+
+  // Kills: the kind review's call left at the reviewer's own 120 seconds in a pass that ends in 50, inside a function that lives 60: a first compile froze the whole pass (every lane's call lost, the claims left behind for 5 minutes).
+  it.each([["with the format", undefined, "format_unanswered"], ["plain", true, "cut_short"]] as const)("the kind review: a call with no answer is cut before the pass ends (%s) and is asked again", async (_name, takenOver, failure) => {
+    const claims = [...PLAN.claims, { id: "3", text: "The route handler lives in src/app.ts", kind: "detail" as const }];
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    const task = w.task();
+    if (takenOver === true) await w.store.put({ item: { ...(await w.workspace()), sk: `TEST_REVIEW_CLAIM#${CODE.digest}#${KIND_REVIEW_CHECK_ID}`, entityType: "TEST_REVIEW_CLAIM", taskId: "gone", token: "old", claimedAt: w.clock() - TEST_REVIEW_CLAIM_STALE_MS - 1 } });
+    let asked = 0;
+    (w.deps as unknown as { tierReviewCall: unknown }).tierReviewCall = (input: { format?: unknown; trace?: SchemaTrace; signal: AbortSignal }) => new Promise<string>((_resolve, reject) => {
+      asked += 1;
+      if (input.format !== undefined && input.trace !== undefined) input.trace.schemaSent = true;
+      input.signal.addEventListener("abort", () => { reject(new TierReviewNoRetry()); });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let over = false;
+      const run = runKindReviews(w.deps, task, { workflow: (task as { workflow: WorkflowSnapshot }).workflow, proof: { ...proof, plan: { ...PLAN, claims } }, read: files, files: w.patched, endsAt: w.clock() + TEST_REVIEW_PASS_MAX_MS }).finally(() => { over = true; });
+      for (let step = 0; step < 100 && asked === 0; step += 1) await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toBe(1);
+      await vi.advanceTimersByTimeAsync(TEST_REVIEW_PASS_MAX_MS - 1);
+      expect(over, "ended inside the pass").toBe(true);
+      await run;
+    } finally { vi.useRealTimers(); }
+    expect((await keptOf(w)).reviews[kindReviewKeyFor("3")]).toEqual({ ran: false, failure });
   });
 
   // Kills: `some` read as `every`: one call asks several requirements together, so one that calls for plain makes the call plain; and the three rules each alone.

@@ -13,7 +13,7 @@
 import { oneLineReason, redactText, requirementKindOf, type PlanClaim, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { ANSWER_CUT, ANSWER_CUT_AGAIN, FORMAT_UNANSWERED, NOT_ANSWERED, SENT_UNANSWERED, requirementChunksOf, unansweredWithFormat, withUnreadableReasked, type TestReviewAnswers } from "./test-review.js";
+import { ANSWER_CUT, ANSWER_CUT_AGAIN, CUT_SHORT, FORMAT_UNANSWERED, NOT_ANSWERED, SENT_UNANSWERED, requirementChunksOf, unansweredWithFormat, withUnreadableReasked, type TestReviewAnswers } from "./test-review.js";
 import { KIND_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
 import type { UnreadableNote } from "./unreadable-ask.js";
 import { cutAskOf } from "./test-review-cut-start.js";
@@ -47,6 +47,8 @@ export interface KindReviewInput {
   addedText: string;
   meter: (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>;
   timeoutMs?: number | undefined;
+  /** `timeoutMs` is the pass's remaining time: a call it cuts is `CUT_SHORT` (asked again), never `SENT_UNANSWERED` (final). */
+  cutByPassEnd?: true | undefined;
   /** OP-RULES 1227 (H2): told when a complete reply did not read (numbers and a word, never its text). */
   onUnreadable?: ((note: UnreadableNote) => void) | undefined;
   /** OP 1228: ask this review plain (no reply format): see `TestReviewInput.formatOff`. */
@@ -98,7 +100,7 @@ export async function reviewKinds(input: KindReviewInput): Promise<TestReviewAns
     } catch (error) {
       // OP-RULES 1227 (H1): a cut answer is handled as the test review and the page review handle it (`cutAskOf`, one mechanism): never read as a malformed reply, asked once more only where what is visible could still confirm the kind.
       if (error instanceof TierReviewAnswerCut) return kindCutOutcomesOf(error.text, chunk);
-      return allOf(chunk, { ran: false, failure: unansweredWithFormat(error) ? FORMAT_UNANSWERED : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) });
+      return allOf(chunk, { ran: false, failure: unansweredWithFormat(error) ? FORMAT_UNANSWERED : error instanceof TierReviewTimeout && input.cutByPassEnd === true ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) });
     }
   }));
   return Object.assign(empties, ...answered) as TestReviewAnswers;
