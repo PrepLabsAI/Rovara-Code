@@ -189,6 +189,12 @@ function storedReasonWhy(workflow: WorkflowSnapshot): BlockedWhy {
 /** The block reasons that say the project's setup, not the change, stopped the step. */
 const SETUP_REASONS: readonly string[] = [WORKFLOW_BLOCK_REASONS.setupChangedFiles, WORKFLOW_BLOCK_REASONS.leftoverProcesses];
 
+/** The checks never commit: where they found unsaved files the way on is coding again, whatever an earlier round's results say. */
+function unsavedFilesWhy(workflow: WorkflowSnapshot): BlockedWhy | undefined {
+  if (workflow.stage !== "VERIFY" || workflow.blockReason !== WORKFLOW_BLOCK_REASONS.filesNotSaved) return undefined;
+  return { kind: "step_failed", reason: cut(storedReasonOf(workflow)), next: "Retry coding, or close the task.", actions: ["work.send-back", "task.close"], primary: "work.send-back" };
+}
+
 /** What a task whose plan could not be read says: the one fixed sentence (shared with Slack), and the two moves that work. */
 function planFormatWhy(workflow: WorkflowSnapshot, unreadable: PlanUnreadableFacts | undefined): BlockedWhy {
   const mine = unreadable !== undefined && unreadable.workflowRevision === workflow.revision ? unreadable : undefined;
@@ -225,8 +231,8 @@ function blockedWhyBase(input: { workflow: WorkflowSnapshot | undefined; taskId?
   // A task held at its own limit is paused, never failed: it is answered by "Keep going", and says so.
   if (pausedAtLimit(workflow)) return pausedAtLimitWhy(workflow, input.taskId, input.keepGoing, input.showMoney === true);
   if (blockedOnSpend(workflow)) return undefined;
-  const review = reviewBlockWhy(workflow);
-  if (review !== undefined) return review;
+  const held = reviewBlockWhy(workflow) ?? unsavedFilesWhy(workflow);
+  if (held !== undefined) return held;
   if (workflow.stage === "PLAN" && isPlanUnreadableBlockReason(workflow.blockReason)) return planFormatWhy(workflow, input.planUnreadable);
   const failed = failedCheckOf(workflow);
   const output = input.tail === undefined ? undefined : outputTailLines(input.tail);

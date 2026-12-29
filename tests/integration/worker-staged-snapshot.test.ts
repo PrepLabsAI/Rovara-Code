@@ -6,7 +6,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { WORKFLOW_FILES_NOT_SAVED_MESSAGE, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { recordInstallBaseline } from "../../packages/worker/src/install-baseline-record.js";
@@ -191,7 +191,7 @@ async function stuckWorkspace() {
   return { rootPath, ...made };
 }
 
-async function run(rootPath: string, workflowMode: "IMPLEMENT" | "CHECKS") {
+async function run(rootPath: string, workflowMode: "IMPLEMENT" | "CHECKS", checkRunners: CheckRunners | null = runners) {
   const { modelRuntime, faux } = await fauxModelRuntime();
   faux.setResponses([fauxAssistantMessage("Nothing more to do.\nRovara result: done")]);
   const invocation: Extract<WorkerInvocation, { kind: "task" }> = {
@@ -201,7 +201,7 @@ async function run(rootPath: string, workflowMode: "IMPLEMENT" | "CHECKS") {
   const events: WorkerEvent[] = [];
   const outcome = await runTaskInvocation(invocation, {
     rootPath, model: FAUX_MODEL, piAdapter: createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) }),
-    taskShell: { kind: "sandbox", docker, image: `image@sha256:${"a".repeat(64)}` }, checkRunners: runners,
+    taskShell: { kind: "sandbox", docker, image: `image@sha256:${"a".repeat(64)}` }, ...(checkRunners === null ? {} : { checkRunners }),
     stopBeforeReading: { stopWorkspaceProcesses: async () => ({ stopped: 0 }), sweepWorkspaceContainers: async () => ({ removed: 0 }) },
     eventSink: async (batch) => { events.push(...batch); }, artifactSink: async () => undefined,
   }).then((result) => ({ result, failure: undefined }), (failure: unknown) => ({ result: undefined, failure }));
@@ -234,9 +234,36 @@ describe("a coding run on a workspace already stuck", () => {
     const { rootPath, repository } = await stuckWorkspace();
     const before = { index: indexOf(repository), head: git(repository, "rev-parse", "HEAD"), file: await readFile(join(repository, TEST_FILE), "utf8") };
 
-    const { result } = await run(rootPath, "IMPLEMENT");
+    const { failure } = await run(rootPath, "IMPLEMENT");
 
-    expect(result?.checks?.status).not.toBe("verified");
+    expect(String(failure)).toContain(`Rovara found that ${WORKFLOW_FILES_NOT_SAVED_MESSAGE}. Your files are kept`);
     expect({ index: indexOf(repository), head: git(repository, "rev-parse", "HEAD"), file: await readFile(join(repository, TEST_FILE), "utf8") }).toEqual(before);
+  });
+});
+
+describe("the checks on files that are not the saved commit", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  // Without injected runners the stage makes its clean round, which only ever checks the committed files.
+  const checks = (rootPath: string) => run(rootPath, "CHECKS", null);
+
+  it("say so, commit nothing and keep the files", async () => {
+    const { rootPath, repository } = await stuckWorkspace();
+    const before = { index: indexOf(repository), head: git(repository, "rev-parse", "HEAD"), file: await readFile(join(repository, TEST_FILE), "utf8") };
+
+    const { failure } = await checks(rootPath);
+
+    expect(String(failure)).toContain(WORKFLOW_FILES_NOT_SAVED_MESSAGE);
+    expect({ index: indexOf(repository), head: git(repository, "rev-parse", "HEAD"), file: await readFile(join(repository, TEST_FILE), "utf8") }).toEqual(before);
+  });
+
+  it("say nothing of it when the files are the saved commit, whatever is staged", async () => {
+    const { rootPath, repository, base } = await stuckWorkspace();
+    await put(repository, TEST_FILE, "weakened\n");
+    git(repository, "checkout", base, "--", TEST_FILE);
+    await put(repository, TEST_FILE, "weakened\n");
+
+    const { failure } = await checks(rootPath);
+
+    expect(String(failure)).not.toContain(WORKFLOW_FILES_NOT_SAVED_MESSAGE);
   });
 });

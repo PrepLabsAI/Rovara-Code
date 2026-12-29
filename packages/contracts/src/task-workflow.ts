@@ -121,6 +121,8 @@ export const WORKFLOW_BLOCK_REASONS = {
   /** An approved PR feedback fix left every repository's code as its open pull request holds it: nothing was pushed. */
   fixChangedNothing: "The approved fix didn't change any code, so nothing was pushed.",
   codeChangedAfterChecks: "The code changed after its checks ran. Run the checks again on the latest code.",
+  /** The files are not what Git has saved: a person's own staging (never replaced outside a hosted worker), or files the checks found changed. Coding again saves them. */
+  filesNotSaved: "Rovara couldn't save or check the change: the files differ from what Git has saved or staged. Your files are kept. Retry coding; if you use this folder yourself, commit or unstage your changes first.",
   /** The base branch was merged into the pull request's branch: the merged code is a new candidate, so its checks and reviews run again before the task waits for the merge (a merge is not trusted on its parents alone). */
   baseMergedRecheck: "The base branch was merged into this pull request, so the merged code needs its checks and reviews again before it is called ready.",
   /** The company's limit on how far Rovara may act on its own was lowered while the merged code's checks re-ran: the reviews (paid) did not start. */

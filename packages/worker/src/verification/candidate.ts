@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { AgentXError, CANDIDATE_CAPTURE_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, agentXError, createCandidateManifest, isSafeE2ESourcePath, type CandidateCaptureCause, type CandidateManifest } from "@agentx/contracts";
+import { AgentXError, CANDIDATE_CAPTURE_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, agentXError, createCandidateManifest, isSafeE2ESourcePath, type CandidateCaptureCause, type CandidateManifest, type CandidateRepository } from "@agentx/contracts";
 import { commitLock, isLockHeldError, lockIn, openDirectory, readFileIn, releaseLock, type DirectoryLock, type HeldDirectory } from "../candidate-fs.js";
 import { DETERMINISTIC_CAUSES, captureCauseOf, logDeterministicFailure, logSelfRepair, repairBeforeRetry, type CandidateRepair } from "../candidate-self-repair.js";
 import { CANDIDATE_EXCLUDE_PATHSPEC, snapshotTree, withIsolatedGit, type IsolatedGit } from "../isolated-git.js";
@@ -183,6 +183,16 @@ export async function readCommittedCandidateSourceExport(
   }
   const candidate = createCandidateManifest(identities);
   return { schemaVersion: "workflow-candidate-source/v1", candidate, repositories };
+}
+
+/** Whether any repository's files (as `candidate` read them) are not the files of the commit it names: the checks run on a clean copy of that commit, and they never commit. */
+export async function filesDifferFromCommit(inputs: ReadonlyArray<CandidateRepositoryInput>, candidate: ReadonlyArray<CandidateRepository>): Promise<boolean> {
+  for (const { repositoryId, commitSha, treeSha } of candidate) {
+    const directory = inputs.find((input) => input.repositoryId === repositoryId)!.directory;
+    const committed = await withIsolatedGit(directory, "read", async (git) => (await git.text(["rev-parse", `${commitSha}^{tree}`], { index: "none" })).trim());
+    if (committed !== treeSha) return true;
+  }
+  return false;
 }
 
 /**

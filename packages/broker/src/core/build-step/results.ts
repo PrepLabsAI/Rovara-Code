@@ -9,7 +9,7 @@
 // design review. A workflow that carries any of them is not one this install starts. The second review by another company is here (`core/second-review`): the review step asks the service
 // at its start and at its end, and without one the review is exactly what it was.
 import {
-  CheckReportSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR, candidateCaptureBlockReasonIn, isCodingSandboxBlock, rovaraWords, sameStopWords, stepEndedWords, stopWords, type Stop, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CheckReportSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR, WORKFLOW_FILES_NOT_SAVED_MESSAGE, candidateCaptureBlockReasonIn, isCodingSandboxBlock, rovaraWords, sameStopWords, stepEndedWords, stopWords, type Stop, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
@@ -70,6 +70,7 @@ export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: 
  */
 function failedRunReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", error: string | undefined): string | undefined {
   if (mode === "IMPLEMENT" && error === WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR) return WORKFLOW_BLOCK_REASONS.codingSandboxNotStarted;
+  if (error?.includes(WORKFLOW_FILES_NOT_SAVED_MESSAGE) === true) return WORKFLOW_BLOCK_REASONS.filesNotSaved;
   return candidateCaptureBlockReasonIn(error);
 }
 
