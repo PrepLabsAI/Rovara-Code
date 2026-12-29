@@ -1,11 +1,13 @@
 // A task stopped because the files are not what Git has saved: its own words, "Retry coding" where the checks found it (they never commit), and nothing Rovara does by itself.
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WORKFLOW_BLOCK_REASONS, WORKFLOW_FILES_NOT_SAVED_MESSAGE, classifyBlockedWorkflow, workflowSendBackOffered, workflowStepRetryOffered } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, WORKFLOW_FILES_NOT_SAVED_MESSAGE, classifyBlockedWorkflow, returnWorkflowToImplementationAutomatically, workflowAutomaticRetryDecision, workflowSendBackOffered, workflowStepRetryOffered } from "@agentx/contracts";
+import { runParityTaskAction } from "../../packages/broker/src/core-host/parity-task-actions.js";
 import { autofixRowFor, blockReasonOfFailedRun } from "../../packages/broker/src/core/build-step/results.js";
 import { TASK_ACTION_ENTRIES } from "../../packages/broker/src/core/task-actions/entries.js";
 import { blockedWhyOf } from "../../packages/broker/src/core/task-view/blocked-why.js";
 import { workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
-import { blockedReview, seed, taskOf, TASK_ID } from "../support/task-actions-world.js";
+import { blockedReview, seed, stateOf, taskOf, TASK_ID } from "../support/task-actions-world.js";
 
 const stopped = (stage: "IMPLEMENT" | "VERIFY") => blockedReview({ stage, blockReason: WORKFLOW_BLOCK_REASONS.filesNotSaved, reviews: [] }, []);
 const error = `Rovara found that ${WORKFLOW_FILES_NOT_SAVED_MESSAGE}. Your files are kept`;
@@ -31,6 +33,20 @@ describe("files that are not what Git has saved", () => {
     expect(workflowStepRetryOffered(stopped("IMPLEMENT"))).toBe(true);
     expect(workflowStepRetryOffered(blockedReview({ stage: "VERIFY", blockReason: WORKFLOW_BLOCK_REASONS.checkRunnerFailed }))).toBe(true);
     expect(workflowSendBackOffered(blockedReview({ stage: "VERIFY", blockReason: WORKFLOW_BLOCK_REASONS.checkRunnerFailed }))).toBe(false);
+  });
+
+  it("is never retried or sent back to coding by Rovara itself, even when asked to decide", () => {
+    const workflow = stopped("VERIFY");
+    const asked = { expectedRevision: workflow.revision, reason: "try again", spend: { totalUsd: 0, capUsd: 10 }, now: "2026-11-09T10:00:00.000Z" };
+    expect(() => returnWorkflowToImplementationAutomatically(workflow, asked)).toThrow("this block needs a person");
+    expect(() => workflowAutomaticRetryDecision(workflow, { ...asked, stage: "VERIFY" })).toThrow("this block needs a person");
+  });
+
+  it("refuses the older checks retry and writes nothing, so nobody is sent in a circle", async () => {
+    const { h, caller } = await seed({ workflow: stopped("VERIFY") });
+    const before = await stateOf(h);
+    await expect(runParityTaskAction(h.deps, {}, caller, TASK_ID, "workflow/retry", { requestId: randomUUID(), instructions: "Run the checks again", expectedRevision: stopped("VERIFY").revision })).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringContaining("Retry coding") as string });
+    expect(await stateOf(h)).toEqual(before);
   });
 
   it("says so on the page, with Retry coding as the move", async () => {

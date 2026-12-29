@@ -11,11 +11,26 @@ import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { recordInstallBaseline } from "../../packages/worker/src/install-baseline-record.js";
 import { createDefaultPiSessionAdapter, type PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
-import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
+import { assertSavedForCleanChecks, runTaskInvocation } from "../../packages/worker/src/run-task.js";
 import { commitCandidateWorktree, ignoredStagedLine, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { createFixtureDirectory } from "../fixtures/index.js";
 import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
+
+// Runs `afterIndexLock` once, straight after the snapshot takes the index lock: a writer that changed the index just before.
+const race = vi.hoisted(() => ({ afterIndexLock: undefined as (() => Promise<void>) | undefined }));
+vi.mock("../../packages/worker/src/candidate-fs.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../packages/worker/src/candidate-fs.js")>();
+  return {
+    ...real,
+    lockIn: async (...args: Parameters<typeof real.lockIn>) => {
+      const lock = await real.lockIn(...args);
+      const hook = args[1] === "index" ? race.afterIndexLock : undefined;
+      if (hook !== undefined) { race.afterIndexLock = undefined; await hook(); }
+      return lock;
+    },
+  };
+});
 
 const git = (repository: string, ...args: string[]) => execFileSync("git", ["-C", repository, "-c", "user.name=AgentX Test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
 const TEST_FILE = "test/notes.test.js";
@@ -157,6 +172,23 @@ describe("a hosted worker commits over the coder's own staging", () => {
     git(rewritten.repository, "checkout", "-q", "--orphan", "fresh");
     git(rewritten.repository, "commit", "-qm", "rewritten");
     await expect(commitCandidateWorktree([rewritten.hosted])).rejects.toThrow("rewritten past where this task started");
+  });
+
+  it("refuses when the index changed after it was read, keeping the newer staging", async () => {
+    const { repository, hosted } = await afterFirstSnapshot();
+    await put(repository, TEST_FILE, "edited\n");
+    const index = join(repository, ".git/index");
+    const before = await readFile(index);
+    await put(repository, "late.txt", "staged meanwhile\n");
+    git(repository, "add", "late.txt");
+    const newer = await readFile(index);
+    await writeFile(index, before);
+    const head = git(repository, "rev-parse", "HEAD");
+    race.afterIndexLock = () => writeFile(index, newer);
+
+    await expect(commitCandidateWorktree([hosted])).rejects.toThrow("the repository changed while Rovara was saving");
+    expect(git(repository, "rev-parse", "HEAD")).toBe(head);
+    expect(await readFile(index)).toEqual(newer);
   });
 
   it("commits several repositories when only one is in this state", async () => {
@@ -326,5 +358,18 @@ describe("a finished ordered-work prefix on a hosted worker", () => {
     expect(git(repository, "rev-parse", "HEAD^{tree}")).toBe(tree);
     expect(indexOf(repository)).toBe(treeOf(repository));
     expect(events.map((event) => JSON.stringify(event)).join("\n")).toContain(ignoredStagedLine(["secret.log"]));
+  });
+});
+
+describe("which rounds stop for files that are not the saved commit", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("only a hosted clean round with checks to run: a dev container round, and a round with no check, go on", async () => {
+    vi.stubEnv("AGENTX_RUNTIME", "ec2");
+    const { input } = await stuckWorkspace();
+    const candidate = await readCandidateRepositories([input]);
+    await expect(assertSavedForCleanChecks(false, 1, [input], candidate)).resolves.toBeUndefined();
+    await expect(assertSavedForCleanChecks(true, 0, [input], candidate)).resolves.toBeUndefined();
+    await expect(assertSavedForCleanChecks(true, 1, [input], candidate)).rejects.toThrow(WORKFLOW_FILES_NOT_SAVED_MESSAGE);
   });
 });

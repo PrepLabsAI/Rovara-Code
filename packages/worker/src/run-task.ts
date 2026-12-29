@@ -2955,7 +2955,7 @@ const tellingIgnoredStaged = (inputs: readonly CandidateRepositoryInput[], say: 
   inputs.map((input) => ({ ...input, onIgnoredStaged: (paths) => say(ignoredStagedLine(paths)) }));
 
 /** A hosted worker's clean round checks only the committed files and never commits: where the files differ, the task says why instead of each check refusing. A person's own computer ends as it always did. */
-async function assertSavedForCleanChecks(clean: boolean, checks: number, repositories: ReadonlyArray<CandidateRepositoryInput>, candidate: ReadonlyArray<CandidateRepository>): Promise<void> {
+export async function assertSavedForCleanChecks(clean: boolean, checks: number, repositories: ReadonlyArray<CandidateRepositoryInput>, candidate: ReadonlyArray<CandidateRepository>): Promise<void> {
   if (clean && checks > 0 && ec2WorkerRuntime(process.env) && await filesDifferFromCommit(repositories, candidate)) throw filesNotSavedError();
 }
 
