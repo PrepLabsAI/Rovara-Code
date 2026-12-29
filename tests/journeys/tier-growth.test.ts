@@ -466,7 +466,7 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(reviewer.calls.map((call) => [call.purpose, call.format]), "both asked once, with the format").toEqual([["code_review", true], ["security_review", true]]);
     expect((await viewOf(w, taskId)).message).toBe(RETRYING("standard", UNREADABLE).words);
     expect(await standingOf(w, taskId)).toEqual(RETRYING("standard", UNREADABLE).standing);
-    const marks = await w.harness.runtime.flow.deps.store.query({ pk: reviewerCallsPk(JOURNEY_COMPANY as never, taskId) });
+    const marks = await w.harness.runtime.flow.deps.store.query({ pk: reviewerCallsPk(JOURNEY_COMPANY, taskId) });
     expect(marks.items.filter((row) => row.sk.startsWith("ASK#")), "its mark went in the commit that put the round on the record").toEqual([]);
     expect(unreadableLines(w)).toHaveLength(1);
     expect(unreadableLines(w)[0]).toMatchObject({ taskId, purpose: "security_review", length: BROKEN.length, misread: "not_json", askAgain: 1, stopped: 0, stopWhy: "none", replyFormat: "sent", parse: "text_after_quote" });
