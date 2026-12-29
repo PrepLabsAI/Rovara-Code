@@ -40,7 +40,7 @@ import { projectTestCommands } from "../plan/context.js";
 import { setupFailureOf } from "../prepare/outcome.js";
 import { reopenFailedRePrepare } from "../task-flow/re-prepare.js";
 import {
-  AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
+  AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands, withPlannedTestNames,
   sendBackPrompt, sendBackProblemsPromptSection, unfinishedSetupNote, verifiedTestsNote,
 } from "./prompts.js";
 /** The timeline line and milestone text of the setup warning (DEC 254zzz447): fixed words, never the check's failing step (repository text). */
@@ -164,7 +164,7 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
   if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: undefined };
   const fixPrompt = found2.length === 0 && !ownerRound ? await fixRoundPrompt(deps, task, workflow) : undefined;
   if (fixPrompt !== undefined) return { prompt: fixPrompt, approvedPlan: undefined };
-  const plan = await approvedCodingPlan(deps.artifacts, workflow);
+  const plan = withPlannedTestNames(await approvedCodingPlan(deps.artifacts, workflow));
   // The plan as structured data for the worker's conversation compaction: the worker never reads it back out of the prompt, which can hold a teammate's words.
   const approvedPlan: WorkflowApprovedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
   // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.

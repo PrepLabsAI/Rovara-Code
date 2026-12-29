@@ -13,3 +13,17 @@ Run against `tests/unit/proof/api-requirement-openings-1228.test.ts` and `api-re
 | A5 | the subject not anchored at the start | killed |
 | A6 | the requirement's page words ignored | killed |
 | A7 | "Requesting" dropped | killed |
+
+## Planned test names (wording only)
+
+Run against `tests/unit/planned-test-names-1228.test.ts` and `planned-test-names-dispatch-1228.test.ts`.
+
+| # | Mutant | Result |
+|---|---|---|
+| N1 | the names not added at the coding run | killed |
+| N2 | the names not read from the approved plan | killed |
+| N3 | newlines kept in a name | killed |
+| N4 | a name not redacted | killed |
+| N5 | no bound on the list | killed |
+| N6 | no bound on the plan's size with the list | killed |
+| N7 | the section added for a plan that names none | killed |

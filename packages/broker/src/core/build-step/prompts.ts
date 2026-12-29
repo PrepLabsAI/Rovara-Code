@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import {
   LOGIN_BYPASS_REVIEW_QUESTION, reviewQuestionBlock, type ReviewQuestion, WORKFLOW_REGRESSION_INSTRUCTION, shellCommandText, workflowSelectedChecks,
-  type ProjectCommand, type SetupFailureView, type WorkflowCheckPolicy, type WorkflowSendBackProblem, type WorkflowSnapshot, ownerPlanInstructions,
+  type ProjectCommand, type SetupFailureView, type WorkflowCheckPolicy, type WorkflowSendBackProblem, type WorkflowSnapshot, ownerPlanInstructions, WORKFLOW_PLAN_MAX_BYTES, redactText,
 } from "@agentx/contracts";
 import { inertReplyText } from "../../developer/prompt-text.js";
 
@@ -99,6 +99,27 @@ export function ownerConstraintsSection(workflow: WorkflowSnapshot, plan: { notC
   ];
   return lines.length === 0 ? "" : `\n\n${lines.join("\n")}`;
 }
+
+/** What the coder is told above the plan's test names (OP-RULES2 1228): a requirement is matched to its tests by the name the runner reports, so a test wrapped in one more `describe` is not the test the plan named. */
+export const PLANNED_TEST_NAMES_NOTE = "Rovara finds each requirement's tests by the names below, compared with the names the test runner reports (for vitest and jest that is the `describe` titles and the test's title together). Give each new test exactly the name listed, with the same `describe` blocks, classes or subtests, unless the project's own test conventions forbid it. If a name has to differ, say so in your summary and give the name you used. Never rename or edit an existing test to fit. An entry that is only a file means the tests in that file.";
+
+/** The most bytes the list of planned test names adds to a coding prompt. */
+export const PLANNED_TEST_NAMES_MAX_BYTES = 4_096;
+
+/**
+ * The plan as the coder is given it: its Markdown copy, then the tests the plan names for each requirement. The copy itself does not list them, so without this the coder never sees the names. The plan is left as it is when
+ * it names none, or when the list would be over its own bound or take the plan over the size a plan is carried at (never cut: a cut name is a wrong name).
+ */
+export function withPlannedTestNames<T extends { text: string; provesTests?: Record<string, string[]> | undefined }>(plan: T): T {
+  const lines = Object.entries(plan.provesTests ?? {}).map(([claimId, names]) => `- Requirement ${oneLine(claimId)}: ${names.map((name) => `\`${oneLine(name)}\``).join(", ")}`);
+  if (lines.length === 0) return plan;
+  const section = `\n## Tests named for each requirement\n${PLANNED_TEST_NAMES_NOTE}\n${lines.join("\n")}\n`;
+  const text = `${plan.text}${section}`;
+  return Buffer.byteLength(section, "utf8") > PLANNED_TEST_NAMES_MAX_BYTES || Buffer.byteLength(text, "utf8") > WORKFLOW_PLAN_MAX_BYTES ? plan : { ...plan, text };
+}
+
+/** Plan text on one line, redacted, as the plan's Markdown copy shows every field. */
+const oneLine = (text: string): string => redactText(text.replace(/[\p{Cc}\u2028\u2029`]+/gu, " ").trim());
 
 /** The first coding run: the approved plan, to be built. */
 export function implementPrompt(plan: { text: string; sha256: string }, approved = true, findTests = false): string {
