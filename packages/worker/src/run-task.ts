@@ -131,7 +131,7 @@ import { PART_SCOPE_SENTENCE, SERIAL_SCOPE_SENTENCE, approvedPlanFacts, itemScop
 import { stubContextEvent } from "./context-sources/events.js";
 import type { ContextMcpSession } from "./context-sources/pi-mcp.js";
 import { createSourceTextGuard, guardArtifactSink, guardEventSink, type SourceTextGuard } from "./context-sources/text-guard.js";
-import { isContextSourceStage, type CheckEntry, type CommandRun, type ContextToolCatalog } from "@agentx/contracts";
+import { isContextSourceStage, plannedLinksOf, plannedTestsIn, type CheckEntry, type CommandRun, type ContextToolCatalog } from "@agentx/contracts";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { localBashOperations, taskSandboxFor, taskShellSelection, type TaskSandbox, type TaskShellSelection } from "./task-sandbox.js";
 import { withMultiRepoReportLifetime, type MultiRepoChecks } from "./multi-repo-checks.js";
@@ -2837,9 +2837,12 @@ function newTestsOption(
   if (invocation.payload.workflowMode !== "IMPLEMENT" || invocation.payload.checkReportNewTests !== true) return {};
   const { manifest, canonicalRoot: root, candidateSweep, checkRunners, readiness, workspaceReports } = stage;
   const base = invocation.payload.workflowBase;
+  // The tests the plan names, from the plan's own field; an older broker, or a round sent no plan, names none.
+  const planned = plannedTestsIn(invocation.payload.workflowApprovedPlan?.markdown);
   return {
     newTests: {
       compare: newTestsComparison({
+        plannedTests: plannedLinksOf(planned),
         repositories: async () => {
           const inputs = candidateInputs(manifest, root, base, candidateSweep);
           const candidate = await readCandidateRepositories(inputs);

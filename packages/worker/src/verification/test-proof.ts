@@ -38,6 +38,7 @@ import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type Origin
 import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
 import { failureTextsOf } from "./runner-reports.js";
 import { exceptionFromChangedCode } from "./changed-code-exception.js";
+import { keptTestFactsOf, keptTestOrder } from "./kept-test-places.js";
 import { changesOldTests, controlCommandOf, controlRunOf } from "./old-code-control.js";
 import { controlBuiltNothingMatched, decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, needsHeadControl, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
 
@@ -100,6 +101,8 @@ export interface RunTestProofOptions {
    * `untrustedReports`). Default: the clean round's callers, which are the ones that set `keepOriginalRuns`.
    */
   controlEveryCheck?: boolean | undefined;
+  /** The plan's links to the tests of its requirements, those of requirements to keep first, when the run was given the plan: these kept tests are written first (`kept-test-places.ts`). Absent: not known. */
+  plannedTests?: readonly string[] | undefined;
 }
 
 interface ChangedTests {
@@ -838,7 +841,12 @@ async function controlRunsOf(pending: readonly PendingCheck[], controls: Readonl
   if (controls.size === 0) return [];
   const touchedTests = context.perRepository.flatMap(({ repository, changed }) => changed.paths.map((path) => workspacePath(context.views.options.rootPath, repository.directory, path)));
   const harnessTouched = context.perRepository.some(({ changed }) => changed.harness.length > 0);
-  const headTestFiles = context.testFilesOnlyAdded ? [] : await headTestFilesOf(context.views.options.rootPath, context.perRepository.map(({ repository }) => repository));
+  const { rootPath, plannedTests } = context.views.options;
+  const testFiles = await headTestFilesOf(rootPath, context.perRepository.map(({ repository }) => repository));
+  const headTestFiles = context.testFilesOnlyAdded ? [] : testFiles.flat().map((file) => file.shown);
+  // Only a trusted report gives kept tests, so nothing is read for a list that stays empty.
+  const order = context.reportsTrusted
+    ? keptTestOrder(await keptTestFactsOf(context.perRepository.map(({ repository, changed }, at) => ({ ...repository, sources: changed.sources, testFiles: testFiles[at] ?? [] }))), plannedTests) : undefined;
   return pending.flatMap((one) => {
     const run = controls.get(one.index);
     if (run === undefined) return [];
@@ -846,7 +854,7 @@ async function controlRunsOf(pending: readonly PendingCheck[], controls: Readonl
     const read = controlRunOf({
       checkId: one.base.checkId, planned: run.planned, after: run.entry.after, exitCode: run.entry.exitCode, trusted: context.reportsTrusted,
       control: report === undefined ? undefined : report.state === "read" ? report : "none", head: context.views.headReports.get(one.base.checkId),
-      touchedTests, testFilesOnlyAdded: context.testFilesOnlyAdded, headTestFiles, harnessTouched, idOut: (id) => (isValidTestId(id) ? redactedTestId(id) : undefined),
+      touchedTests, testFilesOnlyAdded: context.testFilesOnlyAdded, headTestFiles, harnessTouched, order, idOut: (id) => (isValidTestId(id) ? redactedTestId(id) : undefined),
     });
     return [context.sameOnHead.has(one.base.checkId) ? { ...read, unrelatedFailuresSameOnHead: true as const } : read];
   });
@@ -858,14 +866,12 @@ function workspacePath(rootPath: string, directory: string, path: string): strin
   return relativePath === "" || relativePath.startsWith("../") ? path : relativePath;
 }
 
-/** Head's test files in every repository (a repository Git cannot list adds none: its tests are then never kept when an old test file was edited). */
-async function headTestFilesOf(rootPath: string, repositories: readonly TestProofRepository[]): Promise<string[]> {
-  const files: string[] = [];
-  for (const repository of repositories) {
+/** Head's test files, per repository (one Git cannot list has none: its tests are then never kept when an old test file was edited). `shown`: the path as the reports name it. */
+async function headTestFilesOf(rootPath: string, repositories: readonly TestProofRepository[]): Promise<Array<Array<{ path: string; shown: string }>>> {
+  return await Promise.all(repositories.map(async (repository) => {
     const listed = await git(repository.directory, ["ls-tree", "-r", "-z", "--name-only", repository.candidateTreeSha], {}, false).catch(() => "");
-    for (const path of listed.split("\0")) if (path !== "" && (isTestPath(path) || isTestSupportPath(path))) files.push(workspacePath(rootPath, repository.directory, path));
-  }
-  return files;
+    return listed.split("\0").filter((path) => path !== "" && (isTestPath(path) || isTestSupportPath(path))).map((path) => ({ path, shown: workspacePath(rootPath, repository.directory, path) }));
+  }));
 }
 
 /** The items: per check always, per test where the rule reads the check per test. A stopped run reads "stopped" everywhere. */
