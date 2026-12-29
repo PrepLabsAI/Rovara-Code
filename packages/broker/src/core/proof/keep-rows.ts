@@ -22,7 +22,7 @@ export function keepReader({ plan, testProof, recordedCheckIds: recorded }: Keep
 export const ruleKeepsOf = (keeps: boolean, text: string, tag: PlanClaim["kind"]): boolean => ruleReadsAsKeep({ keepsBehaviour: keeps, text, ...(keeps && tag === "keep" ? { keepTagged: true as const } : {}) });
 
 /**
- * The plan's requirements to keep: by the plan alone before anything is measured, and with the test proof of a code once there is one. `only`: no other requirement a check carries asks for new behaviour (one tagged as a detail, a
+ * The plan's requirements to keep: by the plan alone before anything is measured, and with the test proof of a code once there is one. `only`: no other requirement that a check carries, or that has no parts, asks for new behaviour (one tagged as a detail, a
  * file's text or a placement is proven without a test that fails first, so it does not count as one).
  */
 export function keepRowsOf(input: KeepReaderInput, digest?: string): KeepRows {
@@ -31,6 +31,7 @@ export function keepRowsOf(input: KeepReaderInput, digest?: string): KeepRows {
   const claims = flatClaims(input.plan.claims);
   const ids = claims.filter((claim) => ruleKeepsOf(read(claim.id).keeps, claim.text, claim.kind)).map((claim) => claim.id);
   const checked = new Set(Object.values(planRuleCheckProves(input.plan)).flat());
-  const asksNew = claims.some((claim) => checked.has(claim.id) && !ids.includes(claim.id) && (claim.kind === undefined || claim.kind === "behaviour" || claim.kind === "keep"));
+  // A requirement with no part under it counts with no check of its own too: a test may still be written for it, and nothing says which test that is.
+  const asksNew = claims.some((claim) => (checked.has(claim.id) || (claim.children ?? []).length === 0) && !ids.includes(claim.id) && (claim.kind === undefined || claim.kind === "behaviour" || claim.kind === "keep"));
   return { ids, only: ids.length > 0 && !asksNew };
 }

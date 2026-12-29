@@ -21,6 +21,7 @@ import { baseOf, fromDocument, toDocument, type OperationRecord, type TaskRecord
 import { commitWorkflow, readWorkspace, type StepInput, type StepStart } from "../task-flow/stage-machine.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import { iso, newId } from "../task-flow/support.js";
+import { checksPrompt } from "../build-step/round-plan.js";
 import { uuidFrom } from "../build-step/start.js";
 import { baselineStartItem, E2E_BASELINE_ATTEMPT, readWorkflowE2EBaselineRecord } from "./baseline.js";
 import { storeE2EAdmission, type RoundRecordReaders } from "./callbacks.js";
@@ -191,7 +192,7 @@ export function createApplicationRounds(deps: ApplicationRoundsDeps): Applicatio
     else extra.push(resolveRowItem(deps.flow, task.taskId, task.workflow.revision));
     const commands = workflowSelectedChecks(task.workflow.checkPolicy).map((check) => check.command);
     const payload = toDocument({ ...baseOf(task, task.workflow), ...(commands.length === 0 ? {} : { readiness: commands }), workflowE2EAdmission: reference });
-    const accepted = await deps.accept({ task, workspace, operationId, workflowMode: "CHECKS", prompt: "Run the admitted application scenarios on the committed source. Do not edit files.",
+    const accepted = await deps.accept({ task, workspace, operationId, workflowMode: "CHECKS", prompt: await checksPrompt(deps.flow, task.workflow, "Run the admitted application scenarios on the committed source. Do not edit files."),
       requestId: workflowRequestId(baseline ? "agentx-core-e2e-baseline" : "agentx-core-e2e-checks", task.taskId, task.workflow.revision, task.workflow.candidate!.digest),
       ...(next === undefined ? {} : { workflow: { current: task.workflow, next } }), extra, payload, workflowE2EAdmission: reference,
       requires: applicationChecksFeatures(commands, baseline, agent), extraActions: ["e2e-admission", "e2e-evidence"] });

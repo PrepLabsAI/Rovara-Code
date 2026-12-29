@@ -77,7 +77,8 @@ async function world(options: WorldOptions = {}) {
       deliver: async () => undefined,
     },
   });
-  const workflow = options.workflow ?? waiting(ownArtifact === undefined ? {} : { artifacts: [ownArtifact], decisions: [{ ...APPROVAL, artifactDigest: ownArtifact.sha256 }] });
+  const workflow = options.workflow ?? waiting(ownArtifact === undefined ? {} : { artifacts: [ownArtifact], decisions: [{ ...APPROVAL, artifactDigest: ownArtifact.sha256 }],
+    verification: { candidateDigest: CODE.digest, producer: "broker", environmentId: "test", recordedAt: NOW, results: options.planDoc!.checks!.proposed.map((check) => ({ checkId: check.id, status: "PASS" })) } });
   await h.store.put({ item: toDocument({ ...taskKey(TASK), entityType: "DEVELOPER_TASK", companyId: COMPANY, taskId: TASK, workspaceId: "ws-1", project: "payments", startingRevision: 1, workflow }) });
   const reviews = options.reviews ?? { [key("1")]: noCheck(), [key("2")]: noCheck("never asserts minutes alone"), [key("3")]: passed };
   await h.store.put({ item: {
@@ -302,6 +303,16 @@ describe("a round for a requirement that keeps behaviour (2026-12-29)", () => {
     const block = (await readTestStrengthBlock(w.h.store, TASK, COMPANY))!;
     expect((JSON.parse(block.split("\n")[1]!) as Array<{ rule: string }>).map((entry) => entry.rule)).toEqual(["new", "keep"]);
     expect(await readTestStrengthNotes(w.h.store, TASK, COMPANY)).toEqual({ block, keepIds: ["2"] });
+  });
+  // Kills: `testProof` left out of the hook's reading (review 1229): the plan's "passes today" was measured wrong, so the requirement asks for new behaviour.
+  it("reads which requirements are to keep from what was measured, not from the plan's prediction alone", async () => {
+    const plan: PlanDocument = { ...keptPlan("keep"), claims: [CLAIMS[0]!, CLAIMS[1]!, CLAIMS[2]!] };
+    const measured = { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 1, items: [{ checkId: "readiness:1", label: "x", granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }] };
+    for (const [testProof, keepIds] of [[undefined, ["2"]], [measured, []]] as const) {
+      const w = await world({ planDoc: plan, reviews });
+      expect(await strengthenTestsAfterReview(w.h.deps, { taskId: TASK }, { workspaceKey: WORKSPACE, candidateDigest: CODE.digest, proof: async () => ({ testProof }) as never })).toEqual({ started: true });
+      expect((await readTestStrengthNotes(w.h.store, TASK, COMPANY))!.keepIds).toEqual(keepIds);
+    }
   });
   it("asks for new behaviour as before when the proof of this code cannot be read, or nothing is to keep", async () => {
     const w = await world({ planDoc: keptPlan("behaviour"), reviews });

@@ -122,24 +122,33 @@ export interface PlannedTestNamesCount { requirements: number; names: number }
 /**
  * The plan as the coder is given it: its Markdown copy, then the tests the plan names for each requirement (`testNames` is that section). The copy itself does not list them, so without this the coder never sees the names.
  * The plan is left as it is when it names none; when the list would be over its own bound or take the plan over the size a plan is carried at, it is left out whole (never cut: a cut name is a wrong name) and counted.
+ * `max`: another bound for the list (the plan's own field, which no prompt grows by).
  * `keep`: the requirements that keep behaviour are marked, with the rule their tests follow; one with no test named is listed too. The marks never cost the names their place: where the marks alone would not fit, the names go without them.
  */
-export function withPlannedTestNames<T extends { text: string; provesTests?: Record<string, string[]> | undefined }>(plan: T, keep: KeepRows = { ids: [], only: false }): T & { testNames?: { section: string; count: PlannedTestNamesCount }; testNamesLeftOut?: PlannedTestNamesCount } {
+export function withPlannedTestNames<T extends { text: string; provesTests?: Record<string, string[]> | undefined }>(plan: T, keep: KeepRows = { ids: [], only: false }, max?: number): T & { testNames?: { section: string; count: PlannedTestNamesCount }; testNamesLeftOut?: PlannedTestNamesCount } {
   const entries = Object.entries(plan.provesTests ?? {});
   if (entries.length === 0 && keep.ids.length === 0) return plan;
   const count = { requirements: entries.length, names: entries.reduce((sum, [, names]) => sum + names.length, 0) };
-  const plain = entries.map(([id, names]) => ({ id: oneLine(id), keep: false, tests: names.map(oneLine) }));
+  const plain = entries.map(([id, names]) => ({ id: planIdOf(id), keep: false, tests: names.map(oneLine) }));
   const kept = new Set(keep.ids.map(oneLine));
   const unnamed = [...kept].filter((id) => !plain.some((entry) => entry.id === id)).map((id) => ({ id, keep: true, tests: [] }));
   const marked = { requirements: [...plain.map((entry) => ({ ...entry, keep: kept.has(entry.id) })), ...unnamed], onlyKeep: keep.only };
-  const namesFit = Buffer.byteLength(namesSection([PLANNED_TEST_NAMES_NOTE], { requirements: plain, onlyKeep: false }), "utf8") <= PLANNED_TEST_NAMES_MAX_BYTES;
+  const namesFit = Buffer.byteLength(namesSection([PLANNED_TEST_NAMES_NOTE], { requirements: plain, onlyKeep: false }), "utf8") <= (max ?? PLANNED_TEST_NAMES_MAX_BYTES);
   const sections = [
-    ...(kept.size === 0 ? [] : [{ section: namesSection([...(entries.length === 0 ? [] : [PLANNED_TEST_NAMES_NOTE]), PLANNED_KEEP_NOTE], marked), max: PLANNED_MARKED_MAX_BYTES }]),
-    ...(entries.length === 0 ? [] : [{ section: namesSection([PLANNED_TEST_NAMES_NOTE], { requirements: plain, onlyKeep: false }), max: PLANNED_TEST_NAMES_MAX_BYTES }]),
+    ...(kept.size === 0 ? [] : [{ section: namesSection([...(entries.length === 0 ? [] : [PLANNED_TEST_NAMES_NOTE]), PLANNED_KEEP_NOTE], marked), max: max ?? PLANNED_MARKED_MAX_BYTES }]),
+    ...(entries.length === 0 ? [] : [{ section: namesSection([PLANNED_TEST_NAMES_NOTE], { requirements: plain, onlyKeep: false }), max: max ?? PLANNED_TEST_NAMES_MAX_BYTES }]),
   ];
-  const fitting = namesFit ? sections.find(({ section, max }) => Buffer.byteLength(section, "utf8") <= max && Buffer.byteLength(`${plan.text}${section}`, "utf8") <= WORKFLOW_PLAN_MAX_BYTES) : undefined;
+  const fitting = namesFit ? sections.find(({ section, max: most }) => Buffer.byteLength(section, "utf8") <= most && Buffer.byteLength(`${plan.text}${section}`, "utf8") <= WORKFLOW_PLAN_MAX_BYTES) : undefined;
   if (fitting !== undefined) return { ...plan, text: `${plan.text}${fitting.section}`, testNames: { section: fitting.section, count } };
   return entries.length === 0 ? plan : { ...plan, testNamesLeftOut: count };
+}
+
+/** A requirement's id as the list gives it: the plan's keys are free text, and only Rovara writes the keep mark. */
+function planIdOf(id: string): string {
+  let kept = oneLine(id);
+  // Again until none is left: taking one out can leave another ("(ke(keep)ep)").
+  while (kept.includes("(keep)")) kept = kept.replaceAll("(keep)", "");
+  return kept.trim();
 }
 
 const namesSection = (notes: readonly string[], planned: PlannedTests): string => `\n## ${PLANNED_TEST_NAMES_HEADING}\n${[...notes, ...plannedTestLines(planned)].join("\n")}\n`;

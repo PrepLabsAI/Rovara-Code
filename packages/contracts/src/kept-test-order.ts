@@ -132,6 +132,8 @@ export interface KeptTestOrderInput {
 
 /** The most tests one link or one related file gives before the others had their turn: half of what is kept, and never more than one review is shown. */
 const shareOf = (limit: number): number => Math.min(20, Math.max(1, Math.ceil(limit / 2)));
+/** The same for a file that is tied to the changed code: the larger part of what is kept, so the rest is there but never crowds it out. */
+const relatedShareOf = (limit: number): number => Math.min(20, Math.max(1, Math.ceil((limit * 3) / 4)));
 /** How many a link or a related file gives in one turn: enough of one file to judge it by. */
 const TURN = 5;
 
@@ -177,11 +179,14 @@ export function orderKeptTests(input: KeptTestOrderInput): string[] {
   const tests = [...new Set(input.tests)];
   const taken = new Set<string>();
   const share = shareOf(input.limit);
-  takeInTurn((input.links ?? []).map((link) => tests.filter((test) => testMatchesLink(test, link))), taken, TURN, share);
+  const linked = (input.links ?? []).map((link) => tests.filter((test) => testMatchesLink(test, link)));
+  // One of every link first: many links to whole files must not leave the last ones with none in the list.
+  takeInTurn(linked, taken, 1, 1);
+  takeInTurn(linked, taken, TURN, share);
   const groups = groupsOf(tests, input.changed ?? { names: new Map(), paths: [] }, input.placeOf ?? placeInId);
   const related = groups.filter((group) => group.score > 0).sort((left, right) => right.score - left.score || Number(right.imports) - Number(left.imports));
-  takeInTurn(related.map((group) => group.tests), taken, TURN, share);
-  takeInTurn(groups.filter((group) => group.score === 0 && group.imports).map((group) => group.tests), taken, TURN, share);
+  takeInTurn(related.map((group) => group.tests), taken, TURN, relatedShareOf(input.limit));
+  takeInTurn(groups.filter((group) => group.score === 0 && group.imports).map((group) => group.tests), taken, TURN, relatedShareOf(input.limit));
   takeInTurn(groups.map((group) => group.tests), taken, 1, tests.length);
   return [...taken];
 }

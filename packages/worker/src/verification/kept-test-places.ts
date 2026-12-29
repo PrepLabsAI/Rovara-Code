@@ -2,11 +2,15 @@
 // or a patch that cannot be read is left out, and with nothing read the tests are spread across their files.
 import { posix } from "node:path";
 import { changedCodeOf, orderKeptTests, placeInId, TEST_PROOF_CONTROL_IDS_MAX, type ChangedCode, type KeptTestPlace } from "@agentx/contracts";
+import { runIsolatedGit } from "../isolated-repository.js";
 import { git } from "./original-code.js";
 
 /** The most test files read, and how many at a time. */
 const TEST_FILES_READ_MAX = 400;
 const READS_AT_ONCE = 8;
+/** The largest test file read (a fixture or a snapshot can be hundreds of megabytes, and every text is held at once): a larger one is left out. */
+const TEST_FILE_MAX_BYTES = 1_000_000;
+const READ_TIMEOUT_MS = 60_000;
 /** The most changed files whose patch is read. */
 const PATCHES_MAX = 200;
 
@@ -30,7 +34,7 @@ async function textsOf(repositories: readonly KeptTestRepository[], changed: Cha
   const texts = new Map<string, string>();
   for (let from = 0; from < wanted.length; from += READS_AT_ONCE) {
     const batch = wanted.slice(from, from + READS_AT_ONCE);
-    const read = await Promise.all(batch.map(async (file) => await git(file.repository.directory, ["show", `${file.repository.candidateTreeSha}:${file.path}`], {}, false).catch(() => undefined)));
+    const read = await Promise.all(batch.map(async (file) => await runIsolatedGit(file.repository.directory, ["show", `${file.repository.candidateTreeSha}:${file.path}`], { timeout: READ_TIMEOUT_MS, maxBuffer: TEST_FILE_MAX_BYTES, cwd: "worktree" }).catch(() => undefined)));
     batch.forEach((file, index) => { const text = read[index]; if (text !== undefined && !text.includes("\0")) texts.set(file.shown, text); });
   }
   return texts;

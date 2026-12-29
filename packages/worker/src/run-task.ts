@@ -2034,7 +2034,9 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       // Hotfix H2: checks that ran in the work tree (no clean proof round) never prove a change that leaves out environment folders the coder made (work-tree-proof-guard.ts).
       const testProof = await guardedWorkTreeProof({ clean: proof.clean, rootPath: canonicalRoot, repositories, say: (message) => events.append("progress", { message }),
         measure: (withheld) => runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
-          budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports(), withheld }) });
+          budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports(), withheld,
+          // A checks run has no plan field: the broker puts the plan's test names under its words (`round-plan.ts` `checksPrompt`), and they only order a list here.
+          plannedTests: plannedLinksOf(plannedTestsIn(invocation.payload.prompt)) }) });
       // Read only when the proof ran, and deliberately fail-closed: a read failure here fails the task rather than reporting a candidate nobody confirmed.
       // The after-snapshot is read after the proof run too: whatever it left behind in the candidate is then seen by the broker as drift.
       const afterProof = await readCandidateRepositories(repositories);
@@ -2881,6 +2883,8 @@ async function runTestProofStep(input: {
   headReports?: Parameters<typeof runTestProof>[0]["headReports"];
   /** Hotfix H2: the proof will be withheld (work-tree-proof-guard.ts), so its counts are not posted; the guard says why instead. */
   withheld?: boolean;
+  /** The plan's links to its tests (`RunTestProofOptions.plannedTests`). */
+  plannedTests: readonly string[];
 }): Promise<Awaited<ReturnType<typeof runTestProof>> | undefined> {
   try {
     // Every repository is passed on: one without a start commit makes the proof "not checked" rather than showing the original code in only some of them.
@@ -2890,7 +2894,7 @@ async function runTestProofStep(input: {
     }));
     // Bound to the candidate the checks ran on (the broker rejects a round whose candidate moved while it ran).
     const proof = await runTestProof({ plan: input.plan, newEntries: input.round, runners: input.runners, repositories: proofRepositories,
-      candidateDigest: createCandidateManifest(input.candidateBefore).digest, rootPath: input.rootPath, signal: input.signal, budgetMs: input.budgetMs, keepOriginalRuns: true,
+      candidateDigest: createCandidateManifest(input.candidateBefore).digest, rootPath: input.rootPath, signal: input.signal, budgetMs: input.budgetMs, keepOriginalRuns: true, plannedTests: input.plannedTests,
       ...(input.originalCode === undefined ? {} : { originalCode: input.originalCode }), ...(input.headReports === undefined ? {} : { headReports: input.headReports }) });
     if (proof.status === "no_changed_tests") {
       await input.events.append("progress", { message: "Rovara found no new or changed tests, so nothing was checked against the original code." });

@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type Transcr
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { CheckReportSchema, PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, TestProofSchema, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { CheckReportSchema, PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, TestProofSchema, plannedTestLines, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import type { WorkerArtifact } from "../../packages/worker/src/artifacts.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { createDefaultPiSessionAdapter, type PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
@@ -50,7 +50,7 @@ const writes = (source: string, test: string) => fauxAssistantMessage([
 ], { stopReason: "toolUse" });
 
 /** `broker` is what the broker said: "new" sends `checkReportNewTests` on a build run (it reads `newTests`), "old" is a broker that does not know the field and sends nothing. */
-async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefined, toolCallLimit?: number, broker: "new" | "old" = "new") {
+async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefined, toolCallLimit?: number, broker: "new" | "old" = "new", planMarkdown?: string) {
   const { modelRuntime, faux } = await fauxModelRuntime();
   const requests: Array<Array<{ role: string; content: unknown }>> = [];
   faux.setResponses(steps.map((step): FauxResponseStep => async (context: TranscriptContext, ...rest) => {
@@ -63,7 +63,8 @@ async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefi
   const rootPath = await workspace();
   const invocation: Extract<WorkerInvocation, { kind: "task" }> = {
     protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64),
-    payload: { conversationId: randomUUID(), prompt: "fix it", readiness: [npmTest], ...(workflowMode === undefined ? {} : { workflowMode }), ...(broker === "new" && workflowMode === "IMPLEMENT" ? { checkReportNewTests: true as const } : {}) },
+    payload: { conversationId: randomUUID(), prompt: "fix it", readiness: [npmTest], ...(workflowMode === undefined ? {} : { workflowMode }), ...(broker === "new" && workflowMode === "IMPLEMENT" ? { checkReportNewTests: true as const } : {}),
+      ...(planMarkdown === undefined ? {} : { workflowApprovedPlan: { markdown: planMarkdown, sha256: "a".repeat(64), ownerInstructions: [] } }) },
   };
   const events: WorkerEvent[] = [];
   const artifacts: WorkerArtifact[] = [];
@@ -102,6 +103,15 @@ describe("fail before, pass after in the build step", () => {
     // The comparison that stands is the one after the extra turn: it is saved, and it says the test passes on the old code too.
     expect(result.testProof?.items.some((item) => item.verdict === "does_not_prove")).toBe(true);
     expect(result.progress.some((line) => line.includes("New tests did not prove the change"))).toBe(true);
+  }, 60_000);
+
+  // Kills: `planned` left out in run-task.ts (review 1229).
+  it("gives no extra turn when the plan the broker sent keeps behaviour only", async () => {
+    const markdown = `# Plan\n\n## Tests named for each requirement\n${plannedTestLines({ requirements: [{ id: "1", keep: true, tests: [] }], onlyKeep: true }).join("\n")}\n`;
+    const result = await run([writes(SOURCE(1, " // refactored"), TEST(1)), fauxAssistantMessage(`Added a test.\n${DONE}`)], "IMPLEMENT", undefined, "new", markdown);
+    expect(result.failure).toBeUndefined();
+    expect(result.requests).toHaveLength(2);
+    expect(result.report).toMatchObject({ status: "verified", newTests: { outcome: "did_not_prove", extraTurn: "not_needed" } });
   }, 60_000);
 
   it("respects the tool-call limit: with too few calls left the builder is not given the turn, and the result is recorded at once", async () => {

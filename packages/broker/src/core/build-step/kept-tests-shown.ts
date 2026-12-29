@@ -13,6 +13,13 @@ export const keptTestFileOf = (testId: string): string | undefined => {
   return file !== "" && isTestPath(file) ? file : undefined;
 };
 
+/** The tests whose file the reviewer is sent come first (a test shown without its text cannot be judged); an id that names no file keeps its place among them. The order is otherwise as it was. */
+export function withTextFirst(tests: readonly string[], sent: ReadonlySet<string>): string[] {
+  if (sent.size === 0) return [...tests];
+  const shown = (test: string): boolean => { const file = keptTestFileOf(test); return file === undefined || sent.has(file); };
+  return [...tests.filter(shown), ...tests.filter((test) => !shown(test))];
+}
+
 export interface KeptTestsShownInput {
   tests: readonly string[];
   /** The plan's links of the requirements the review is about. */

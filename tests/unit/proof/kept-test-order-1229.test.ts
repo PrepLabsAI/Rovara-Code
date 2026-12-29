@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, TEST_PROOF_CONTROL_IDS_MAX, changedCodeOf, orderKeptTests, plannedLinksOf, plannedTestLines, plannedTestsIn, type KeptTestPlace, type PlanDocument } from "@agentx/contracts";
 import { TestProofSchema } from "../../../packages/contracts/src/test-proof.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot } from "../../../packages/contracts/src/task-workflow-node.js";
-import { keptTestsInOrder } from "../../../packages/broker/src/core/build-step/kept-tests-shown.js";
+import { keptTestsInOrder, withTextFirst } from "../../../packages/broker/src/core/build-step/kept-tests-shown.js";
 import { runTestReviews } from "../../../packages/broker/src/core/build-step/test-review-run.js";
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
 import { controlRunOf, type ReadReport } from "../../../packages/worker/src/verification/old-code-control.js";
@@ -62,6 +62,12 @@ describe("the kept tests are ordered before they are cut", () => {
     // A link that names a whole big file does not take every place.
     const whole = orderKeptTests({ tests: SHAPE, links: ["tests/test_cache.py", "tests/test_fifo.py::test_case_1"], limit: 20 }).slice(0, 20);
     expect(whole).toContain("tests/test_fifo.py::test_case_1");
+  });
+
+  it("many links to whole files: every one of them has a test in the list", () => {
+    const files = Array.from({ length: 30 }, (_, index) => `t/f${String(index)}.py`);
+    const kept = orderKeptTests({ tests: files.flatMap((file) => many(file, 20)), links: files, limit: 100 }).slice(0, 100);
+    expect(new Set(kept.map(fileOf)).size).toBe(30);
   });
 
   it("is the same every time, whatever is run, and one file alone keeps its own order", () => {
@@ -123,6 +129,14 @@ describe("related rests on what the change and the test files say, in any langua
     } finally { await rm(made.directory, { recursive: true, force: true }); }
   });
 
+  it("a very large test file is left out, the others are read", async () => {
+    const made = await repositoryWithCandidate({ "lib/a.js": "function expire() {\n  return 1;\n}\n", "test/big.test.js": "x".repeat(1_100_000), "test/a.test.js": "expire();\n" }, { "lib/a.js": "function expire() {\n  return 2;\n}\n" });
+    try {
+      const facts = await keptTestFactsOf([{ directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha, sources: ["lib/a.js"], testFiles: ["test/big.test.js", "test/a.test.js"].map((path) => ({ path, shown: path })) }]);
+      expect([...facts.texts.keys()]).toEqual(["test/a.test.js"]);
+    } finally { await rm(made.directory, { recursive: true, force: true }); }
+  });
+
   it("a path Git would read as a pattern is read as itself, and a repository Git cannot read gives the spread", async () => {
     const source = "src/[id]/page.ts";
     const made = await repositoryWithCandidate({ [source]: "export function load() {\n  return 1;\n}\n", "src/i/page.ts": "export function wrong() {\n  return 1;\n}\n" }, { [source]: "export function load() {\n  return 2;\n}\n", "src/i/page.ts": "export function wrong() {\n  return 2;\n}\n" });
@@ -166,7 +180,7 @@ describe("the whole comparison writes the list in that order", () => {
 const now = "2026-12-29T06:00:00.000Z";
 const CODE = createCandidateManifest([{ repositoryId: "app", commitSha: "d".repeat(40), treeSha: "e".repeat(40), baseCommitSha: "f".repeat(40) }]);
 const SUITE = { id: "proposed-1", label: "The suite passes", command: { cwd: "app", executable: "pytest", args: [], timeoutSeconds: 60 } };
-async function shown(keptPassed: string[], provesTests?: Record<string, string[]>) {
+async function shown(keptPassed: string[], provesTests?: Record<string, string[]>, texts = SHAPE_TEXTS) {
   const plan = { schemaVersion: 1, title: "Expire", why: [{ text: "w", author: "Owner" }], notChanging: [], risks: [], decisions: [], claims: [{ id: "1", text: "Existing cache behaviour is unchanged", kind: "keep" }],
     checks: { proposed: [SUITE], proves: { "proposed-1": ["1"] }, expectOnBase: { "proposed-1": "pass" } }, ...(provesTests === undefined ? {} : { provesTests }) } as unknown as PlanDocument;
   const taskId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6e";
@@ -189,7 +203,7 @@ async function shown(keptPassed: string[], provesTests?: Record<string, string[]
     store: new MemoryDocumentStore(), companyId: ORG, now: () => new Date(now), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined }, tierReviewMeter: async () => true,
     tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return JSON.stringify({ answers: promptRequirements(prompt).map(({ id }) => ({ id, checks: answer, failsForRightReason: answer, real: answer, members: [], conditions: [] })) }); },
   } as never;
-  await runTestReviews(deps, { taskId, workspaceId: "ws-1" } as never, { workflow, proof: { plan, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "passed" } } as never, read: { files: [{ repository: "app", path: SOURCE, added: 3, removed: 1 }], complete: true }, files, readHeadFile: async (_repository, path) => { reads.push(path); return SHAPE_TEXTS[path]; } });
+  await runTestReviews(deps, { taskId, workspaceId: "ws-1" } as never, { workflow, proof: { plan, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "passed" } } as never, read: { files: [{ repository: "app", path: SOURCE, added: 3, removed: 1 }], complete: true }, files, readHeadFile: async (_repository, path) => { reads.push(path); return texts[path]; } });
   expect(prompts).toHaveLength(1);
   const lines = prompts[0]!.split("\n");
   const data = JSON.parse(lines[lines.findIndex((line) => line.startsWith("--- BEGIN UNTRUSTED DATA")) + 1]!) as { results: { keptTests: string[] }; keptTestFiles: Array<{ path: string }> };
@@ -205,6 +219,21 @@ describe("what the reviewer is shown", () => {
     expect(countIn(got.tests, "tests/test_ttl.py")).toBe(6);
     expect(got.files[0]).toBe("tests/test_ttl.py");
     expect(new Set(got.reads).size).toBe(got.reads.length);
+  });
+  it("a related file of 30 tests keeps the larger part beside ten unrelated ones", () => {
+    const tests = [...Array.from({ length: 10 }, (_, index) => many(`t/other${String(index)}.py`, 4)).flat(), ...many("tests/test_ttl.py", 30)];
+    const ordered = orderKeptTests({ tests, changed: changedCodeOf([{ path: SOURCE, patch: PATCH }]), placeOf: placesOf(SHAPE_TEXTS), limit: 20 }).slice(0, 20);
+    expect(countIn(ordered, "tests/test_ttl.py")).toBeGreaterThanOrEqual(15);
+    expect(new Set(ordered.map(fileOf)).size).toBeGreaterThan(3);
+  });
+  it("no test is shown from a file whose text is not sent, while the sent files have tests to show", async () => {
+    const files = Array.from({ length: 30 }, (_, index) => `t/test_${String(index)}.py`);
+    const got = await shown(files.flatMap((file) => many(file, 3)), undefined, Object.fromEntries(files.map((file) => [file, "import os\n"])));
+    expect(got.tests).toHaveLength(20);
+    expect(got.files).toHaveLength(12);
+    expect(got.tests.every((test) => got.files.includes(fileOf(test)))).toBe(true);
+    // Nothing sent (a host that cannot be read): the order stands.
+    expect(withTextFirst(["a.test.ts::1", "b.test.ts::1"], new Set())).toEqual(["a.test.ts::1", "b.test.ts::1"]);
   });
   it("the requirement's own planned test is shown first", async () => {
     expect((await shown(STORED, { "1": ["tests/test_lru.py::test_case_13"] })).tests[0]).toBe("tests/test_lru.py::test_case_13");

@@ -22,7 +22,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
-import { KEPT_TESTS_SHOWN_MAX, keptTestFileOf, keptTestsInOrder } from "./kept-tests-shown.js";
+import { KEPT_TESTS_SHOWN_MAX, keptTestFileOf, keptTestsInOrder, withTextFirst } from "./kept-tests-shown.js";
 import { keepReader, ruleKeepsOf } from "../proof/keep-rows.js";
 import { checkIdOfProofItem, doubtTextFor, planRuleCheckProves } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
@@ -965,7 +965,8 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
 async function keptTestsShownOf(input: OneReviewInput, tests: string[] | undefined, requirements: readonly ReviewedRequirement[]): Promise<{ keptTests: string[] | undefined; keptTestFiles: ReviewContextFile[] }> {
   if (tests === undefined) return { keptTests: undefined, keptTestFiles: [] };
   const keptTests = await keptTestsInOrder({ tests, links: requirements.flatMap((requirement) => input.proof.plan?.provesTests?.[requirement.id] ?? []), files: input.files, read: input.read, repositories: input.repositories ?? [input.repository] });
-  return { keptTests, keptTestFiles: await keptTestFilesOf(keptTests, input.read, input.repository, input.repositories) };
+  const keptTestFiles = await keptTestFilesOf(keptTests, input.read, input.repository, input.repositories);
+  return { keptTests: withTextFirst(keptTests, new Set(keptTestFiles.map((file) => file.path))), keptTestFiles };
 }
 
 /** Batch TR: whether the pass's time left covers the estimate of the call this review would make (a review that makes no call always fits). */

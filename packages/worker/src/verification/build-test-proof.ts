@@ -46,8 +46,10 @@ export function unprovenTests(proof: TestProof): TestProofItem[] {
  */
 export function testsAskedToFail(proof: TestProof, planned?: PlannedTests): { asked: TestProofItem[]; kept: TestProofItem[] } {
   const unproven = unprovenTests(proof);
-  const named = (item: TestProofItem, keep: boolean): boolean => item.test !== undefined && (planned?.requirements ?? []).some((entry) => entry.keep === keep && entry.tests.some((link) => testMatchesLink(item.test!, link)));
-  const isKept = (item: TestProofItem): boolean => !named(item, false) && (planned?.onlyKeep === true || named(item, true));
+  // A link to a whole file names no test: a new test of new behaviour can be in that file too, so such a link alone never excuses one (`itself`).
+  const named = (item: TestProofItem, keep: boolean, itself = false): boolean => item.test !== undefined && (planned?.requirements ?? []).some((entry) => entry.keep === keep
+    && entry.tests.some((link) => testMatchesLink(item.test!, link) && !(itself && testMatchesLink(`${item.test!.split("::")[0]!}::\0`, link))));
+  const isKept = (item: TestProofItem): boolean => !named(item, false) && (planned?.onlyKeep === true || named(item, true, true));
   return { asked: unproven.filter((item) => !isKept(item)), kept: unproven.filter(isKept) };
 }
 

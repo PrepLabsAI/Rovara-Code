@@ -57,6 +57,8 @@ describe("an approved PR-feedback fix over the real hosted spend reader", () => 
     expect(after.status).not.toBe("FAILED");
     expect(after.workflowFeedbackApproval).toEqual(operation.workflowFeedbackApproval);
     expect(JSON.stringify(after.dispatch.payload["prompt"])).toContain("Add a bounded retry.");
+    // Review 1229: a feedback round carries the plan beside its prompt too, so the worker keeps the same tests as the round before.
+    expect(after.dispatch.payload["workflowApprovedPlan"]).toMatchObject({ markdown: expect.any(String) as string });
   });
 
   it("answers the worker's feedback-approval callback as authorized while the run is RUNNING", async () => {
