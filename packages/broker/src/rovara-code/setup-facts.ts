@@ -3,12 +3,12 @@
 import { redactText, type SetupLeftOut } from "@agentx/contracts";
 import { VERIFIED_TESTS_HEADING, verifiedTestLines } from "../developer/plan-instructions.js";
 
-/** How far this task's own setup got: not run yet in the folder the check reads (the install comes after the plan), every step passed, stopped at a step (0-based), or no record. */
-export type SetupReached = { kind: "pending" } | { kind: "all" } | { kind: "stopped"; at: number } | { kind: "unknown" };
+/** How far this task's own setup got: not run yet in the folder the check reads (the install comes after the plan), every step passed, stopped at a step (0-based), stopped with no known step (`unfinished`), or no record. */
+export type SetupReached = { kind: "pending" } | { kind: "all" } | { kind: "stopped"; at: number } | { kind: "unfinished" } | { kind: "unknown" };
 
 export interface PlanCheckSetupFacts {
-  /** The setup steps this task's worker is sent, in its order, each with the folder it runs in. */
-  steps: ReadonlyArray<{ cwd: string; text: string }>;
+  /** The setup steps this task's worker is sent, in its order, each with the folder it runs in; `onlyIfLockfilesMatch` for a detected install that runs behind the checkout guard. */
+  steps: ReadonlyArray<{ cwd: string; text: string; onlyIfLockfilesMatch?: true }>;
   reached: SetupReached;
   /** The files setup created that a repository does not have, as the preparation recorded them. */
   created: ReadonlyArray<Pick<SetupLeftOut, "repo" | "created" | "createdCount">>;
@@ -31,9 +31,10 @@ function quoted(text: string, max: number): string {
 
 function reachedLine(reached: SetupReached): string {
   switch (reached.kind) {
-    case "pending": return "These steps have not run yet in the folder you are reading: Rovara runs them before the build and the checks.";
+    case "pending": return "These steps have not finished yet in the folder you are reading: Rovara runs them before the build and the checks.";
     case "all": return "These steps all finished in this task's workspace (what they created may be git-ignored, so a search can leave it out).";
     case "stopped": return `Setup stopped at step ${String(reached.at + 1)} in this task's workspace: the steps before it finished, and that step and any after it did not, so do not count on what they create.`;
+    case "unfinished": return "Setup did not finish in this task's workspace, and Rovara cannot say which of these steps passed, so do not count on what they create.";
     case "unknown": return "Rovara has no record of how far these steps got in this task's workspace.";
   }
 }
@@ -43,7 +44,7 @@ function stepLines(facts: PlanCheckSetupFacts): string[] {
   const more = facts.steps.length - STEPS_SHOWN;
   return [
     `Setup steps. ${reachedLine(facts.reached)}`,
-    ...facts.steps.slice(0, STEPS_SHOWN).map((step, index) => `${String(index + 1)}. ${quoted(step.text, COMMAND_CHARS)} (in ${quoted(step.cwd, FOLDER_CHARS)})`),
+    ...facts.steps.slice(0, STEPS_SHOWN).map((step, index) => `${String(index + 1)}. ${quoted(step.text, COMMAND_CHARS)} (in ${quoted(step.cwd, FOLDER_CHARS)}${step.onlyIfLockfilesMatch === true ? "; runs only if the checkout's lockfiles and manifests match the ones Rovara last read" : ""})`),
     ...(more > 0 ? [`(${String(more)} more steps are not shown.)`] : []),
   ];
 }

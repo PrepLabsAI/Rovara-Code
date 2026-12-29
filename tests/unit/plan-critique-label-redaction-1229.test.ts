@@ -31,6 +31,15 @@ describe("the plan check's sentence about a check keeps the check's own program"
     expect(stored(said, [])).toContain("[REDACTED]");
   });
 
+  it("the label is matched as the check was shown it: redacted, and cut to 80 characters", () => {
+    const token = ["ghp_", "Ab12".repeat(9)].join("");
+    const rest = "'./.venv/bin/pytest' does not exist";
+    expect(stored(`Check Calls with [REDACTED] pass: ${rest}`, [check(`Calls with ${token} pass`)])).toBe(`Check Calls with [REDACTED] pass - ${rest}`);
+    const shown = `${"cache ".repeat(12)}all pass`;
+    expect(shown).toHaveLength(80);
+    expect(stored(`Check ${shown}: ${rest}`, [check(`${shown} on every supported version`)])).toBe(`Check ${shown} - ${rest}`);
+  });
+
   it("through the task flow: the stored doubt, the plan card and the card's points all name the program", async () => {
     const w = await world({ mode: "never", install: true });
     await finish(w, (await nextJob(w)).operation, { kind: "prepared", base: [{ repositoryId: "demo", baseCommitSha: BASE }] });
@@ -55,7 +64,7 @@ describe("the plan check's sentence about a check keeps the check's own program"
 });
 
 describe("no secret that was hidden becomes visible", () => {
-  const VALUES = ["hunter2", "Tr0ub4dor&3", "correct horse battery", "c2VjcmV0LXZhbHVlLTEyMw==", "/run/secrets/db", "./.venv/bin/hunter2", "./.venv/bin/pytest-hunter2", "./.venv/bin/pytest hunter2"];
+  const VALUES = ["hunter2", "Tr0ub4dor&3", "correct horse battery", "c2VjcmV0LXZhbHVlLTEyMw==", "/run/secrets/db", "./.venv/bin/hunter2", "./.venv/bin/pytest-hunter2", "./.venv/bin/pytest hunter2", "./.venv/bin/py", "./.venv"];
   const LABELS = [LABEL, "Sign-in works with the test password", "The db pwd", "The API token", "The client secret", "Tests with PASS"];
   it("a value after the label's colon that is not the check's own program is stored exactly as before, quoted or bare", () => {
     for (const label of LABELS) for (const value of VALUES) for (const quote of [q, '"', "`", ""]) for (const lead of [`Check ${label}:`, `Check "${label}":`]) {
@@ -75,7 +84,11 @@ describe("no secret that was hidden becomes visible", () => {
   it("a secret in the check's own command is not brought into view, and neither is one split over lines or under another check's name", () => {
     const args = ["--password", "hunter2"];
     expect(stored(`Check ${LABEL}: './login.sh --password hunter2' fails`, [check(LABEL, "./login.sh", args)])).not.toContain("hunter2");
+    expect(stored(`Check ${LABEL}: './login.sh --password hunter2' fails`, [check(LABEL, "./login.sh", args)])).toBe(stored(`Check ${LABEL}: './login.sh --password hunter2' fails`, []));
     expect(stored(`Check ${LABEL}: 'env API_TOKEN=hunter2' fails`, [check(LABEL, "env", ["API_TOKEN=hunter2", "pytest"])])).not.toContain("hunter2");
+    expect(stored(`Check ${LABEL}: 'env API_TOKEN=hunter2' fails`, [check(LABEL, "env", ["API_TOKEN=hunter2", "pytest"])])).toBe(stored(`Check ${LABEL}: 'env API_TOKEN=hunter2' fails`, []));
+    const marked = `Check ${LABEL}: './login.sh --password [REDACTED]' and hunter2 is wrong`;
+    expect(stored(marked, [check(LABEL, "./login.sh", args)])).toBe(stored(marked, []));
     const lines = `Check ${LABEL}: './.venv/bin/pytest' fails\npass: hunter2\nand more words`;
     expect(stored(lines)).toBe(stored(lines, []));
     const said = `Check ${LABEL}: './.venv/bin/pytest' does not exist`;

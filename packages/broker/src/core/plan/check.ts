@@ -57,9 +57,14 @@ async function startDesignReviewRow(deps: TaskFlowDeps, row: RowRef, kind: "CRIT
 }
 
 /** The plan check's prompt with what Rovara recorded about setup; without it when the two do not fit in one step (the facts never cost a check that fits without them). */
-export function planCheckPromptOf(told: Omit<Parameters<typeof planCritiquePrompt>[0], "setup">, setup: PlanCheckSetupFacts): string {
+export function planCheckPromptOf(told: Omit<Parameters<typeof planCritiquePrompt>[0], "setup">, setup: PlanCheckSetupFacts, onDropped?: (sizes: { promptBytes: number; factsBytes: number; limitBytes: number }) => void): string {
   const full = planCritiquePrompt({ ...told, setup });
-  return Buffer.byteLength(full, "utf8") <= OPERATION_PROMPT_MAX_BYTES ? full : planCritiquePrompt(told);
+  const promptBytes = Buffer.byteLength(full, "utf8");
+  if (promptBytes <= OPERATION_PROMPT_MAX_BYTES) return full;
+  const without = planCritiquePrompt(told);
+  const factsBytes = promptBytes - Buffer.byteLength(without, "utf8");
+  if (factsBytes > 0) onDropped?.({ promptBytes, factsBytes, limitBytes: OPERATION_PROMPT_MAX_BYTES });
+  return without;
 }
 
 /**
@@ -89,7 +94,7 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
   const request = task.requestText === undefined ? undefined : Array.from(redactText(task.requestText)).slice(0, PLAN_CHECK_REQUEST_MAX_CHARS).join("");
   const base = baseOf(task, workflow);
   const told = { plan: loaded.markdown, request, answers: answersBlock(workflow.intent), understood: understandingBlock(workflow.intent), checks: workflow.checkPolicy?.proposed ?? [], localAws: await localAwsOfTask(deps, task) };
-  const prompt = planCheckPromptOf(told, await planCheckSetupFacts(deps, task, workspace));
+  const prompt = planCheckPromptOf(told, await planCheckSetupFacts(deps, task, workspace), (sizes) => log(deps, { event: "plan_check.setup_facts_dropped", taskId: task.taskId, ...sizes }));
   const accepted = await acceptStep(deps, {
     task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt,
     workflowMode: "PLAN_CRITIQUE", programStepId: step.id, conversationId, workflow: { current: workflow, next },

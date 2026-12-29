@@ -65,7 +65,8 @@ function labelApart(value: string, check: CritiquedCheck | undefined): string {
   const rest = value.slice(lead.length);
   const named = /^(["'`])([^"'`\\]+)\1/u.exec(rest)?.[2];
   const command = withoutDotSlash(flatten(redactText([check.command.executable, ...check.command.args].join(" "))));
-  return named !== undefined && `${command} `.startsWith(`${withoutDotSlash(named)} `) ? `${lead.slice(0, -2)} - ${rest}` : value;
+  // A quoted command that holds the marker loses its closing quote when it is redacted again, which hides the rest of the line: that text is left as it was.
+  return named !== undefined && !named.includes("[REDACTED]") && `${command} `.startsWith(`${withoutDotSlash(named)} `) ? `${lead.slice(0, -2)} - ${rest}` : value;
 }
 
 function oneLine(value: string, check?: CritiquedCheck): string {
