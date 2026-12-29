@@ -12,7 +12,7 @@
 //            the round stays counted, and nobody is asked: a round that could not help is never a reason to block a task. The proof simply stays "Not proven".
 // VISIBLE    A "fixing" milestone when it starts and when it ends (the task's timeline and the notification handlers), and the task's pill and attention line say what is running.
 import {
-  WorkflowTransitionError, TEST_STRENGTHEN_ROUNDS_MAX, firstFailedReview, startWorkflowFix, workflowAutoSpendRefusal, workflowFixRoundsLeft, wholeTaskSpendUsd,
+  WorkflowTransitionError, TEST_STRENGTHEN_ROUNDS_MAX, consistentProof, detailNotDeciding, firstFailedReview, startWorkflowFix, workflowAutoSpendRefusal, workflowFixRoundsLeft, wholeTaskSpendUsd,
   type DocumentKey, type TestReviewOutcome, type WorkflowAutoSpend, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -22,8 +22,10 @@ import { readTask } from "../task-flow/reads.js";
 import { commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { keepRowsOf } from "../proof/keep-rows.js";
-import { recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
+import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
+import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { approvedCodingPlan } from "./plan-input.js";
+import { proofSummaryOfParts } from "./requirement-proof.js";
 import { AUTOFIX_ROUND_ESTIMATE_USD, autofixCapUsd, autofixDayRoom, fitRoundEstimateUsd, readSpend } from "./round-budget.js";
 import { claimTextsOf, readKeptTestRules } from "./test-review-run.js";
 import { strengthenProblemLines, testStrengthItem, TEST_STRENGTH_REQUIREMENTS_MAX, type StrengthenNeed } from "./test-strengthening-evidence.js";
@@ -42,7 +44,7 @@ function claimIdOfReviewKey(key: string): string | undefined {
  * a requirement some check proves, a review that did not run, and a requirement whose test failed for another reason (it does not fail on the old code for the right reason, or it is not a real test) are not a missing case,
  * and a stronger test is not what they need. Pure: a kept answer is read only for the words the requirement has now (`texts`). `keepIds`: the requirements that keep behaviour, which are asked for another kind of test.
  */
-export function strengthenNeedsOf(reviews: Readonly<Record<string, TestReviewOutcome | undefined>>, texts: ReadonlyMap<string, string>, keepIds: readonly string[] = []): StrengthenNeed[] {
+export function strengthenNeedsOf(reviews: Readonly<Record<string, TestReviewOutcome | undefined>>, texts: ReadonlyMap<string, string>, keepIds: readonly string[] = [], max = TEST_STRENGTH_REQUIREMENTS_MAX): StrengthenNeed[] {
   const byClaim = new Map<string, TestReviewOutcome[]>();
   for (const [key, outcome] of Object.entries(reviews)) {
     const claimId = claimIdOfReviewKey(key);
@@ -52,7 +54,7 @@ export function strengthenNeedsOf(reviews: Readonly<Record<string, TestReviewOut
   for (const [claimId, text] of texts) {
     const reason = missingCaseReasonOf(byClaim.get(claimId) ?? []);
     if (reason !== undefined) needs.push({ claimId, text, reason, ...(keepIds.includes(claimId) ? { keep: true as const } : {}) });
-    if (needs.length >= TEST_STRENGTH_REQUIREMENTS_MAX) break;
+    if (needs.length >= max) break;
   }
   return needs;
 }
@@ -66,6 +68,22 @@ function missingCaseReasonOf(outcomes: readonly TestReviewOutcome[]): string | u
     reason ??= failed.reason;
   }
   return reason;
+}
+
+/**
+ * Whether every requirement a round would be for is a detail that decides neither its parent nor the merge (`detailNotDeciding`: the same rule Merge reads): a stronger test would change nothing the person waits for, so it is not
+ * paid for. Read from the proof record of this very code; a record that cannot be read whole, or that does not name a requirement, says no.
+ */
+function onlyDetails(workflow: WorkflowSnapshot, claimIds: readonly string[], proof: ProofContext | undefined, files: ChangedFilesRead | undefined): boolean {
+  if (proof === undefined || proof.readsFailed === true || files === undefined) return false;
+  try {
+    const parts = proofParts(workflow, proof, files);
+    if (parts === undefined || parts.stale === true) return false;
+    const rows = new Map(consistentProof(proofSummaryOfParts(workflow, parts, proof, files)).requirements.map((row) => [row.id, row]));
+    return claimIds.every((id) => { const row = rows.get(id); return row !== undefined && detailNotDeciding(row); });
+  } catch {
+    return false;
+  }
 }
 
 /** Why a strengthening round was not started (logged by name; none of these is an error). */
@@ -154,7 +172,7 @@ export async function startTestStrengthening(deps: TaskFlowDeps, task: TaskRecor
  * The hook of the verification pass: after the independent reviews of a code are settled, the requirements they said the tests do not check start the one round. Reads the task FRESH (the pass's own writes moved the flow
  * under the snapshot it holds), the kept reviews for exactly this code and the plan's words. Never throws: a read that fails is "no round" and is looked at again on the next pass.
  */
-export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId"> & { workflow?: WorkflowSnapshot | undefined }, input: { workspaceKey: DocumentKey; candidateDigest: string; /** The proof of this code, read only when a round may start: which requirements keep behaviour is then read as the review read it. Absent or unreadable: by the plan alone. */ proof?: (() => Promise<ProofContext | undefined>) | undefined }): Promise<StrengthenOutcome> {
+export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId"> & { workflow?: WorkflowSnapshot | undefined }, input: { workspaceKey: DocumentKey; candidateDigest: string; /** The proof of this code, read only when a round may start: which requirements keep behaviour is then read as the review read it. Absent or unreadable: by the plan alone. */ proof?: (() => Promise<ProofContext | undefined>) | undefined; /** The changed files of this code, for the proof record (`onlyDetails`). Absent: the round is started as if every requirement decides. */ files?: ChangedFilesRead | undefined }): Promise<StrengthenOutcome> {
   // Every verification pass of every open pull request comes through here: the snapshot the pass already holds answers "the round is used" without a read.
   if (task.workflow !== undefined && workflowFixRoundsLeft(task.workflow, "tests") <= 0) return { started: false, why: "round_used" };
   try {
@@ -167,8 +185,10 @@ export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<
     const texts = claimTextsOf(plan?.structured);
     if (texts === undefined) return { started: false, why: "no_need" };
     const kept = await readKeptTestRules(deps, input.workspaceKey, input.candidateDigest, undefined, texts);
-    if (kept === undefined || strengthenNeedsOf(kept.reviews, texts).length === 0) return { started: false, why: "no_need" };
+    const needed = kept === undefined ? [] : strengthenNeedsOf(kept.reviews, texts, [], texts.size);
+    if (kept === undefined || needed.length === 0) return { started: false, why: "no_need" };
     const proof = await input.proof?.().catch(() => undefined);
+    if (onlyDetails(workflow, needed.map((need) => need.claimId), proof, input.files)) return { started: false, why: "no_need" };
     const keepIds = keepRowsOf({ plan: plan?.structured, testProof: proof?.testProof, recordedCheckIds: recordedCheckIdsOf(workflow) }, input.candidateDigest).ids;
     return await startTestStrengthening(deps, fresh, { workflow, candidateDigest: input.candidateDigest, needs: strengthenNeedsOf(kept.reviews, texts, keepIds), keepIds });
   } catch (error) {

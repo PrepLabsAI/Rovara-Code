@@ -17,6 +17,8 @@ describe("the strengthening hook is given the measured proof", () => {
     expect(await verifyPublishedChanges(w.deps, w.task)).toBe("verified");
     expect(await verifyPublishedChanges(w.deps, w.task)).toBe("already");
     expect(seen).toHaveLength(2);
+    // The changed files go with it: without them the hook cannot tell a detail from a requirement that decides.
+    for (const input of seen) expect(input.files).toMatchObject({ complete: true, files: expect.arrayContaining([expect.objectContaining({ path: expect.any(String) as string })]) as unknown });
     for (const input of seen) expect((await input.proof?.())?.testProof).toMatchObject({ candidateDigest: FOLLOW_UP.digest, items: [{ verdict: "proves_change" }] });
   });
 });

@@ -6,18 +6,20 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   PROOF_RULES_VERSION, TEST_REVIEW_RULES_VERSION, TEST_STRENGTHEN_ROUNDS_MAX, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTransitionError, canonicalPlanJson, createCandidateManifest, createWorkflowSnapshot,
-  TESTS_ROUND_KEYS, endWorkflowTestsRound, startWorkflowFix, testReviewKeyForRequirement, testReviewPasses, workflowFixRounds, workflowFixRoundsLeft, type OrgId, type PlanDocument, type TestReviewOutcome, type TestReviewVerdict, type TransactItem, type WorkflowSnapshot,
+  TESTS_ROUND_KEYS, endWorkflowTestsRound, mergeProofInputsOf, mergeProofStandingOf, startWorkflowFix, testReviewKey, testReviewKeyForRequirement, testReviewPasses, workflowFixRounds, workflowFixRoundsLeft, type OrgId, type PlanClaim, type PlanDocument, type ProofSummary, type TestReviewOutcome, type TestReviewVerdict, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { runAutofix } from "../../packages/broker/src/core/build-step/autofix.js";
 import { endTestsRound } from "../../packages/broker/src/core/build-step/results.js";
 import { builtTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
 import type { ChangedFileEntry } from "../../packages/broker/src/core/proof/verification-report.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
-import { requirementTextDigest, testReviewsKey } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { requirementTextDigest, testReviewsKey, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { TEST_STRENGTH_ENDED_WORDS, strengthenNeedsOf, strengthenTestsAfterReview, startTestStrengthening } from "../../packages/broker/src/core/build-step/test-strengthening.js";
 import {
   TEST_STRENGTH_BLOCK_HEADER, readTestStrengthBefore, readTestStrengthBlock, readTestStrengthNotes, strengthenProblemLines, testStrengthBlock, testStrengthKey, testStrengthPrompt, testStrengthPromptWithoutNotes,
 } from "../../packages/broker/src/core/build-step/test-strengthening-evidence.js";
+import { proofSummaryOfParts } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { blockTaskWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { fromDocument, toDocument, type TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
@@ -46,6 +48,9 @@ const noCheck = (reason = "never asserts the 1h30m example"): TestReviewOutcome 
 const passed: TestReviewOutcome = { ran: true, verdict: verdict() };
 const key = (claimId: string, checkId = "proposed-1"): string => testReviewKeyForRequirement(checkId, claimId);
 const texts = new Map(CLAIMS.map((claim) => [claim.id, claim.text]));
+
+const flat = (claims: readonly PlanClaim[]): PlanClaim[] => claims.flatMap((claim) => [claim, ...flat(claim.children ?? [])]);
+const textsOf = (plan: PlanDocument | undefined) => (plan === undefined ? texts : new Map(flat(plan.claims).map((claim) => [claim.id, claim.text])));
 
 /** A task waiting for the merge of its one open pull request, whose plan the owner approved. */
 function waiting(extra: Record<string, unknown> = {}): WorkflowSnapshot {
@@ -84,7 +89,7 @@ async function world(options: WorldOptions = {}) {
   await h.store.put({ item: {
     ...testReviewsKey(WORKSPACE, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: NOW,
     reviews: JSON.parse(JSON.stringify(reviews)) as never, attempts: Object.fromEntries(Object.keys(reviews).map((k) => [k, 1])),
-    askedTexts: Object.fromEntries(Object.keys(reviews).map((k) => [k, requirementTextDigest(texts.get(k.slice(k.lastIndexOf("#claim:") + 7))!)])), owed: {}, testSources: [],
+    askedTexts: Object.fromEntries(Object.keys(reviews).map((k) => [k, requirementTextDigest(textsOf(options.planDoc).get(k.slice(k.lastIndexOf("#claim:") + 7))!)])), owed: {}, testSources: [],
   } });
   const read = async () => fromDocument<TaskRecord>(await h.store.get(taskKey(TASK)))!;
   const hook = () => strengthenTestsAfterReview(h.deps, { taskId: TASK }, { workspaceKey: WORKSPACE, candidateDigest: CODE.digest });
@@ -321,6 +326,51 @@ describe("a round for a requirement that keeps behaviour (2026-12-29)", () => {
     expect(notes.keepIds).toEqual([]);
     expect(notes.block).not.toContain('"rule"');
     expect(await w.h.store.get(testStrengthKey(TASK))).not.toHaveProperty("keepIds");
+  });
+});
+
+describe("no paid round for details alone (review 1229, item 5)", () => {
+  const claims: PlanClaim[] = [{ id: "1", text: "Callers can turn text into a lowercase, hyphen-separated slug by importing slugify from the package.", children: [
+    { id: "1.1", text: "Runs of characters that are not letters or digits become a single hyphen." }, { id: "1.2", text: "Hyphens at the start and end of the result are removed." },
+    { id: "1.3", text: "slugify is defined in src/index.js and exported next to greet." }] }];
+  const ids = ["1", "1.1", "1.2", "1.3"];
+  const planDoc: PlanDocument = { ...PLAN, claims, checks: { proposed: [SUITE], proves: { "proposed-1": ids }, expectOnBase: { "proposed-1": "fail" } }, provesTests: Object.fromEntries(ids.map((id) => [id, ["test/index.test.js::slugify"]])) };
+  const files = { files: [{ repository: "app", path: "src/index.js", added: 6, removed: 1 }, { repository: "app", path: "test/index.test.js", added: 9, removed: 0 }], complete: true };
+  const patched = [{ path: "test/index.test.js", status: "modified", patch: "@@ -1 +1,2 @@\n+test(\"slugify\", () => { assert.equal(slugify(\"A b\"), \"a-b\"); });" }];
+  /** The task whose reviews failed exactly `failed`, and the proof of its code. */
+  async function detailWorld(failed: string[]) {
+    const asked = Object.fromEntries(ids.map((id) => [key(id), failed.includes(id) ? noCheck() : passed]));
+    const w = await world({ planDoc, reviews: asked });
+    const proof = {
+      plan: planDoc, planOnly: true, checkBaseRuns: { "proposed-1": "failed" },
+      testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION,
+        items: [{ checkId: "readiness:0", label: SUITE.label, granularity: "test", verdict: "proves_change", test: "test/index.test.js::slugify", reason: "assertion_failed_on_old" }] },
+      testRules: { reviews: { [testReviewKey("proposed-1")]: passed, ...asked }, testSources: testSourcesOf(patched) },
+    } as unknown as ProofContext;
+    const hook = (input: Partial<Parameters<typeof strengthenTestsAfterReview>[2]> = {}) => strengthenTestsAfterReview(w.h.deps, { taskId: TASK }, { workspaceKey: WORKSPACE, candidateDigest: CODE.digest, proof: async () => proof, files, ...input });
+    const summary = async (): Promise<ProofSummary> => { const { workflow } = await w.read(); return proofSummaryOfParts(workflow!, proofParts(workflow!, proof, files), proof, files); };
+    return { ...w, proof, hook, summary };
+  }
+
+  it("starts nothing when all that is not proven is a detail; the parent is Proven and the task is Ready without the round", async () => {
+    const w = await detailWorld(["1.3"]);
+    const summary = await w.summary();
+    expect(summary.requirements.map((row) => [row.id, row.status === "proven", row.implementationDetail === true])).toEqual([["1", true, false], ["1.1", true, false], ["1.2", true, false], ["1.3", false, true]]);
+    expect(mergeProofInputsOf(mergeProofStandingOf(summary))).toEqual([]);
+    expect(await w.hook()).toEqual({ started: false, why: "no_need" });
+    expect((await w.read()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", revision: 9 });
+    expect(await w.h.store.get(testStrengthKey(TASK))).toBeUndefined();
+  });
+  it("starts the round as before when a requirement that decides needs it too", async () => {
+    expect(await (await detailWorld(["1.2", "1.3"])).hook()).toEqual({ started: true });
+  });
+  it("starts the round as before when the proof or the changed files cannot be read", async () => {
+    const w = async () => await detailWorld(["1.3"]);
+    expect(await (await w()).hook({ proof: async () => { throw new Error("no proof"); } })).toEqual({ started: true });
+    expect(await (await w()).hook({ files: undefined })).toEqual({ started: true });
+    const held = await w();
+    expect(await held.hook({ proof: async () => ({ ...held.proof, readsFailed: true }) })).toEqual({ started: true });
+    expect(await (await w()).hook({ proof: async () => ({ plan: 5 }) as never })).toEqual({ started: true });
   });
 });
 
