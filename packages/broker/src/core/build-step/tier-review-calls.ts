@@ -277,8 +277,8 @@ export interface RoleAsks {
   /** Whether the mark was written (a format is sent only once it is). */
   put(role: GrownReviewRole, mark: RoleAskMark): Promise<boolean>;
   clear(role: GrownReviewRole): Promise<void>;
-  /** How long a call with the reply format may take now, so that it ends inside the function that asks it; undefined: ask plain (the model takes no format, or there is too little time for one). */
-  formatWindowMs(): number | undefined;
+  /** How long a call with the reply format may take now, so that it ends inside the function that asks it; undefined: ask plain (the model takes no format now, or there is too little time for one). */
+  formatWindowMs(): Promise<number | undefined>;
   onUnreadable: (role: GrownReviewRole, note: GrownUnreadableNote) => void;
 }
 
@@ -381,7 +381,7 @@ export function asGatedReview(result: GrownReviewResult, model: ModelSelection |
 
 /** OP 1229: the reply format and the time of a review's next call. With the format only when its mark could be written first (`RoleAskMark`: the ask after one that never ended is plain); plain, with the time it always had, otherwise. */
 async function askOf(asks: RoleAsks | undefined, role: GrownReviewRole, mark: RoleAskMark | undefined, plainMs: number): Promise<{ format?: ReplyFormat; timeoutMs: number }> {
-  const windowMs = mark === undefined ? asks?.formatWindowMs() : undefined;
+  const windowMs = mark === undefined ? await asks?.formatWindowMs() : undefined;
   if (asks === undefined || windowMs === undefined || !(await asks.put(role, { state: "format_open" }))) return { timeoutMs: plainMs };
   return { format: GROWN_REVIEW_FORMAT, timeoutMs: Math.min(plainMs, windowMs) };
 }

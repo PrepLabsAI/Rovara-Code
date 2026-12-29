@@ -6,7 +6,7 @@
 // WHAT THIS DOES    Each call is counted in a row of its own, BEFORE it is made and whether or not the pass can write its result: one counter for the head being reviewed, one for the whole task, both bumped in ONE atomic
 //                   write that refuses once either is at its cap. The count only goes up (a cap is a count of calls asked for, so a repeat cannot lower it), the row is written by nothing else, and a row that cannot be
 //                   read or written refuses the call (fail closed). The cap is of CALLS, so it holds however the loop came about; the task's spending room is still asked first, by the meter.
-import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, change, companyScoped, when, type OrgId } from "@agentx/contracts";
+import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, change, companyScoped, when, type OrgId, type TransactItem } from "@agentx/contracts";
 import { stageAudit } from "../task-flow/admission.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { GrownReviewResult, GrownReviewRole, RoleAskMark, RoleAsks, RoleKeep } from "./tier-review-calls.js";
@@ -127,26 +127,32 @@ export const roleReviewKeep = (deps: Pick<TaskFlowDeps, "store" | "companyId" | 
 
 /**
  * OP 1229: the mark of each review's ask (`RoleAskMark`), in a row of its own beside its kept answer (`ASK#<head>#<level>#<role>`). Never throws: a mark that cannot be read or written means the review is asked plain, as it always was.
- * `clear` takes away whatever mark is there; `settle` only the marks of answers that could not be read, once the round they belong to is on the task's record.
+ * `clear` takes away whatever mark is there. `recorded`: the writes that take away the marks of the unreadable answers this pass read or got, made in the SAME commit that puts their round on the task's record: a mark left behind would
+ * be read as the next run's answer, and count a run that never asked. The mark of a format call that never ended is no part of it (that review stays plain on this head).
  */
-export function roleAskMarks(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now">, input: { taskId: string; head: string; level: string }): Pick<RoleAsks, "get" | "put" | "clear"> & { settle: () => Promise<void> } {
+export function roleAskMarks(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now">, input: { taskId: string; head: string; level: string }): Pick<RoleAsks, "get" | "put" | "clear"> & { recorded: () => TransactItem[] } {
   const pk = reviewerCallsPk(deps.companyId, input.taskId);
   const keyOf = (role: GrownReviewRole) => ({ pk, sk: `ASK#${input.head}#${input.level}#${role}` });
+  const unread = new Set<GrownReviewRole>();
   return {
     get: async (role) => {
       try {
         const row = await deps.store.get(keyOf(role));
         // A row that is there and does not say more is an ask that never ended: the next one is plain.
-        return row === undefined ? undefined : row["state"] === "unreadable" ? { state: "unreadable", askAgain: row["askAgain"] === true } : { state: "format_open" };
+        if (row === undefined) return undefined;
+        if (row["state"] !== "unreadable") return { state: "format_open" };
+        unread.add(role);
+        return { state: "unreadable", askAgain: row["askAgain"] === true };
       } catch { return { state: "format_open" }; }
     },
     put: async (role, mark: RoleAskMark) => {
+      if (mark.state === "unreadable") unread.add(role);
       const item = { ...keyOf(role), entityType: ROW.entityType, companyId: String(deps.companyId), taskId: input.taskId, head: input.head, level: input.level, ...mark, at: (deps.now?.() ?? new Date()).toISOString() };
       // A format is opened only where no mark stands: two passes at once never both wait on it.
       try { return (await deps.store.put({ item, ...(mark.state === "format_open" ? { condition: when.absent() } : {}) })).applied; } catch { return false; }
     },
     clear: async (role) => { await deps.store.delete({ key: keyOf(role) }).catch(() => undefined); },
-    settle: async () => { await Promise.all((["code_review", "security_review"] as const).map((role) => deps.store.delete({ key: keyOf(role), condition: when.eq("state", "unreadable") }).catch(() => undefined))); },
+    recorded: () => [...unread].map((role) => ({ kind: "delete", key: keyOf(role) })),
   };
 }
 

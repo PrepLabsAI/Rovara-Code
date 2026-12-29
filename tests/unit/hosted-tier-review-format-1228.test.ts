@@ -364,6 +364,19 @@ describe("OP 1228: the reply format on a Claude call", () => {
     expect(withFormatSoFar(), "still inside the hour").toBe(before);
   });
 
+  it("OP 1229: says whether a call made now would carry the format: not while it is paused, and not for a model that cannot be named", async () => {
+    let clock = Date.now();
+    const w = world({ now: () => new Date(clock), reply: () => new Response("{}", { status: 504 }) });
+    expect(await w.built.takesFormat(undefined, { now: true })).toBe(true);
+    await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    expect(await w.built.takesFormat(undefined, { now: true }), "paused").toBe(false);
+    expect(await w.built.takesFormat(undefined), "a pause aside").toBe(true);
+    clock += 600_001;
+    expect(await w.built.takesFormat(undefined, { now: true })).toBe(true);
+    expect(await world({ routeDown: true }).built.takesFormat(undefined, { now: true })).toBe(false);
+    expect(await world({ alias: "gpt-5.1" }).built.takesFormat({ provider: "openai", modelId: "gpt-5.1" }, { now: true })).toBe(false);
+  });
+
   it("says which models are sent a format: a Claude model, not another, and a model that cannot be named", async () => {
     expect(await world().built.takesFormat(undefined)).toBe(true);
     expect(await world({ routeDown: true }).built.takesFormat(undefined), "cannot be named: yes, never ask it with no time").toBe(true);

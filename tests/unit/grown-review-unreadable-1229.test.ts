@@ -1,18 +1,18 @@
 // OP 1229: the grown tier's code and security reviews asked with a reply format, and an answer that could not be read. The real path (the grown round to the settled card, over the hosted wiring) is tests/journeys/tier-growth.test.ts.
 import Ajv from "ajv";
 import { describe, expect, it, vi } from "vitest";
-import { GROWTH_WORDS, TASK_VIEW_HEADLINE_MAX } from "@agentx/contracts";
+import { CORE_BROKER_TIMEOUT_SECONDS, GROWTH_WORDS, TASK_VIEW_HEADLINE_MAX } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { grownStopWhyOf } from "../../packages/broker/src/core/build-step/grown-unreadable.js";
 import { emptyListIsClean } from "../../packages/broker/src/core/build-step/grown-empty-list.js";
 import { GROWN_REVIEW_FORMAT } from "../../packages/broker/src/core/build-step/review-reply-schemas.js";
 import { DEFERRED, TierReviewNoRetry, runCodeReview, runGrownReviews, type CheckingModel, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { roleAskMarks, roleReviewKeep } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
-import { FORMAT_CALL_MIN_MS, FORMAT_CALL_PAST_PASS_MS, grownAsksOf } from "../../packages/broker/src/core/build-step/tier-checks.js";
+import { FORMAT_CALL_MIN_MS, FORMAT_CALL_PAST_PASS_MS, growthOutcome, grownAsksOf, isOutageEntry } from "../../packages/broker/src/core/build-step/tier-checks.js";
 import { noteTierUnavailable } from "../../packages/broker/src/core/build-step/tier-unavailable.js";
 import { askedAgainByItself, growthOwedOf } from "../../packages/broker/src/core/merge/grown-owed.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { CORE_JOBS } from "../../packages/broker/src/core-host/index.js";
+import { CORE_JOBS, scheduledJobBudgetMs } from "../../packages/broker/src/core-host/index.js";
 import { REVIEW_TIMEOUT_MS } from "../../packages/broker/src/core/decisions/tier-reviewer.js";
 
 const AT = Date.parse("2026-12-29T12:00:00.000Z");
@@ -32,9 +32,9 @@ function world(options: { takesFormat?: boolean; endsAt?: number; model?: Checki
   const at = { taskId: "t1", head: HEAD, level: "standard" as const };
   const asked: Input[] = [];
   const round = async (answer: (input: Input) => string | Promise<string>, windowMs?: number) => {
-    const asks = await grownAsksOf(deps, deps, { task: { taskId: "t1" }, head: HEAD, level: "standard", model: undefined, endsAt: options.endsAt });
-    const result = await runGrownReviews({ call: async (input) => { asked.push(input); return answer(input); }, model: options.model ?? FULL, level: "standard", files: ["a.ts"], patchText: "diff", keep: roleReviewKeep(deps, at), asks: windowMs === undefined ? asks : { ...asks, formatWindowMs: () => windowMs } });
-    return { result, settle: asks.settle };
+    const asks = grownAsksOf(deps, deps, { task: { taskId: "t1" }, head: HEAD, level: "standard", model: undefined, endsAt: options.endsAt });
+    const result = await runGrownReviews({ call: async (input) => { asked.push(input); return answer(input); }, model: options.model ?? FULL, level: "standard", files: ["a.ts"], patchText: "diff", keep: roleReviewKeep(deps, at), asks: windowMs === undefined ? asks : { ...asks, formatWindowMs: async () => windowMs } });
+    return { result, recorded: async () => { await store.transact(asks.recorded()); } };
   };
   const seen = () => asked.map((input) => `${input.purpose}:${input.format === undefined ? "plain" : "format"}`);
   return { store, deps, logs, asked, round, seen, marks: roleAskMarks(deps, at) };
@@ -50,7 +50,7 @@ describe("the reply format of the two reviews", () => {
   it("both reviews carry it, the meter is told of it, and a readable answer leaves no mark", async () => {
     const w = world();
     const metered: unknown[] = [];
-    const asks = await grownAsksOf(w.deps, w.deps, { task: { taskId: "t1" }, head: HEAD, level: "standard", model: undefined, endsAt: undefined });
+    const asks = grownAsksOf(w.deps, w.deps, { task: { taskId: "t1" }, head: HEAD, level: "standard", model: undefined, endsAt: undefined });
     const calls: Input[] = [];
     expect(await runGrownReviews({ call: async (input) => { calls.push(input); return CLEAN; }, model: FULL, level: "standard", files: ["a.ts"], patchText: "diff", asks, meter: async (_purpose, _prompt, format) => { metered.push(format); return true; } })).toMatchObject({ completed: true, mustFix: 0 });
     expect(calls.map((input) => input.format)).toEqual([GROWN_REVIEW_FORMAT, GROWN_REVIEW_FORMAT]);
@@ -74,13 +74,15 @@ describe("the reply format of the two reviews", () => {
 });
 
 describe("a call with the format never outlasts its function, and is asked again plain", () => {
-  const windowAt = async (endsAt: number | undefined) => { const w = world(); return (await grownAsksOf(w.deps, w.deps, { task: { taskId: "t1" }, head: HEAD, level: "standard", model: undefined, endsAt })).formatWindowMs(); };
-  it("its time ends inside the margin the job leaves after the pass; with too little left the review is asked plain", async () => {
+  const windowAt = async (endsAt: number | undefined) => { const w = world(); return (grownAsksOf(w.deps, w.deps, { task: { taskId: "t1" }, head: HEAD, level: "standard", model: undefined, endsAt })).formatWindowMs(); };
+  it("its time ends inside the function that asked, with 15 s for the record; with too little left the review is asked plain", async () => {
     expect(await windowAt(AT + 20_000)).toBe(20_000 + FORMAT_CALL_PAST_PASS_MS);
     expect(await windowAt(AT + FORMAT_CALL_MIN_MS - FORMAT_CALL_PAST_PASS_MS - 1)).toBeUndefined();
     expect(await windowAt(undefined)).toBe(REVIEW_TIMEOUT_MS);
     expect(await windowAt(Number.POSITIVE_INFINITY)).toBe(REVIEW_TIMEOUT_MS);
-    expect(FORMAT_CALL_PAST_PASS_MS + 3_000).toBeLessThanOrEqual(CORE_JOBS.find((job) => job.name === "tier-checks")!.exitMarginMs!);
+    const functionMs = CORE_BROKER_TIMEOUT_SECONDS * 1_000;
+    const passMs = scheduledJobBudgetMs(CORE_JOBS.find((job) => job.name === "tier-checks")!, 50_000, functionMs);
+    expect(passMs + FORMAT_CALL_PAST_PASS_MS + 15_000).toBeLessThanOrEqual(functionMs);
   });
   it("cut at its time: nothing is recorded (deferred), and the next pass asks it plain and reads the answer; the other review keeps the format", async () => {
     const w = world();
@@ -103,6 +105,25 @@ describe("a call with the format never outlasts its function, and is asked again
     await w.marks.put("code_review", { state: "format_open" });
     await w.round(() => CLEAN);
     expect(w.seen()).toEqual(["code_review:plain", "security_review:format"]);
+  });
+  it("two passes at once: only one waits on the format, the other asks plain", async () => {
+    const w = world();
+    expect(await w.marks.put("code_review", { state: "format_open" })).toBe(true);
+    expect(await w.marks.put("code_review", { state: "format_open" })).toBe(false);
+  });
+  it("whether the model takes a format is asked at each call, as it is at that moment; a read that fails, or a paused format, is asked plain with today's time and leaves no mark", async () => {
+    for (const answer of [async () => { throw new Error("down"); }, async () => false]) {
+      const w = world();
+      const asked: unknown[] = [];
+      Object.assign(w.deps, { tierReviewTakesFormat: async (_model: unknown, options: unknown) => { asked.push(options); return answer(); } });
+      const timeouts = vi.spyOn(globalThis, "setTimeout");
+      expect((await w.round(() => CLEAN)).result.completed).toBe(true);
+      expect(timeouts.mock.calls.filter(([, ms]) => ms === REVIEW_TIMEOUT_MS)).toHaveLength(2);
+      timeouts.mockRestore();
+      expect(w.seen()).toEqual(["code_review:plain", "security_review:plain"]);
+      expect(asked).toEqual([{ now: true }, { now: true }]);
+      expect(await w.marks.get("code_review")).toBeUndefined();
+    }
   });
   it("a mark that cannot be written, or read, asks plain", async () => {
     const w = world();
@@ -190,11 +211,11 @@ describe("an answer that could not be read, over the passes", () => {
     expect(first.result).toMatchObject({ completed: false, failure: "malformed", askAgain: true, mustFix: 0 });
     expect(w.logs).toEqual([expect.objectContaining({ event: "tier_review.unreadable", purpose: "security_review", length: BROKEN.length, askAgain: 1, stopWhy: "none", misread: "not_json" })]);
     expect(JSON.stringify(w.logs)).not.toContain("checked twice");
-    // The round's record never landed (`settle` not called): the next pass reads the same answer.
+    // The round's record never landed (`recorded` not written): the next pass reads the same answer.
     const again = await w.round(() => CLEAN);
     expect(again.result).toMatchObject({ completed: false, failure: "malformed", askAgain: true });
     expect(w.asked).toHaveLength(2);
-    await again.settle();
+    await again.recorded();
     expect((await w.round(() => CLEAN)).result).toMatchObject({ completed: true, mustFix: 0 });
     expect(w.seen()).toEqual(["code_review:format", "security_review:format", "security_review:format"]);
   });
@@ -215,10 +236,12 @@ describe("an answer that could not be read, over the passes", () => {
     expect(again.askAgain).toBeUndefined();
     expect(w.seen()).toEqual(["code_review:format", "security_review:format"]);
   });
-  it("settling a round leaves the mark of a format call that never ended, so that review stays plain", async () => {
+  it("recording a round leaves the mark of a format call that never ended, so that review stays plain", async () => {
     const w = world();
     await w.marks.put("security_review", { state: "format_open" });
-    await w.marks.settle();
+    const { recorded } = await w.round((input) => (input.purpose === "code_review" ? BROKEN : CLEAN));
+    await recorded();
+    expect(await w.marks.get("code_review"), "the answer on the record is taken away").toBeUndefined();
     expect(await w.marks.get("security_review")).toEqual({ state: "format_open" });
   });
   it("one answer that may not be asked again holds the round, whatever the other says", async () => {
@@ -242,6 +265,24 @@ describe("the record and the card", () => {
       expect(`${card.reason} ${card.next}`.length).toBeLessThanOrEqual(TASK_VIEW_HEADLINE_MAX);
     }
     expect(askedAgainByItself(attempt("malformed, too_large", 1, true))).toBe(false);
+  });
+  it("the session's line names the cause the card names, also when there are two", () => {
+    const line = (failure: string, mustFix = 0) => growthOutcome("standard", { completed: false, findings: mustFix, mustFix, failure });
+    const card = (failure: string) => owed(attempt(failure, 1, false)).words;
+    expect(line("malformed")).toBe("The reviewer's answer could not be read, so it can't be merged until the standard reviews have run.");
+    expect(line("malformed, unavailable")).toBe(line("malformed"));
+    expect(card("malformed, call_limit")).toBe(GROWTH_WORDS.callLimit("standard"));
+    expect(line("malformed, call_limit")).toBe(line("call_limit"));
+    expect(card("malformed, task_call_limit")).toBe(GROWTH_WORDS.taskCallLimit("standard"));
+    expect(line("malformed, task_call_limit")).toBe(line("task_call_limit"));
+    expect(line("malformed, unsupported")).toBe(line("unsupported"));
+    expect(line("malformed", 1)).toContain("found 1 things that must be fixed");
+  });
+  it("an unreadable answer beside a must-fix is no outage: it holds the head", () => {
+    const entry = (detail: string) => ({ kind: "code_config", outcome: "failed", at: new Date(AT).toISOString(), detail: `check review level=standard head=${HEAD} ${detail}` }) as never;
+    expect(isOutageEntry(entry(attempt("malformed", 1, true)))).toBe(true);
+    expect(isOutageEntry(entry(attempt("malformed", 1, false)))).toBe(false);
+    expect(isOutageEntry(entry("1 findings, 1 must be fixed; did not run (malformed); runs=1; ask=again"))).toBe(false);
   });
   it("a pass that could not run never writes over an answer that waits for a person, and does over one that is asked again", async () => {
     for (const [again, kept] of [[false, "malformed"], [true, "unavailable"]] as const) {
