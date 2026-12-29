@@ -33,9 +33,23 @@ const SESSION_FACTS_MAX_CHARS = 15_000;
 // At most 16,384 characters total (facts + heading + structural text). No fallback calls a model, so it adds no usage.
 const FALLBACK_MAX_CHARS = 16_384;
 /** The plan sections that are facts to keep: what changes, in what order, what stays, how it is checked and what the owner decided. Why, Risks and E2E intent are left out. */
-const KEPT_SECTIONS: readonly string[] = ["Claims", "Work breakdown", "Not changing", "Checks", "Decisions"];
+/** The tests the plan names for each requirement (the broker adds the section to the plan it carries). Kept whole or not at all: a cut test name is a wrong name. */
+const TEST_NAMES_SECTION = "Tests named for each requirement";
+const KEPT_SECTIONS: readonly string[] = ["Claims", "Work breakdown", "Not changing", "Checks", "Decisions", TEST_NAMES_SECTION];
 
 const cut = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+/** The kept sections of the plan, each cut to its bound, in `KEPT_SECTIONS` order. The test names go in whole or not at all. */
+function addKeptSections(parts: string[], sections: readonly string[]): void {
+  for (const wanted of KEPT_SECTIONS) {
+    const section = sections.find((candidate) => candidate.split("\n", 1)[0]?.trim() === wanted);
+    if (section === undefined) continue;
+    const text = `## ${section.trim()}`;
+    if (wanted !== TEST_NAMES_SECTION || fitsWhole(parts, text)) parts.push(cut(text, PLAN_SECTION_MAX_CHARS));
+  }
+}
+
+const fitsWhole = (parts: readonly string[], text: string): boolean => text.length <= PLAN_SECTION_MAX_CHARS && [...parts, text].join("\n\n").length <= PLAN_FACTS_MAX_CHARS;
 
 /**
  * The approved plan's key facts, from the plan the broker sent as its own field (`workflowApprovedPlan`): the plan's title, claims, work breakdown, Not changing, Checks and Decisions,
@@ -54,10 +68,7 @@ export function approvedPlanFacts(plan: (Pick<WorkflowApprovedPlan, "markdown"> 
     if (head !== "") parts.push(cut(head, PLAN_SECTION_MAX_CHARS));
   } else {
     if (head !== "") parts.push(cut(head, 500));
-    for (const wanted of KEPT_SECTIONS) {
-      const section = sections.slice(1).find((candidate) => candidate.split("\n", 1)[0]?.trim() === wanted);
-      if (section !== undefined) parts.push(cut(`## ${section.trim()}`, PLAN_SECTION_MAX_CHARS));
-    }
+    addKeptSections(parts, sections.slice(1));
   }
   const facts = parts.join("\n\n").trim();
   return facts === "" ? undefined : cut(facts, PLAN_FACTS_MAX_CHARS);

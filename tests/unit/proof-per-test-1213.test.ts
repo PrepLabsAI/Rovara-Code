@@ -127,7 +127,7 @@ describe("the proof table and the record, from a per-test report", () => {
     const built = rows(true, [item(WRONG, "proves_change", "assertion_failed_on_old")]);
     expect(built.map((row) => [row.claimId, row.result])).toEqual([["1", "proven"], ["2", "passed"], ["3", "passed"]]);
     expect(built[1]!.ruleVerdict).toMatchObject({ reason: "test_not_among_new" });
-    expect(built[1]!.ruleVerdict!.words).toContain("not added or changed");
+    expect(built[1]!.ruleVerdict!.words).toContain("none of the tests the change added or changed");
     const record = buildProofSummary({ table: { rows: built, notTested: [] }, checkResults: [], pictures: [] });
     expect(record.requirements.map((requirement) => [requirement.id, requirement.status])).toEqual([["1", "proven"], ["2", "not_proven"], ["3", "not_proven"]]);
     expect(record.requirements[0]!.notes).toBeUndefined();

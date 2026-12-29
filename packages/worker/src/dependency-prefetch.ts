@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { redactText } from "@agentx/contracts";
+import { TEST_TOOLS_FAILED_MARK } from "./dependency-test-tools.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { forceRemove, type PrefetchRun } from "./dependency-store.js";
 import { prefetchDiskNote } from "./disk-report.js";
@@ -28,6 +29,11 @@ export const prefetchTail = (text: string, root: string): string => {
   return redactText(kept.map((line) => line.trim()).filter((line) => line !== "").join(" ")).slice(-240);
 };
 
+/** The marked lines of a step's stderr (a declared test tool that could not be installed: `label: why`), added to `into` up to ten in all. */
+function markedToolFailures(stderr: string, into: string[]): void {
+  for (const line of stderr.split("\n")) if (line.startsWith(TEST_TOOLS_FAILED_MARK) && into.length < 10) into.push(line.slice(TEST_TOOLS_FAILED_MARK.length).trim());
+}
+
 /**
  * The trusted prefetch of the dependency store: a copy of the side's CLEAN checkout (source only: nothing is installed in it yet, so a workspace-style monorepo installs as it would for a person; its `.git` is not needed to install) in a
  * folder the worker and Docker both see, a new container over it, and the plan's fetch commands run in order. `ok` only when every one exited 0; the caller copies the data out and calls `cleanup`. PC: the proof round and the task
@@ -49,13 +55,15 @@ export function containerPrefetch(ports: { sideRoot: string; scratch(prefix: str
       try {
         await run("cp", ["-RP", ports.sideRoot, root], { maxBuffer: 1 << 20 });
         await rm(join(root, ".git"), { recursive: true, force: true });
+        const toolFailures: string[] = [];
         for (const command of plan.prefetch) {
           const result = await executionFor(SANDBOX_TARGET, { sandbox }).runCommand(command, signal);
           if (result.exitCode !== 0 || result.timedOut === true) {
             return failed(`installing the ${plan.words} in a clean container ${result.timedOut === true ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}`);
           }
+          markedToolFailures(result.stderr, toolFailures);
         }
-        return { ok: true, root, cleanup };
+        return { ok: true, root, cleanup, ...(toolFailures.length === 0 ? {} : { toolFailures }) };
       } catch (error) {
         return failed(`installing the ${plan.words} in a clean container did not run (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})`);
       }

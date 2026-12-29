@@ -64,9 +64,9 @@ export function planFactsOf(loaded: LoadedDocument | undefined, workflow?: Pick<
  * (`planChangedFiles`). The tier reads the same list (`planFactsOf(...).files`, plus the files a design under review cites); `planRiskFloor` still reads the whole plan text and only raises it. A Markdown plan has no structure
  * to read, so its named paths are tidied and listed as they are.
  */
-export function planChangeFilesOf(loaded: LoadedDocument | undefined): string[] {
+export function planChangeFilesOf(loaded: LoadedDocument | undefined, keepRepository = false): string[] {
   if (loaded === undefined) return [];
-  return loaded.format === "structured" ? planChangedFiles(loaded.plan) : tidyFilePaths(pathsIn(loaded.markdown));
+  return loaded.format === "structured" ? planChangedFiles(loaded.plan, keepRepository) : tidyFilePaths(pathsIn(loaded.markdown), keepRepository);
 }
 
 /** The coding plan card's tier for these facts and the plan's expected cost (the high end), with no company lock (none is stored yet). */

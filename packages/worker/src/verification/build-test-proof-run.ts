@@ -59,6 +59,15 @@ export interface NewTestsComparisonDependencies {
 /** The most the proof pack keeps of why a clean re-run did not give the comparison (`round.cleanRerunNote`). */
 export const CLEAN_RERUN_NOTE_MAX = 600;
 
+/** What a clean comparison that reached a proof says on the timeline and keeps in the proof's clean re-run note. */
+function sayCleanProof(clean: NonNullable<NewTestsComparisonDependencies["clean"]>, outcome: { notes: readonly string[]; runnerMissing?: string | undefined }): void {
+  for (const note of outcome.notes) clean.onNote?.(note);
+  clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
+  // A check whose test runner is not installed in the clean copy ran no test: said on the timeline and kept in the proof's clean re-run note (existing words, bounded and redacted), so a missing tool is never read as a failing test.
+  if (outcome.runnerMissing === undefined) clean.onFallback?.(undefined);
+  else { clean.onNote?.(outcome.runnerMissing); clean.onFallback?.(outcome.runnerMissing.slice(0, CLEAN_RERUN_NOTE_MAX)); }
+}
+
 /**
  * CLEAN BUILD PROOF: the comparison on a clean proof round; undefined when it goes on in the agent's sandbox (the reason is said on the timeline); "none" when a check failed on the clean copy and the clean comparison could not finish, so no
  * comparison is made at all.
@@ -73,9 +82,7 @@ async function cleanComparison(dependencies: NewTestsComparisonDependencies, inp
   const outcome = await cleanBuildProof({ makeRound: clean.makeRound, plan: input.plan, entries: input.entries, ...facts, rootPath: dependencies.rootPath,
     signal: input.signal, budgetMs: input.budgetMs, capMs: clean.capMs, minBudgetMs: clean.minBudgetMs, ...(dependencies.runProof === undefined ? {} : { runProof: dependencies.runProof }) });
   if (outcome.kind === "proof") {
-    for (const note of outcome.notes) clean.onNote?.(note);
-    clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
-    clean.onFallback?.(undefined);
+    sayCleanProof(clean, outcome);
     return { kind: "compared", proof: outcome.proof, cleanReports: outcome.reports };
   }
   if (outcome.kind === "not_attempted") {

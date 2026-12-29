@@ -1,6 +1,7 @@
 // Spec 051 (FR-002 to FR-005): AgentX reruns the checks itself when the agent finishes. The project's readiness
 // commands when it has some, else the simple test commands the agent ran, each with its own timeout, within one
 // round's budget, and stopped at once by the round's signal.
+import type { InstalledNames } from "../installed-names.js";
 import { withProjectPython } from "./project-python.js";
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -62,6 +63,11 @@ export interface CheckRunners {
    * no runner row. Absent: these runners never ask for one (the agent's sandbox, the local shell, a fake).
    */
   lastReport?(): CommandRunReport | undefined;
+  /**
+   * Deep check 1227: the package names the side the next command runs on has installed (a clean proof round's: the candidate's, or the original code's inside `originalCode(...).run`), read after its install. Absent: these runners install
+   * nothing of their own (the agent's sandbox, the local shell, a fake), and the comparison reads as it always did.
+   */
+  installedNames?(): Promise<InstalledNames>;
   /** Worker-owned reports for the most recent round; absent means the ordinary workspace reports. */
   reportRoot?(): string;
   /**

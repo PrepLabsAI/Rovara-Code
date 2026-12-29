@@ -5,8 +5,9 @@
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { COMMAND_RUN_SIDES, PROOF_RULES_VERSION, REVIEW_RULES_SINCE, TEST_REQUIREMENT_WORDS, testRequirementProofOf, type CheckEntry, type ProjectCommand, type TestProof, type TestRequirementInput } from "../../../packages/contracts/src/index.js";
-import { decideCheck, decideTest, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "../../../packages/worker/src/verification/fails-without-change.js";
-import { idInChanged, runTestProof } from "../../../packages/worker/src/verification/test-proof.js";
+import type { InstalledNames } from "../../../packages/worker/src/installed-names.js";
+import { decideCheck, decideTest, headBuildAsBase, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "../../../packages/worker/src/verification/fails-without-change.js";
+import { changedTestFiles, idInChanged, runTestProof } from "../../../packages/worker/src/verification/test-proof.js";
 import { withCheckIds, type CheckRunners } from "../../../packages/worker/src/verification/checks.js";
 import { gitOriginalCode, type OriginalCodeRepository } from "../../../packages/worker/src/verification/original-code.js";
 import { passedEntry, repositoryWithCandidate } from "../../support/test-proof-fixture.js";
@@ -89,7 +90,9 @@ describe("the build-file guard (BH: old source + the change's test AND build fil
     expect(needsHeadBuild(facts(absent, { buildChanged: true }))).toBe(false);
     expect(needsHeadBuild(facts(absent, { buildChanged: true, control: C_FAILED }))).toBe(false);
     expect(needsHeadBuild(facts(absent, { buildChanged: true, control: C_PASSED }))).toBe(true);
-    expect(needsHeadBuild(facts(failed(read({ [T]: "failed" })), { buildChanged: true, control: C_PASSED }))).toBe(false);
+    // Deep check 1227: a test B saw fail is a credit only when BH (the same tools as head) fails too, so BH runs whenever a build file AND a code file changed (the tools can differ); with no code changed there is nothing to credit.
+    expect(needsHeadBuild(facts(failed(read({ [T]: "failed" })), { buildChanged: true, sourceChanged: true, control: C_PASSED }))).toBe(true);
+    expect(needsHeadBuild(facts(failed(read({ [T]: "failed" })), { buildChanged: true, sourceChanged: false, control: C_PASSED }))).toBe(false);
   });
   it("BH decides: still no load -> needs_change_to_load; the test passes -> passed_on_old; it runs and fails -> failed_on_old; BH did not run -> never a credit", () => {
     const guarded = (headBuild?: SideRun): CheckFacts => facts(absent, { buildChanged: true, control: C_PASSED, ...(headBuild === undefined ? {} : { headBuild }) });
@@ -195,7 +198,7 @@ const COMMAND: ProjectCommand = { cwd: ".", executable: "pytest", args: [], time
 const cleanup: string[] = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
 
-async function compare(start: Record<string, string>, candidate: Record<string, string | null>, options: ReportingRunnerOptions & { structured?: boolean; plan?: ProjectCommand[]; testIndex?: number; originalCode?: (repositories: OriginalCodeRepository[]) => ReturnType<typeof gitOriginalCode> } = {}): Promise<{ proof: TestProof; runner: ReportingRunner; overlays: string[][] }> {
+async function compare(start: Record<string, string>, candidate: Record<string, string | null>, options: ReportingRunnerOptions & { structured?: boolean; plan?: ProjectCommand[]; testIndex?: number; installed?: (phase: "head" | "B" | "C" | "BH") => InstalledNames | Promise<InstalledNames>; originalCode?: (repositories: OriginalCodeRepository[]) => ReturnType<typeof gitOriginalCode> } = {}): Promise<{ proof: TestProof; runner: ReportingRunner; overlays: string[][] }> {
   const made = await repositoryWithCandidate(start, candidate);
   cleanup.push(made.directory);
   const runner = reportingRunner(made.directory, options);
@@ -203,9 +206,18 @@ async function compare(start: Record<string, string>, candidate: Record<string, 
   const testIndex = options.testIndex ?? 0;
   const head = options.structured === false ? undefined : [await headRowOf(runner, plan[testIndex]!, `readiness:${String(testIndex)}`)];
   const overlays: string[][] = [];
-  const originalCode = (repositories: OriginalCodeRepository[]) => { overlays.push([...(repositories[0]!.overlay ?? [])]); return (options.originalCode ?? gitOriginalCode)(repositories); };
+  // Which side the runners are on now: the candidate's, or the original code's inside a run (by what is laid over it: nothing is C, the tests B, the tests and a build file BH).
+  let phase: "head" | "B" | "C" | "BH" = "head";
+  const originalCode = (repositories: OriginalCodeRepository[]) => {
+    overlays.push([...(repositories[0]!.overlay ?? [])]);
+    const inner = (options.originalCode ?? gitOriginalCode)(repositories);
+    const overlay = repositories[0]!.overlay ?? [];
+    const here = overlay.length === 0 ? "C" as const : overlay.some((path) => !path.startsWith("tests/")) ? "BH" as const : "B" as const;
+    return { run: async <R>(work: () => Promise<R>): Promise<R> => { phase = here; try { return await inner.run(work); } finally { phase = "head"; } } };
+  };
   const newEntries: CheckEntry[] = plan.map((_, index) => (index === testIndex ? passedEntry(`readiness:${String(index)}`, "pytest") : { ...passedEntry(`readiness:${String(index)}`, "lint"), output: "clean" }));
-  const runners: CheckRunners = options.structured === false ? withoutReports(runner) : runner;
+  const reporting: CheckRunners = options.structured === false ? withoutReports(runner) : runner;
+  const runners: CheckRunners = options.installed === undefined ? reporting : { ...reporting, installedNames: async () => options.installed!(phase) };
   const proof = await runTestProof({
     plan: { source: "project", readiness: plan, projectBefore: plan.map(() => "unknown" as const) }, newEntries, runners, originalCode,
     repositories: [{ repositoryId: "app", directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha }],
@@ -374,5 +386,202 @@ describe("end to end: B, then C and BH only when needed", () => {
 
   it("the new reason has words a person reads", () => {
     expect(TEST_REQUIREMENT_WORDS.test_old_code_does_not_build).toMatch(/^Couldn't check: /u);
+  });
+});
+
+// ---- Deep check 1227: a test counts as failed before only when both sides had the same test tools
+
+describe("a credit from B stands only when BH (the original code with the change's build files) fails too", () => {
+  const credited = facts(failed(read({ [T]: "failed" })), { buildChanged: true, sourceChanged: true, control: C_PASSED });
+  const bh = (tests: Parameters<typeof failed>[0]): SideRun => failed(tests, "assertion_failed_on_old");
+
+  it("no BH: never a credit, for the check and for each test (cases A, B, D and E)", () => {
+    expect(decideTest(credited, T)).toEqual({ verdict: "could_not_run_on_old", reason: "unrecognized_failure_on_old" });
+    expect(decideCheck(credited).verdict).not.toBe("proves_change");
+    expect(needsHeadBuild(credited)).toBe(true);
+  });
+
+  it("BH passes the test (the tool the change added was the only reason it failed): passes without the change, no credit", () => {
+    const withTools = { ...credited, headBuild: passed(read({ [T]: "passed" })) };
+    expect(decideTest(withTools, T)).toEqual({ verdict: "does_not_prove", reason: "passed_on_old" });
+    expect(decideCheck({ ...credited, newTests: undefined, headBuild: passed() }).verdict).not.toBe("proves_change");
+  });
+
+  it("BH fails the test too (the code is the difference): the credit stands; a test BH did not even load is the older needs-the-change-to-load reading (same tools, so it stands); BH that ran no per-test report and passed is no credit", () => {
+    expect(decideTest({ ...credited, headBuild: bh(read({ [T]: "failed" })) }, T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
+    expect(decideTest({ ...credited, headBuild: bh(read({ "tests/other.py::x": "failed" })) }, T).verdict).toBe("proves_change");
+    expect(decideTest({ ...credited, headBuild: passed({ kind: "none" }) }, T).verdict).not.toBe("proves_change");
+  });
+
+  it("the whole check's credit (no per-test report) is confirmed by BH the same way: BH passes it, or is missing, and nothing is credited", () => {
+    const check = facts(failed({ kind: "none" }, "assertion_failed_on_old"), { newTests: undefined, buildChanged: true, sourceChanged: true, control: C_PASSED });
+    expect(needsHeadBuild(check)).toBe(true);
+    expect(decideCheck(check).verdict).not.toBe("proves_change");
+    expect(decideCheck({ ...check, headBuild: passed() })).toEqual({ verdict: "does_not_prove", reason: "passed_on_old" });
+    expect(decideCheck({ ...check, headBuild: failed({ kind: "none" }, "assertion_failed_on_old") }).verdict).toBe("proves_change");
+    // No build file changed: B alone, as before.
+    expect(decideCheck({ ...check, buildChanged: false }).verdict).toBe("proves_change");
+  });
+
+  it("with no build file changed, or no code changed, B's reading is untouched and BH is not asked", () => {
+    const noBuild = facts(failed(read({ [T]: "failed" })), { buildChanged: false, sourceChanged: true, control: C_PASSED });
+    expect(decideTest(noBuild, T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
+    expect(needsHeadBuild(noBuild)).toBe(false);
+    const noCode = facts(failed(read({ [T]: "failed" })), { buildChanged: true, sourceChanged: false, control: C_PASSED });
+    expect(needsHeadBuild(noCode)).toBe(false);
+  });
+
+  it("a test B did not credit is not touched by the guard, and one test's credit does not carry another's", () => {
+    const other = "tests/test_feature.spec.txt::other";
+    const two = facts(failed(read({ [T]: "failed", [other]: "passed" })), { newTests: [T, other], buildChanged: true, sourceChanged: true, control: C_PASSED, headBuild: bh(read({ [T]: "failed", [other]: "passed" })) });
+    expect(decideTest(two, T).verdict).toBe("proves_change");
+    expect(decideTest(two, other).verdict).not.toBe("proves_change");
+  });
+});
+
+describe("every requirements file the reader accepts, and every tox -r target, is a build file", () => {
+  it("test requirements files by name and folder, and the files the stacks and the runner settings own", () => {
+    for (const path of ["requirements.txt", "requirements-dev.txt", "requirements-test.txt", "requirements_test.txt", "test-requirements.txt", "dev-requirements.txt", "requirements/test.txt", "requirements/tests.txt", "svc/requirements/dev.txt", "svc/requirements-ci.txt", "tox.ini", "pyproject.toml", "uv.lock", "setup.cfg", "noxfile.py"]) expect(isBuildFile(path), path).toBe(true);
+    for (const path of ["notes/requirements.md", "requirements/readme.md", "src/requirement.txt", "docs/requirements-notes.rst"]) expect(isBuildFile(path), path).toBe(false);
+  });
+
+  it("changedTestFiles: a file tox.ini includes with -r (any name, in any folder) is a build file of the change, not its code", async () => {
+    const made = await repositoryWithCandidate(
+      { "tox.ini": "[testenv]\ndeps =\n    -r ci/deps.in\ncommands = pytest\n", "ci/deps.in": "pytest\n", "src/mod.py": "x = 1\n" },
+      { "ci/deps.in": "pytest\nfreezegun\n", "src/mod.py": "x = 2\n", "tests/test_a.py": "def test_a():\n    pass\n" },
+    );
+    cleanup.push(made.directory);
+    const changed = await changedTestFiles({ directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha });
+    expect(changed.build).toEqual(["ci/deps.in"]);
+    expect(changed.sources).toEqual(["src/mod.py"]);
+    // Before the drift fix this asserted that `ci/deps.in` with no tox.ini naming it was the project's own code (build: []). A dependency list by its NAME (reqs, deps, dependencies, constraints, .txt or .in) is a build file whether or not tox.ini names it, so the guard run decides; a file of another name is still the project's own code.
+    const plain = await repositoryWithCandidate({ "ci/deps.in": "pytest\n", "ci/tools.in": "pytest\n", "src/mod.py": "x = 1\n" }, { "ci/deps.in": "pytest\nfreezegun\n", "ci/tools.in": "pytest\nfreezegun\n", "src/mod.py": "x = 2\n" });
+    cleanup.push(plain.directory);
+    const byName = await changedTestFiles({ directory: plain.directory, startCommit: plain.startCommit, candidateTreeSha: plain.candidateTreeSha });
+    expect(byName.build).toEqual(["ci/deps.in"]);
+    expect(byName.sources).toEqual(["ci/tools.in", "src/mod.py"]);
+  });
+
+  it("dependency lists by name (reqs, deps, dependencies, constraints; .txt and .in) are build files; other files of those words are not", () => {
+    for (const path of ["reqs/base.txt", "reqs/dev.in", "deps/runtime.txt", "deps.txt", "ci-deps.txt", "ci/deps.in", "constraints.txt", "constraints-3.11.txt", "dependencies.txt", "dependencies/prod.txt", "svc/reqs.in", "requirements.in", "requirements-dev.in", "base_reqs.txt", "svc/deps/base.in"]) expect(isBuildFile(path), path).toBe(true);
+    for (const path of ["deps.py", "src/deps/helpers.py", "docs/deps.md", "reqs/readme.md", "src/dependency.txt", "reqs.json", "tools.in", "src/constraint.txt", "depsolve.txt", "notes/preqs.md"]) expect(isBuildFile(path), path).toBe(false);
+  });
+});
+
+describe("installed package names: the side that gave the credit must have every package the candidate has", () => {
+  const names = (...list: string[]): InstalledNames => ({ state: "read", names: list });
+  const UNREADABLE: InstalledNames = { state: "unreadable" };
+  const credited = (over: Partial<CheckFacts>): CheckFacts => facts(failed(read({ [T]: "failed" })), { buildChanged: true, sourceChanged: false, control: C_PASSED, ...over });
+  const lists = (head: InstalledNames, base: InstalledNames, more: { headBuild?: InstalledNames; mayAlterTools?: boolean } = {}): CheckFacts["installed"] => ({ head, base, mayAlterTools: true, ...more });
+  const MISSING = { verdict: "could_not_run_on_old", reason: "unrecognized_failure_on_old" };
+  const CREDIT = { verdict: "proves_change", reason: "failed_on_old" };
+
+  it("a package the candidate has and the original code's side lacks: no credit for the test, none for the check (cases N, N2, N3, T1 to T5), with a build file changed or not", () => {
+    const f = credited({ installed: lists(names("freezegun", "pytest"), names("pytest")) });
+    expect(decideTest(f, T)).toEqual(MISSING);
+    const check = (installed: CheckFacts["installed"]): CheckFacts => facts(failed({ kind: "none" }, "assertion_failed_on_old"), { newTests: undefined, buildChanged: false, sourceChanged: true, control: C_PASSED, installed });
+    expect(decideCheck(check(undefined)).verdict).toBe("proves_change");
+    expect(decideCheck(check(lists(names("freezegun", "pytest"), names("pytest")))).verdict).toBe("could_not_run_on_old");
+    // A file Rovara does not know for a build file (so no guard run, and with a code file changed): the lists alone decide (case T2c).
+    const unknownFile = facts(failed(read({ [T]: "failed" })), { buildChanged: false, sourceChanged: true, control: C_PASSED, installed: lists(names("freezegun", "pytest"), names("pytest")) });
+    expect(decideTest(unknownFile, T)).toEqual(MISSING);
+    expect(decideCheck(unknownFile).verdict).not.toBe("proves_change");
+    // A "needs the change to load" credit is no better: the test could not load for want of the package.
+    const absent = facts(failed(read({ "tests/test_old.spec.txt::still": "passed", "tests/test_feature.spec.txt": "error" })), { buildChanged: true, sourceChanged: false, control: C_PASSED, installed: lists(names("a", "b"), names("a")) });
+    expect(decideTest(absent, T).verdict).not.toBe("proves_change");
+  });
+
+  it("the same packages, or a candidate with fewer, or a different version (names only): the credit stands", () => {
+    expect(decideTest(credited({ installed: lists(names("pytest"), names("pytest")) }), T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
+    expect(decideTest(credited({ installed: lists(names("pytest"), names("freezegun", "pytest")) }), T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
+    expect(decideTest(credited({}), T)).toEqual({ verdict: "proves_change", reason: "failed_on_old" });
+  });
+
+  it("onlyCode (drift): two readable lists are not compared when only code files changed; an unreadable list still credits nothing; with a build file changed the lists are compared as before", () => {
+    // Before the drift fix this test was X2 and asserted that with no build file changed and a code file changed a package at ANOTHER VERSION (the same names) refused the credit (`compareVersions`); that comparison is removed, because an unpinned dependency released between the two fetches made an honest change lose its credit.
+    const unknownFile = (head: InstalledNames, base: InstalledNames, onlyCode: boolean | undefined) => facts(failed(read({ [T]: "failed" })), { buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head, base, mayAlterTools: true, ...(onlyCode === undefined ? {} : { onlyCode }) } });
+    // Names that drifted (head has a package B does not, B has one head does not): read as before without onlyCode, ignored with it.
+    expect(decideTest(unknownFile(names("a", "b"), names("a"), undefined), T)).toEqual(MISSING);
+    expect(decideTest(unknownFile(names("a", "b"), names("a"), false), T)).toEqual(MISSING);
+    expect(decideTest(unknownFile(names("a", "b"), names("a"), true), T)).toEqual(CREDIT);
+    expect(decideTest(unknownFile(names("a"), names("a", "z"), true), T)).toEqual(CREDIT);
+    expect(decideCheck(facts(failed({ kind: "none" }, "assertion_failed_on_old"), { newTests: undefined, buildChanged: false, sourceChanged: true, control: C_PASSED, installed: { head: names("a", "b"), base: names("a"), mayAlterTools: true, onlyCode: true } })).verdict).toBe("proves_change");
+    // An unreadable list on either side still credits nothing, onlyCode or not.
+    expect(decideTest(unknownFile(UNREADABLE, names("a"), true), T)).toEqual(MISSING);
+    expect(decideTest(unknownFile(names("a"), UNREADABLE, true), T)).toEqual(MISSING);
+  });
+
+  it("a list that cannot be read credits nothing when the change could have altered the packages, and changes nothing when it could not", () => {
+    for (const [head, base] of [[UNREADABLE, names("pytest")], [names("pytest"), UNREADABLE], [UNREADABLE, UNREADABLE]] as const) {
+      expect(decideTest(credited({ installed: lists(head, base) }), T).verdict).toBe("could_not_run_on_old");
+      expect(decideTest(credited({ installed: lists(head, base, { mayAlterTools: false }), buildChanged: false, sourceChanged: true }), T)).toEqual(CREDIT);
+    }
+  });
+
+  it("with a code file changed the guard run's list is the one that counts (the change adds a runtime package with the code that uses it: BH has it too)", () => {
+    const guarded = (head: InstalledNames, base: InstalledNames, headBuild: InstalledNames | undefined) => credited({ sourceChanged: true, headBuild: failed(read({ [T]: "failed" }), "assertion_failed_on_old"), installed: lists(head, base, headBuild === undefined ? {} : { headBuild }) });
+    // B lacks the runtime package, BH has it: B's failure is the code's and BH confirms it: the credit stands.
+    expect(decideTest(guarded(names("pytest", "requests"), names("pytest"), names("pytest", "requests")), T)).toEqual(CREDIT);
+    const whole = (headBuild: InstalledNames): CheckFacts => facts(failed({ kind: "none" }, "assertion_failed_on_old"), { newTests: undefined, buildChanged: true, sourceChanged: true, control: C_PASSED, headBuild: failed({ kind: "none" }, "assertion_failed_on_old"), installed: lists(names("pytest", "requests"), names("pytest"), { headBuild }) });
+    expect(decideCheck(whole(names("pytest", "requests"))).verdict).toBe("proves_change");
+    expect(decideCheck(whole(names("pytest"))).verdict).toBe("could_not_run_on_old");
+    // BH lacks it (the guard run was not made with the change's build files): never a credit.
+    expect(decideTest(guarded(names("pytest", "requests"), names("pytest"), names("pytest")), T)).toEqual(MISSING);
+    // BH's own list unreadable.
+    expect(decideTest(guarded(names("pytest"), names("pytest"), UNREADABLE), T).verdict).toBe("could_not_run_on_old");
+    // No guard-run list at all (a runner that keeps none): as before.
+    expect(decideTest(guarded(names("pytest"), names("pytest"), undefined), T)).toEqual(CREDIT);
+  });
+
+  it("BH read in B's place (every B reading was could not run): its list is the base list", () => {
+    const run = failed(read({ [T]: "failed" }), "assertion_failed_on_old");
+    const asBase = headBuildAsBase(credited({ sourceChanged: true, installed: lists(names("a", "b"), names("a"), { headBuild: names("a", "b") }) }), run, [T]);
+    expect(asBase.installed).toEqual({ head: names("a", "b"), base: names("a", "b"), mayAlterTools: true });
+    expect(headBuildAsBase(credited({ sourceChanged: true, installed: lists(names("a"), names("a")) }), run, [T]).installed?.base).toEqual(UNREADABLE);
+    expect(headBuildAsBase(credited({ sourceChanged: true }), run, [T]).installed).toBeUndefined();
+  });
+});
+
+describe("installed package names, end to end through runTestProof", () => {
+  const names = (...list: string[]): InstalledNames => ({ state: "read", names: list });
+  const lists = (byPhase: Partial<Record<"head" | "B" | "C" | "BH", InstalledNames | "throws">>) => (phase: "head" | "B" | "C" | "BH"): InstalledNames => {
+    const found = byPhase[phase] ?? names("pytest");
+    if (found === "throws") throw new Error("the list could not be read");
+    return found;
+  };
+  const start = { "src/app.txt": "app\n", "tests/test_old.spec.txt": SPEC(['test steady: src/app.txt has "app"']) };
+  // A code change, a test that fails on the old code, and a file Rovara does not know for a build file (so no guard run is made).
+  const unknownFile = { "src/app.txt": "app v2\n", "ci/extra.txt": "freezegun\n", "tests/test_feature.spec.txt": SPEC(['test adds: src/app.txt has "v2"']) };
+  const PROVES = [["tests/test_feature.spec.txt::adds", "proves_change", "failed_on_old"]];
+  const NOT = [["tests/test_feature.spec.txt::adds", "could_not_run_on_old", "unrecognized_failure_on_old"]];
+
+  it("the same packages on both sides: the credit stands; runners that keep no list: as before", async () => {
+    expect(testItems((await compare(start, unknownFile, { installed: lists({}) })).proof)).toEqual(PROVES);
+    expect(testItems((await compare(start, unknownFile)).proof)).toEqual(PROVES);
+  });
+
+  it("a package the candidate has and the original code's side lacks (a file no reader knows brought it): no credit, with code changed too (T2c)", async () => {
+    expect(testItems((await compare(start, unknownFile, { installed: lists({ head: names("freezegun", "pytest"), B: names("pytest") }) })).proof)).toEqual(NOT);
+  });
+
+  it("a list that cannot be read (the runners throw, on either side) is never a silent pass when the change touched code", async () => {
+    expect(testItems((await compare(start, unknownFile, { installed: lists({ B: "throws" }) })).proof)).toEqual(NOT);
+    expect(testItems((await compare(start, unknownFile, { installed: lists({ head: "throws" }) })).proof)).toEqual(NOT);
+  });
+
+  describe("a build file and code changed together (the guard run is made)", () => {
+    const withLibrary = { "src/app.txt": "app v2\n", "package.json": '{ "dependencies": { "requests": "1" } }\n', "tests/test_feature.spec.txt": SPEC(['test adds: src/app.txt has "v2"']) };
+    const base = { ...start, "package.json": '{ "dependencies": {} }\n' };
+    it("honest work: a RUNTIME dependency added with the code that uses it. B lacks it, the guard run has it too, and the test fails on the old code: the credit stands", async () => {
+      const { proof, runner } = await compare(base, withLibrary, { installed: lists({ head: names("pytest", "requests"), B: names("pytest"), BH: names("pytest", "requests") }) });
+      expect(testItems(proof)).toEqual(PROVES);
+      expect(runner.runs()).toBeGreaterThanOrEqual(3);
+    });
+    it("the guard run lacks it as well as B (it was not made with the change's build files): never a credit", async () => {
+      expect(testItems((await compare(base, withLibrary, { installed: lists({ head: names("pytest", "requests"), B: names("pytest"), BH: names("pytest") }) })).proof)).toEqual(NOT);
+    });
+    it("the guard run's own list cannot be read: never a credit", async () => {
+      expect(testItems((await compare(base, withLibrary, { installed: lists({ head: names("pytest", "requests"), BH: "throws" }) })).proof)).toEqual(NOT);
+    });
   });
 });
