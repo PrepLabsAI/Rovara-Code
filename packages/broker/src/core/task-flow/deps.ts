@@ -1,7 +1,7 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
 import type { AppNote, LockfileRegenerationEntry, DesignReviewTier, MutationCheckSetting, PreviewV2, ProofLedgerRecord } from "@agentx/contracts";
 import type { LedgerKeepInput } from "../proof/proof-ledger.js";
-import type { AgentXError, JsonValue, PromptChecksPayload, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
+import type { AgentXError, ModelSelection, JsonValue, PromptChecksPayload, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 import type { QueuedStart } from "./task-queue.js";
 /** The project's AI source as the dispatch carries it (see `promptChecksAccess`). */
 export type PromptChecksAccess = NonNullable<PromptChecksPayload["access"]>;
@@ -695,6 +695,11 @@ export interface TaskFlowDeps {
    * (core-host/tier-review-estimate.ts `sweepHeldReviewCalls`). The tier-checks pass runs it every minute, so the last held call of a task that closed, merged or ended is settled too. Never throws. Absent: nothing to settle.
    */
   tierReviewSettleHeld?: (maxMs: number) => Promise<{ settled: number; waiting: number; complete: boolean }>;
+  /**
+   * OP 1228: whether a review on this model is sent a reply format. A format's first use can take about 90 seconds to compile, longer than the publication's function lives, so the publication leaves such a model's reviews to the
+   * review pass (`publish.ts` `judgeRiskAtOnce`). Absent: no model is sent one.
+   */
+  tierReviewTakesFormat?: (model: ModelSelection | undefined) => Promise<boolean>;
 }
 
 export const DEFAULT_DISPATCH_QUEUE = "task-dispatch";

@@ -104,8 +104,9 @@ describe("the hosted call and a cut test review answer", () => {
     expect(w.booked).toMatchObject([{ payload: { tokens: { input: 3_822, output: 4_096 } } }]);
     expect(w.logs).toHaveLength(1);
     expect(w.logs[0]).toMatchObject({ event: "test_review.answer_cut", taskId: "t1", maxTokens: 4_096, outputTokens: 4_096, thinkingTokens: 700 });
-    // Counts only: every field but the line's own names (event, task, company, component) is a number.
-    expect(Object.entries(w.logs[0]!).filter(([key]) => !["event", "taskId", "companyId", "component"].includes(key)).every(([, value]) => typeof value === "number")).toBe(true);
+    // Counts only: every field but the line's own names (event, task, company, component) and the fixed word for the reply format (OP 1228) is a number.
+    expect(w.logs[0]!["replyFormat"]).toBe("plain");
+    expect(Object.entries(w.logs[0]!).filter(([key]) => !["event", "taskId", "companyId", "component", "replyFormat"].includes(key)).every(([, value]) => typeof value === "number")).toBe(true);
     expect(JSON.stringify(w.logs)).not.toContain("asserts the limit");
   });
 

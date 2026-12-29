@@ -13,10 +13,11 @@
 import { oneLineReason, redactText, requirementKindOf, type PlanClaim, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, SENT_UNANSWERED, requirementChunksOf, withUnreadableReasked, type TestReviewAnswers } from "./test-review.js";
+import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, callFailureOf, requirementChunksOf, withUnreadableReasked, type TestReviewAnswers } from "./test-review.js";
+import { KIND_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
 import type { UnreadableNote } from "./unreadable-ask.js";
 import { cutAskOf } from "./test-review-cut-start.js";
-import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewTimeout, callWithDeadline, jsonIn, type CheckingModel, type SchemaTrace, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
 /** The kinds this call is asked about: those no test review confirms. */
 export const KIND_REVIEWED_TAGS: ReadonlySet<RequirementKind> = new Set(["detail", "file-text", "placement"]);
@@ -44,10 +45,14 @@ export interface KindReviewInput {
   requirements: readonly KindReviewedRequirement[];
   /** The lines the change added to its non-test files, each file headed `--- <path>`, bounded by the caller. */
   addedText: string;
-  meter: (prompt: string) => Promise<TierMeterAnswer>;
+  meter: (prompt: string, format?: ReplyFormat) => Promise<TierMeterAnswer>;
   timeoutMs?: number | undefined;
+  /** `timeoutMs` is the pass's remaining time: a call it cuts is `CUT_SHORT` (asked again), never `SENT_UNANSWERED` (final). */
+  cutByPassEnd?: true | undefined;
   /** OP-RULES 1227 (H2): told when a complete reply did not read (numbers and a word, never its text). */
   onUnreadable?: ((note: UnreadableNote) => void) | undefined;
+  /** OP 1228: ask this review plain (no reply format): see `TestReviewInput.formatOff`. */
+  formatOff?: true | undefined;
 }
 
 /** The fixed reason kept on the two questions this review does not ask (its answers are read only for `kind` and `checks`). */
@@ -87,14 +92,15 @@ export async function reviewKinds(input: KindReviewInput): Promise<TestReviewAns
   const empties = allOf(input.requirements.filter((requirement) => requirement.text.trim() === ""), { ran: false, failure: "empty" });
   if (input.model.refused !== undefined) return { ...empties, ...allOf(requirements, { ran: false, failure: "refused" }) };
   const answered = await Promise.all(requirementChunksOf(requirements).map(async (chunk): Promise<TestReviewAnswers> => {
+    const trace: SchemaTrace = { schemaSent: false, format: "plain" };
     try {
-      const text = await callWithDeadline(input.call, { model: input.model.model, prompt: kindReviewPrompt({ requirements: chunk, addedText: input.addedText }), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
+      const text = await callWithDeadline(input.call, { model: input.model.model, prompt: kindReviewPrompt({ requirements: chunk, addedText: input.addedText }), purpose: "code_review", cutIsFailure: true, ...(input.formatOff === true ? {} : { format: KIND_REVIEW_FORMAT }), trace }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
       // OP-RULES 1227 (H2): a complete reply that does not read is asked once more, unless it shows (or may hide) a "no" (`withUnreadableReasked`).
-      return withUnreadableReasked(kindOutcomesOfReply(jsonIn(text), chunk), text, chunk, kindEntryCountsOf(chunk), input.onUnreadable);
+      return withUnreadableReasked(kindOutcomesOfReply(jsonIn(text), chunk), text, chunk, kindEntryCountsOf(chunk), input.onUnreadable === undefined ? undefined : (note) => { input.onUnreadable!({ ...note, replyFormat: trace.format }); });
     } catch (error) {
       // OP-RULES 1227 (H1): a cut answer is handled as the test review and the page review handle it (`cutAskOf`, one mechanism): never read as a malformed reply, asked once more only where what is visible could still confirm the kind.
       if (error instanceof TierReviewAnswerCut) return kindCutOutcomesOf(error.text, chunk);
-      return allOf(chunk, { ran: false, failure: error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) });
+      return allOf(chunk, { ran: false, failure: callFailureOf(error, error instanceof TierReviewTimeout && input.cutByPassEnd === true) });
     }
   }));
   return Object.assign(empties, ...answered) as TestReviewAnswers;
