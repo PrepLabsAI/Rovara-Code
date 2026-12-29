@@ -8,8 +8,8 @@
 import { shapeOf, type Misread, type TextShape } from "./unreadable-ask.js";
 import type { ReplyFormatWord } from "./tier-review-calls.js";
 
-/** Why an unreadable answer was not asked again, as one fixed word; `none` when it is. */
-export type GrownStopWhy = "none" | "shows_must_fix" | "start_not_format" | "entry_unclear" | "text_after_list";
+/** Why an unreadable answer was not asked again, as one fixed word; `none` when it is. `beside_empty_list`: the list was read and is empty, and something else in the reply could be a finding (`grown-empty-list.ts`). */
+export type GrownStopWhy = "none" | "shows_must_fix" | "start_not_format" | "entry_unclear" | "text_after_list" | "beside_empty_list";
 /** The line kept about an unreadable answer, in the test reviews' own fields (`UnreadableNote`): numbers and fixed words, never the text. Whether the answer was cut is not known here (`parse` says `unexpected_end` or `unterminated_string`). */
 export interface GrownUnreadableNote extends TextShape { length: number; misread: Misread; askAgain: number; stopped: number; stopWhy: GrownStopWhy; replyFormat: ReplyFormatWord }
 

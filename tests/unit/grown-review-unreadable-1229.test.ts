@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { GROWTH_WORDS, TASK_VIEW_HEADLINE_MAX } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { grownStopWhyOf } from "../../packages/broker/src/core/build-step/grown-unreadable.js";
+import { emptyListIsClean } from "../../packages/broker/src/core/build-step/grown-empty-list.js";
 import { GROWN_REVIEW_FORMAT } from "../../packages/broker/src/core/build-step/review-reply-schemas.js";
 import { DEFERRED, TierReviewNoRetry, runCodeReview, runGrownReviews, type CheckingModel, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { roleAskMarks, roleReviewKeep } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
@@ -144,6 +145,41 @@ describe("which unreadable answers may be asked again (nothing in them is, or co
     const started = Date.now();
     grownStopWhyOf(`{"findings": [${Array.from({ length: 400 }, () => entry("\"} ".repeat(20))).join(", ")}, {"text": "`);
     expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("an empty list is a clean pass only when nothing else in the reply could be a finding", () => {
+  const fenced = (json = CLEAN) => `\`\`\`json\n${json}\n\`\`\``;
+  it.each([
+    ["alone", CLEAN], ["pretty printed", "{\n  \"findings\": [ ]\n}\n"], ["fenced", fenced()], ["a fence with no tag", "```\n{\"findings\":[]}\n```"],
+    ["an introduction", `Here is the result:\n\n${fenced()}`], ["no findings, said before", `No findings.\n${fenced()}`], ["said after", `${fenced()}\n\n**No issues found.**`],
+    ["reviewed, and nothing found", `I've reviewed the change, and found no security issues.\n${fenced()}`], ["looks good", `The change looks good. I didn’t find any issues in this patch.\n${fenced()}`],
+    ["extra keys that hold nothing", "{\"findings\": [], \"blockers\": [], \"notes\": \"\", \"risk\": null}"], ["a summary that says nothing was found", "{\"summary\": \"No issues found.\", \"findings\": []}"],
+  ])("clean: %s", async (_name, text) => {
+    expect(emptyListIsClean(text)).toBe(true);
+    expect((await world().round(() => text)).result).toMatchObject({ completed: true, findings: 0, mustFix: 0 });
+  });
+  it.each([
+    ["words before the fence", `The token leaks, must be fixed.\n${fenced()}`], ["words after it", `${fenced()}\nBut the token leaks.`], ["a finding between harmless words", `No findings.\nThe log holds the token.\n${fenced()}`],
+    ["a condition", `No findings, unless the token is logged.\n${fenced()}`], ["a question", `No findings?\n${fenced()}`], ["another language", `Le jeton fuit.\n${fenced()}`],
+    ["another key with a finding", "{\"findings\": [], \"blockers\": [\"the token leaks\"]}"], ["a summary with one", "{\"findings\": [], \"summary\": \"The token leaks.\"}"], ["a nested one", "{\"findings\": [], \"more\": {\"a\": 1}}"],
+    ["a flag", "{\"findings\": [], \"safe\": false}"], ["a sentence as a key", "{\"findings\": [], \"the token leaks\": null}"], ["a list written twice", "{\"findings\": [{\"text\": \"the token leaks\", \"mustFix\": false}], \"findings\": []}"],
+    ["another key written twice", "{\"blockers\": [\"x\"], \"blockers\": [], \"findings\": []}"], ["a second block", `${fenced()}\n\`\`\`\n{"note": "the token leaks"}\n\`\`\``],
+  ])("stops for a person, and is never asked again by itself: %s", async (_name, text) => {
+    const w = world();
+    const { result } = await w.round((input) => (input.purpose === "security_review" ? text : CLEAN));
+    expect(result).toMatchObject({ completed: false, failure: "malformed", mustFix: 0 });
+    expect(result.askAgain).toBeUndefined();
+    expect(w.logs[0]).toMatchObject({ event: "tier_review.unreadable", purpose: "security_review", stopWhy: "beside_empty_list", askAgain: 0, stopped: 1 });
+  });
+  it("a must-fix list lost behind an empty one is a review that found it", async () => {
+    const twice = "{\"findings\": [{\"text\": \"the token leaks\", \"mustFix\": true}], \"findings\": []}";
+    expect((await world().round((input) => (input.purpose === "code_review" ? twice : CLEAN))).result).toMatchObject({ completed: true, mustFix: 1 });
+  });
+  it("the small change's one code review reads it the same way", async () => {
+    const read = async (text: string) => runCodeReview({ call: async () => text, model: FULL, files: ["a.ts"], patchText: "diff" });
+    expect(await read(`The token leaks, must be fixed.\n${fenced()}`)).toMatchObject({ completed: false, failure: "malformed" });
+    expect(await read(`No findings.\n${fenced()}`)).toMatchObject({ completed: true, mustFix: 0 });
   });
 });
 

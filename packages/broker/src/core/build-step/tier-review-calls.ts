@@ -12,6 +12,7 @@ import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import { taskChangeOfWorkspace } from "../task-flow/step-model.js";
+import { emptyListIsClean } from "./grown-empty-list.js";
 import { grownStopWhyOf, grownUnreadableNote, type GrownStopWhy, type GrownUnreadableNote } from "./grown-unreadable.js";
 import { GROWN_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
 import { visibleFindings } from "./tier-review-visible.js";
@@ -328,12 +329,12 @@ const malformed = (askAgain: boolean): GrownReviewResult => ({ completed: false,
 /**
  * An answer that did not read as `{findings: [{text, mustFix}]}`. Never a pass: it did not complete. But when it visibly holds a finding that must be fixed, it is a review that found one (OP-MUSTFIX 1225), so the rules for a must-fix
  * that was read apply to it in the same words: the head is held, the reviewer is not asked again for a draw that could come back clean, and a person's Retry is refused. Otherwise it is "malformed": OP 1229, asked again by itself (`askAgain`,
- * at most `REVIEW_RUNS_MAX` runs) only when nothing in the text could be a must-fix (`grownStopWhyOf`); any other stops for a person, whose Retry asks again.
+ * at most `REVIEW_RUNS_MAX` runs) only when nothing in the text could be a must-fix (`grownStopWhyOf`); any other stops for a person, whose Retry asks again. `read`: why it is not taken, when the answer did read (an empty list beside something that could be a finding).
  */
-function unreadableReview(role: GrownReviewRole, text: string, note: (stopWhy: GrownStopWhy) => void): GrownReviewResult {
+function unreadableReview(role: GrownReviewRole, text: string, note: (stopWhy: GrownStopWhy) => void, read?: GrownStopWhy): GrownReviewResult {
   const seen = visibleFindings(text);
   const found = seen.filter((finding) => finding.mustFix);
-  const stopWhy = found.length > 0 ? "shows_must_fix" : grownStopWhyOf(text);
+  const stopWhy = found.length > 0 ? "shows_must_fix" : read ?? grownStopWhyOf(text);
   note(stopWhy);
   if (found.length === 0) return malformed(stopWhy === "none");
   return { completed: true, unreadable: true, findings: seen.length, mustFix: found.length, items: mustFixItemsOf(role, found.map((finding) => ({ text: finding.text ?? "", mustFix: true }))) };
@@ -356,8 +357,10 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
   }
   const answer = jsonIn(text) as { findings?: unknown } | undefined;
   const findings = answer !== null && typeof answer === "object" ? answer.findings : undefined;
+  const note = (stopWhy: GrownStopWhy): void => { onUnreadable?.(role, grownUnreadableNote(text, answer, stopWhy, trace.format)); };
+  if (Array.isArray(findings) && findings.length === 0 && !emptyListIsClean(text)) return unreadableReview(role, text, note, "beside_empty_list");
   if (!Array.isArray(findings) || findings.some((finding) => finding === null || typeof finding !== "object" || typeof (finding as { text?: unknown }).text !== "string" || typeof (finding as { mustFix?: unknown }).mustFix !== "boolean")) {
-    return unreadableReview(role, text, (stopWhy) => { onUnreadable?.(role, grownUnreadableNote(text, answer, stopWhy, trace.format)); });
+    return unreadableReview(role, text, note);
   }
   return { completed: true, findings: findings.length, mustFix: findings.filter((finding) => (finding as { mustFix: boolean }).mustFix).length, items: mustFixItemsOf(role, findings as Array<{ text: string; mustFix: boolean }>) };
 }
