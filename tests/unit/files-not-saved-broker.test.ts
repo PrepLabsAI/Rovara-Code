@@ -1,7 +1,7 @@
 // A task stopped because the files are not what Git has saved: its own words, "Retry coding" where the checks found it (they never commit), and nothing Rovara does by itself.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WORKFLOW_BLOCK_REASONS, WORKFLOW_FILES_NOT_SAVED_MESSAGE, classifyBlockedWorkflow, returnWorkflowToImplementationAutomatically, workflowAutomaticRetryDecision, workflowSendBackOffered, workflowStepRetryOffered } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, WORKFLOW_FILES_NOT_SAVED_MESSAGE, classifyBlockedWorkflow, returnWorkflowToImplementationAutomatically, wholeTaskSpendUsd, workflowAutomaticRetryDecision, workflowSendBackOffered, workflowStepRetryOffered } from "@agentx/contracts";
 import { runParityTaskAction } from "../../packages/broker/src/core-host/parity-task-actions.js";
 import { autofixRowFor, blockReasonOfFailedRun } from "../../packages/broker/src/core/build-step/results.js";
 import { TASK_ACTION_ENTRIES } from "../../packages/broker/src/core/task-actions/entries.js";
@@ -37,7 +37,7 @@ describe("files that are not what Git has saved", () => {
 
   it("is never retried or sent back to coding by Rovara itself, even when asked to decide", () => {
     const workflow = stopped("VERIFY");
-    const asked = { expectedRevision: workflow.revision, reason: "try again", spend: { totalUsd: 0, capUsd: 10 }, now: "2026-11-09T10:00:00.000Z" };
+    const asked = { expectedRevision: workflow.revision, reason: "try again", spend: { spentUsd: wholeTaskSpendUsd(0), roundEstimateUsd: 1, capUsd: 10 }, now: "2026-11-09T10:00:00.000Z" };
     expect(() => returnWorkflowToImplementationAutomatically(workflow, asked)).toThrow("this block needs a person");
     expect(() => workflowAutomaticRetryDecision(workflow, { ...asked, stage: "VERIFY" })).toThrow("this block needs a person");
   });

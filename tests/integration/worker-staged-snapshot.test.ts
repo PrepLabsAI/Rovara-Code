@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WORKFLOW_FILES_NOT_SAVED_MESSAGE, taskGraphDigest, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import type * as CandidateFs from "../../packages/worker/src/candidate-fs.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { recordInstallBaseline } from "../../packages/worker/src/install-baseline-record.js";
@@ -20,7 +21,7 @@ import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
 // Runs `afterIndexLock` once, straight after the snapshot takes the index lock: a writer that changed the index just before.
 const race = vi.hoisted(() => ({ afterIndexLock: undefined as (() => Promise<void>) | undefined }));
 vi.mock("../../packages/worker/src/candidate-fs.js", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../../packages/worker/src/candidate-fs.js")>();
+  const real = await importOriginal<typeof CandidateFs>();
   return {
     ...real,
     lockIn: async (...args: Parameters<typeof real.lockIn>) => {
