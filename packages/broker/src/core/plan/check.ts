@@ -225,7 +225,7 @@ export async function recordCritiqued(
       return;
     }
     const text = await criticAnswerOf(deps, operation).catch(() => undefined);
-    const read = text === undefined ? undefined : readPlanCritique(text);
+    const read = text === undefined ? undefined : readPlanCritique(text, workflow.checkPolicy?.proposed);
     if (read === undefined || !read.ok) { await move(await closeEndedCheck(deps.store, workflow, operation, now)); return; }
     // The model the install's rule chose for the check (kept on the operation), else the install's one model, which also wrote the plan.
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };
