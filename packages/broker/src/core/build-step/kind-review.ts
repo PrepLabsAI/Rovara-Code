@@ -13,11 +13,11 @@
 import { oneLineReason, redactText, requirementKindOf, type PlanClaim, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { ANSWER_CUT, ANSWER_CUT_AGAIN, CUT_SHORT, FORMAT_UNANSWERED, NOT_ANSWERED, SENT_UNANSWERED, requirementChunksOf, unansweredWithFormat, withUnreadableReasked, type TestReviewAnswers } from "./test-review.js";
+import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, callFailureOf, requirementChunksOf, withUnreadableReasked, type TestReviewAnswers } from "./test-review.js";
 import { KIND_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
 import type { UnreadableNote } from "./unreadable-ask.js";
 import { cutAskOf } from "./test-review-cut-start.js";
-import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type SchemaTrace, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewTimeout, callWithDeadline, jsonIn, type CheckingModel, type SchemaTrace, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
 /** The kinds this call is asked about: those no test review confirms. */
 export const KIND_REVIEWED_TAGS: ReadonlySet<RequirementKind> = new Set(["detail", "file-text", "placement"]);
@@ -100,7 +100,7 @@ export async function reviewKinds(input: KindReviewInput): Promise<TestReviewAns
     } catch (error) {
       // OP-RULES 1227 (H1): a cut answer is handled as the test review and the page review handle it (`cutAskOf`, one mechanism): never read as a malformed reply, asked once more only where what is visible could still confirm the kind.
       if (error instanceof TierReviewAnswerCut) return kindCutOutcomesOf(error.text, chunk);
-      return allOf(chunk, { ran: false, failure: unansweredWithFormat(error) ? FORMAT_UNANSWERED : error instanceof TierReviewTimeout && input.cutByPassEnd === true ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) });
+      return allOf(chunk, { ran: false, failure: callFailureOf(error, error instanceof TierReviewTimeout && input.cutByPassEnd === true) });
     }
   }));
   return Object.assign(empties, ...answered) as TestReviewAnswers;
