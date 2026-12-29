@@ -86,7 +86,7 @@ import { ownerRedirectPrompt, reapprovalStop, steerStreaming } from "./steer-inv
 import type { FeedbackApprovalAuthorizer, FeedbackBundleReader } from "./callback-client.js";
 import { readCheckHistory, restoreCheckHistory } from "./verification/check-history.js";
 import { measureProjectBefore, type MeasuredBefore } from "./verification/project-before.js";
-import { candidateUnchangedSinceBase, commitCandidateWorktree, filesDifferFromCommit, ignoredStagedLine, readCandidateRepositories, readCommittedCandidateSourceExport, STAGED_FILES_DIFFER_MESSAGE, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
+import { candidateUnchangedSinceBase, commitCandidateWorktree, filesDifferFromCommit, ignoredStagedLine, readCandidateRepositories, readCommittedCandidateSourceExport, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
 import { exportCandidateBuildSourceInScratch, type CandidateBuildSourceExport } from "./e2e-build-source-export.js";
 import { exportBaselineSource, type BaselineSourceExport } from "./baseline-source-export.js";
 import { planDryRunScope, planDryRunWords, proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
@@ -744,7 +744,6 @@ async function runTask(
   /** Why the last clean re-run of the passing test checks did not give the comparison (undefined: it did, or none ran); kept in the proof pack's `round.cleanRerunNote`. */
   let cleanRerunNote: string | undefined;
   let candidateCheckDrift = false;
-  const commits = candidateCommits((message) => onDiagnostic(message));
   // The first round's report when the extra try was given (Ruling N).
   let firstRoundChecks: CheckReport | undefined;
   // TE-C6: the rerun result that came with a report, and that report (see `flakyRerunFileFor`: the file is saved only next to that very report).
@@ -786,7 +785,7 @@ async function runTask(
         candidateCheckDrift = false;
         // A new round of checks on the candidate: the reports of the last one are not this code's (workspace-reports.ts).
         workspaceReports?.newRound();
-        await commits.commit(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep));
+        await commitCandidateWorktree(tellingIgnoredStaged(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), onDiagnostic));
       },
       candidateIdentity: async () => JSON.stringify(await readCandidateRepositories(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep))),
       onCandidateDrift: () => { candidateCheckDrift = true; reportedChecksCandidate = undefined; },
@@ -1579,7 +1578,7 @@ async function runTask(
         const completeRetainedPrefix = builtByParts || (execution.progress.length === 0 && taskGraphOrder(graph).every((itemId) => resumedItems.has(itemId)));
         if (completeRetainedPrefix) {
           completedRetainedPrefix = true;
-          const finalized = await commits.commit(repositoryInputs);
+          const finalized = await commitCandidateWorktree(tellingIgnoredStaged(repositoryInputs, onDiagnostic));
           if (finalized.length !== 1 || finalized[0]?.treeSha !== execution.finalTreeSha) {
             throw agentXError("OPERATION_INTERRUPTED", "the retained ordered-work candidate changed before its final checks");
           }
@@ -1690,8 +1689,6 @@ async function runTask(
           });
           return outcome;
         };
-      // A person's own staging is theirs: nothing was committed, so the task says that and not that a check could not run.
-      commits.assertNotRefused();
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
@@ -2954,28 +2951,12 @@ interface CandidateHelpers {
 /** The inputs of a commit, saying in the task's progress which staged files the repository ignores and the snapshot so left out. */
 const filesNotSavedError = () => agentXError("CONFIG_INVALID", `Rovara found that ${WORKFLOW_FILES_NOT_SAVED_MESSAGE}. Your files are kept`);
 
-/** A run's candidate commits: the ignored files a replaced staging held are said, and a refusal over a person's own staging is remembered, so the task says that. */
-function candidateCommits(say: (message: string) => void) {
-  let refused = false;
-  return {
-    async commit(inputs: ReadonlyArray<CandidateRepositoryInput>) {
-      refused = false;
-      try {
-        return await commitCandidateWorktree(inputs.map((input) => ({ ...input, onIgnoredStaged: (paths) => say(ignoredStagedLine(paths)) })));
-      } catch (error) {
-        refused = asError(error).message.includes(STAGED_FILES_DIFFER_MESSAGE);
-        throw refused ? filesNotSavedError() : error;
-      }
-    },
-    assertNotRefused(): void {
-      if (refused) throw filesNotSavedError();
-    },
-  };
-}
+const tellingIgnoredStaged = (inputs: readonly CandidateRepositoryInput[], say: (message: string) => void): CandidateRepositoryInput[] =>
+  inputs.map((input) => ({ ...input, onIgnoredStaged: (paths) => say(ignoredStagedLine(paths)) }));
 
-/** A clean round checks only the committed files and never commits: where the files differ, the task says why instead of each check refusing. */
+/** A hosted worker's clean round checks only the committed files and never commits: where the files differ, the task says why instead of each check refusing. A person's own computer ends as it always did. */
 async function assertSavedForCleanChecks(clean: boolean, checks: number, repositories: ReadonlyArray<CandidateRepositoryInput>, candidate: ReadonlyArray<CandidateRepository>): Promise<void> {
-  if (clean && checks > 0 && await filesDifferFromCommit(repositories, candidate)) throw filesNotSavedError();
+  if (clean && checks > 0 && ec2WorkerRuntime(process.env) && await filesDifferFromCommit(repositories, candidate)) throw filesNotSavedError();
 }
 
 /**

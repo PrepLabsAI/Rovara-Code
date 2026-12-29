@@ -1,7 +1,7 @@
 // A task stopped because the files are not what Git has saved: its own words, "Retry coding" where the checks found it (they never commit), and nothing Rovara does by itself.
 import { describe, expect, it } from "vitest";
 import { WORKFLOW_BLOCK_REASONS, WORKFLOW_FILES_NOT_SAVED_MESSAGE, classifyBlockedWorkflow, workflowSendBackOffered, workflowStepRetryOffered } from "@agentx/contracts";
-import { blockReasonOfFailedRun } from "../../packages/broker/src/core/build-step/results.js";
+import { autofixRowFor, blockReasonOfFailedRun } from "../../packages/broker/src/core/build-step/results.js";
 import { TASK_ACTION_ENTRIES } from "../../packages/broker/src/core/task-actions/entries.js";
 import { blockedWhyOf } from "../../packages/broker/src/core/task-view/blocked-why.js";
 import { workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
@@ -11,12 +11,18 @@ const stopped = (stage: "IMPLEMENT" | "VERIFY") => blockedReview({ stage, blockR
 const error = `Rovara found that ${WORKFLOW_FILES_NOT_SAVED_MESSAGE}. Your files are kept`;
 
 describe("files that are not what Git has saved", () => {
-  it.each(["IMPLEMENT", "CHECKS"] as const)("is its own reason when a %s run ends with the worker's words", (mode) => {
+  it.each(["CHECKS"] as const)("is its own reason when a %s run ends with the worker's words", (mode) => {
     expect(blockReasonOfFailedRun(mode, { status: "FAILED", error }, stopped("VERIFY"))).toBe(WORKFLOW_BLOCK_REASONS.filesNotSaved);
   });
 
   it.each(["IMPLEMENT", "VERIFY"] as const)("is a person's at %s: Rovara neither retries nor sends it back by itself", (stage) => {
     expect(classifyBlockedWorkflow(stopped(stage)).map((signal) => signal.class)).toEqual(["person"]);
+  });
+
+  it("asks nobody through an automatic-fix card, whose words would say a retry cannot help", async () => {
+    const { h } = await seed({ workflow: stopped("VERIFY") });
+    expect(autofixRowFor(h.deps, TASK_ID, stopped("VERIFY"), "2026-11-09T10:00:00.000Z")).toEqual([]);
+    expect(autofixRowFor(h.deps, TASK_ID, blockedReview({ stage: "VERIFY", blockReason: WORKFLOW_BLOCK_REASONS.checkRunnerFailed }), "2026-11-09T10:00:00.000Z")).toHaveLength(1);
   });
 
   it("offers coding again, never another round of checks that would not commit", () => {

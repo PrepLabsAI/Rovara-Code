@@ -99,6 +99,8 @@ export function candidateIsOnPullRequest(workflow: WorkflowSnapshot): boolean {
 /** A blocked VERIFY or REVIEW is looked at by Rovara's own fixing right away (a row, committed with the block); anything else is for the owner. */
 export function autofixRowFor(deps: TaskFlowDeps, taskId: string, next: WorkflowSnapshot, now: string, cause?: "run-lost" | "dispatch-exhausted"): TransactItem[] {
   if (next.stage === "VERIFY" && next.e2e?.required === true && next.e2e.failedRound === undefined) return [];
+  // No card asks about files that are not saved: its words would say a retry cannot help, and Retry coding does. The block's own words say what to do.
+  if (next.blockReason === WORKFLOW_BLOCK_REASONS.filesNotSaved) return [];
   return next.state === "BLOCKED" && (next.stage === "VERIFY" || next.stage === "REVIEW" || isCodingSandboxBlock(next)) ? [dispatchRowItem(deps, taskId, next.revision, "AUTOFIX", now, now, cause)] : [];
 }
 

@@ -6,11 +6,11 @@ import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WORKFLOW_FILES_NOT_SAVED_MESSAGE, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { WORKFLOW_FILES_NOT_SAVED_MESSAGE, taskGraphDigest, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { recordInstallBaseline } from "../../packages/worker/src/install-baseline-record.js";
-import { createDefaultPiSessionAdapter } from "../../packages/worker/src/pi-session.js";
+import { createDefaultPiSessionAdapter, type PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
 import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
 import { commitCandidateWorktree, ignoredStagedLine, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
@@ -234,9 +234,11 @@ describe("a coding run on a workspace already stuck", () => {
     const { rootPath, repository } = await stuckWorkspace();
     const before = { index: indexOf(repository), head: git(repository, "rev-parse", "HEAD"), file: await readFile(join(repository, TEST_FILE), "utf8") };
 
-    const { failure } = await run(rootPath, "IMPLEMENT");
+    const { result, failure } = await run(rootPath, "IMPLEMENT");
 
-    expect(String(failure)).toContain(`Rovara found that ${WORKFLOW_FILES_NOT_SAVED_MESSAGE}. Your files are kept`);
+    // As before this change: the run succeeds and nothing is verified.
+    expect(failure).toBeUndefined();
+    expect(result?.checks).toMatchObject({ status: "not_verified", notVerifiedReason: "error" });
     expect({ index: indexOf(repository), head: git(repository, "rev-parse", "HEAD"), file: await readFile(join(repository, TEST_FILE), "utf8") }).toEqual(before);
   });
 });
@@ -246,7 +248,18 @@ describe("the checks on files that are not the saved commit", () => {
   // Without injected runners the stage makes its clean round, which only ever checks the committed files.
   const checks = (rootPath: string) => run(rootPath, "CHECKS", null);
 
+  it("on a person's own computer end as they always did", async () => {
+    vi.stubEnv("AGENTX_RUNTIME", "");
+    vi.stubEnv("AGENTX_WORKER_PROCESS_SCOPE", "");
+    const { rootPath } = await stuckWorkspace();
+
+    const { failure } = await checks(rootPath);
+
+    expect(String(failure)).not.toContain(WORKFLOW_FILES_NOT_SAVED_MESSAGE);
+  });
+
   it("say so, commit nothing and keep the files", async () => {
+    vi.stubEnv("AGENTX_RUNTIME", "ec2");
     const { rootPath, repository } = await stuckWorkspace();
     const before = { index: indexOf(repository), head: git(repository, "rev-parse", "HEAD"), file: await readFile(join(repository, TEST_FILE), "utf8") };
 
@@ -257,6 +270,7 @@ describe("the checks on files that are not the saved commit", () => {
   });
 
   it("say nothing of it when the files are the saved commit, whatever is staged", async () => {
+    vi.stubEnv("AGENTX_RUNTIME", "ec2");
     const { rootPath, repository, base } = await stuckWorkspace();
     await put(repository, TEST_FILE, "weakened\n");
     git(repository, "checkout", base, "--", TEST_FILE);
@@ -265,5 +279,52 @@ describe("the checks on files that are not the saved commit", () => {
     const { failure } = await checks(rootPath);
 
     expect(String(failure)).not.toContain(WORKFLOW_FILES_NOT_SAVED_MESSAGE);
+  });
+});
+
+// ---- the second commit of a coding run: ordered work whose parts were all finished before
+
+describe("a finished ordered-work prefix on a hosted worker", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("commits over the coder's staging, names the ignored files and checks it with no model prompt", async () => {
+    vi.stubEnv("AGENTX_RUNTIME", "ec2");
+    const { rootPath, repository, input } = await stuckWorkspace();
+    await put(repository, "secret.log", "ignored\n");
+    git(repository, "add", "-f", "secret.log");
+    const tree = await cleanTree(repository, input);
+    const [taskId, runId, operationId, itemId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const graph = { schemaVersion: 1 as const, taskId, version: 1, items: [{ id: itemId, title: "A", description: "Retained A", repository: "app", dependsOn: [] }] };
+    const graphDigest = taskGraphDigest(graph);
+    const adapter: PiSessionAdapter = { async create(created) {
+      await mkdir(created.sessionDirectory, { recursive: true });
+      const sessionFile = join(created.sessionDirectory, "retained.jsonl");
+      await writeFile(sessionFile, "");
+      return {
+        sessionFile, conversationId: created.conversationId ?? "retained",
+        async prompt() { throw new Error("the retained prefix should not start a model prompt"); },
+        async abort() { return undefined; }, getModel: () => ({ provider: "fixture", modelId: "fixture" }),
+        getSessionStats: () => ({ sessionFile, sessionId: "retained", userMessages: 0, assistantMessages: 0, toolCalls: 0, toolResults: 0, totalMessages: 0, tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 }, cost: 0 }),
+        subscribe() { return () => undefined; }, dispose() { return undefined; },
+      };
+    } };
+    const events: WorkerEvent[] = [];
+
+    const result = await runTaskInvocation({
+      protocolVersion: 1, kind: "task", operationId, workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64),
+      payload: { conversationId: randomUUID(), prompt: "resume", workflowMode: "IMPLEMENT", readiness: [{ cwd: "app", executable: "npm", args: ["run", "lint"], timeoutSeconds: 60 }], workflowDependencies: {
+        graph, resumeTreeSha: tree, sequenceStart: 1, resumeProgress: [{ schemaVersion: 1, graphDigest, runId, itemId, sequence: 1, state: "IMPLEMENTED", operationId, baseTreeSha: tree, candidateTreeSha: tree, at: new Date().toISOString(), producer: "agentx-worker" }],
+        approval: { artifactDigest: "a".repeat(64), graphDigest, workflowRevision: 2, actorId: "b".repeat(64), runId },
+      } },
+    } as never, {
+      rootPath, model: FAUX_MODEL, piAdapter: adapter, taskShell: { kind: "sandbox", docker, image: `image@sha256:${"a".repeat(64)}` }, checkRunners: runners,
+      stopBeforeReading: { stopWorkspaceProcesses: async () => ({ stopped: 0 }), sweepWorkspaceContainers: async () => ({ removed: 0 }) },
+      eventSink: async (batch) => { events.push(...batch); }, artifactSink: async () => undefined,
+    });
+
+    expect(result.checks).toMatchObject({ status: "verified" });
+    expect(git(repository, "rev-parse", "HEAD^{tree}")).toBe(tree);
+    expect(indexOf(repository)).toBe(treeOf(repository));
+    expect(events.map((event) => JSON.stringify(event)).join("\n")).toContain(ignoredStagedLine(["secret.log"]));
   });
 });

@@ -42,7 +42,7 @@ export const WORKFLOW_NO_CODE_CHANGE_MESSAGE = "the coding run left the code as 
 /** The worker's one fixed reason when a base commit was sent but its rule files could not be checked against the commit's own object ids. */
 export const WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE = "couldn't verify the base rule files";
 
-/** The worker's words when the files in the workspace are not what Git has saved and it could not (a person's own staging) or must not (the checks) commit them; the files are left as they are. */
+/** A hosted worker's words when its checks find files that are not what Git has saved; the checks never commit, so the files are left as they are. */
 export const WORKFLOW_FILES_NOT_SAVED_MESSAGE = "the files differ from what Git has saved";
 
 /** Whether the checks stopped because the files differ from the saved commit: the checks never commit, so only coding again moves it. */
