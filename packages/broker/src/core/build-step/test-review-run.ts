@@ -16,13 +16,15 @@
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
 import { createHash, randomUUID } from "node:crypto";
-import { DEFAULT_PAGE_MEASURE_POLICY, REVIEW_RULES_SINCE, change, isTestPath, untrustedDoubtedCheckIds, untrustedDoubtsOf, type PlanDocument, keepShownByControl, ruleReadsAsKeep, testRequirementControlRunsOf, type PlanClaim, type TestRequirementControlRun, linkedTestItemsOf, PROOF_RULES_VERSION, readTestReviewVerdict, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, TestProofSchema, when, type ChangedTestSource, type TestRequirementItem, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { DEFAULT_PAGE_MEASURE_POLICY, REVIEW_RULES_SINCE, change, isTestPath, untrustedDoubtedCheckIds, untrustedDoubtsOf, keepShownByControl, testRequirementControlRunsOf, type PlanClaim, type TestRequirementControlRun, linkedTestItemsOf, PROOF_RULES_VERSION, readTestReviewVerdict, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, TestProofSchema, when, type ChangedTestSource, type TestRequirementItem, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { runPackOfTask, withRunPack } from "./run-pack.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
-import { checkIdOfProofItem, doubtTextFor, failedOnOldChecksOf, keepReadingOf, planRuleCheckProves } from "../proof/proof-table.js";
+import { KEPT_TESTS_SHOWN_MAX, keptTestFileOf, keptTestsInOrder, withTextFirst } from "./kept-tests-shown.js";
+import { keepReader, ruleKeepsOf } from "../proof/keep-rows.js";
+import { checkIdOfProofItem, doubtTextFor, planRuleCheckProves } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { answersThatCount, checkScopeOf, testFilesOfCheck, type CheckScope, type KeptReviewOutcome } from "../proof/check-test-files.js";
 import { withoutChecks } from "../proof/settle-doubts.js";
@@ -543,9 +545,6 @@ const keptTestsOf = (proof: ProofContext, workflow: WorkflowSnapshot, claimId: s
   return reading?.shown === true ? reading.tests : undefined;
 };
 
-/** The most kept test ids the reviewer is shown for one review (as `changedTests` and `linkedTests`). */
-const KEPT_TESTS_SHOWN_MAX = 20;
-
 /** The requirement's own linked tests in one check (per-test proof), or undefined when the check is read as a whole for it: the same function the rule reads (`linkedTestItemsOf`). */
 const linkedTestsOf = (proof: ProofContext, workflow: WorkflowSnapshot, claimId: string, checkId: string): TestRequirementItem[] | undefined =>
   linkedTestItemsOf(proof.plan?.provesTests?.[claimId], measuredItemsOf(proof, workflow), checkId);
@@ -692,8 +691,6 @@ function keepReadings(proof: ProofContext, workflow: WorkflowSnapshot): (without
     return reader;
   };
 }
-/** `ruleReadsAsKeep` for a row of the table: the plan's keep reading, its words and the planner's keep tag as the table gives it (`proof-table.ts` `keepFieldsOf`). */
-const ruleKeepsOf = (keeps: boolean, text: string, tag: PlanClaim["kind"]): boolean => ruleReadsAsKeep({ keepsBehaviour: keeps, text, ...(keeps && tag === "keep" ? { keepTagged: true as const } : {}) });
 /** One requirement's review on one check, owed where it belongs (moved out of `owedTestChecks` for its size). */
 function addOwedFor(owed: Map<string, OwedReview>, at: { proof: ProofContext; workflow: WorkflowSnapshot; checkId: string; requirement: ReviewedRequirement; keeps: boolean }): void {
   const { proof, workflow, checkId, requirement } = at;
@@ -720,13 +717,6 @@ function addOwed(owed: Map<string, OwedReview>, checkId: string, requirement: Re
   owed.set(group, { checkId, requirements: [...(before?.requirements ?? []), requirement], ...(linked === undefined ? {} : { linked }), ...(keptTests.length === 0 ? {} : { keptTests }), ...(own && linked === undefined ? { own: true as const } : {}) });
 }
 
-/** The test file a test id names (`file::name`), when it names one that is a test file; a Go package or a JUnit class names none (the reviewer then has the id alone). */
-const keptTestFileOf = (testId: string): string | undefined => {
-  const at = testId.indexOf("::");
-  const file = at < 0 ? "" : testId.slice(0, at).trim().replace(/^\.\//u, "");
-  return file !== "" && isTestPath(file) ? file : undefined;
-};
-
 /**
  * C3a: the source of the test files the kept tests are in, read at the head Rovara checked (P1 keeps only tests in files the change did not touch, so they read the same at the base), bounded as the review's other context is
  * (`test-review-context.ts`: per file, in all, and in files). Best effort and never a gate: a file the host does not give, or a read that fails, is left out, and the reviewer judges the test by its id (and fails question 1 if it cannot tell).
@@ -748,18 +738,6 @@ export async function keptTestFilesOf(testIds: readonly string[], read: HeadFile
   }
   return files;
 }
-/** Whether the plan marks a requirement to keep (`proof-table.ts` `keepsBehaviour`, over the same check map the rule reads, and the checks TESTPROOF measured passing on the unchanged code, as the rule reads them). */
-const keepReader = ({ plan, testProof, recordedCheckIds: recorded }: { plan?: PlanDocument | undefined; testProof?: unknown; recordedCheckIds?: readonly string[] | undefined }, digest: string | undefined): ((claimId: string) => { keeps: boolean; predictionWrong: boolean }) => {
-  if (plan === undefined) return () => ({ keeps: false, predictionWrong: false });
-  const proves = planRuleCheckProves(plan);
-  const parsed = TestProofSchema.safeParse(testProof);
-  const items = parsed.success && parsed.data.candidateDigest === digest ? parsed.data.items : [];
-  const passedOnOld = new Set(items.filter((item) => item.verdict === "does_not_prove" && item.reason === "passed_on_old").flatMap((item) => checkIdOfProofItem(item.checkId, recorded) ?? []));
-  // The same measurement the rule reads: a "pass" prediction a linked check was measured failing on the unchanged code is no keep reading for a requirement whose words do not say so (E2E 1215 W1, W4, X3).
-  const failedOnOld = failedOnOldChecksOf(items, recorded);
-  return (claimId) => keepReadingOf(plan, proves, claimId, passedOnOld, failedOnOld);
-};
-
 /** How long a claim on one test's review holds: longer than a review call may take (its deadline, with the meter's reads before it). A claim older than this was left by an asker that stopped; it may be taken again. */
 export const TEST_REVIEW_CLAIM_STALE_MS = 2 * REVIEW_TIMEOUT_MS + 60_000;
 
@@ -831,7 +809,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   // OP-ALLREPOS 1226: a change in several repositories names each file's repository (the same path can be two files); a change in one is shown exactly as it always was.
   const several = severalRepositoriesIn(input.files);
   const shownTo = reviewedFilesReader(input, proof, several);
-  const ask: OneReviewInput = { othersOwed: input.othersOwed === true || [...owed.values()].some((review) => cutBeforeOf(kept, review.checkId, review.requirements).size < review.requirements.length), proof, workflow, digest, workspace: location.workspaceKey, checking, call, shownTo, giveUp: input.giveUp, read: input.readHeadFile, repository: input.files[0]?.repository, ...(several ? { repositories: [...new Set(input.files.flatMap((file) => file.repository ?? []))] } : {}), testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
+  const ask: OneReviewInput = { othersOwed: input.othersOwed === true || [...owed.values()].some((review) => cutBeforeOf(kept, review.checkId, review.requirements).size < review.requirements.length), proof, workflow, digest, workspace: location.workspaceKey, checking, call, shownTo, giveUp: input.giveUp, read: readOnce(input.readHeadFile), files: input.files, repository: input.files[0]?.repository, ...(several ? { repositories: [...new Set(input.files.flatMap((file) => file.repository ?? []))] } : {}), testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
   // A stale row is cleared before the owed keys are noted (its answers, counts and owed keys judged another measurement and none of them is read): cleared after, in `keepReview`, it would drop the keys this pass just noted,
   // and a pass that stopped part-way would leave a row that reads "settled" with a requirement never answered.
   if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
@@ -849,7 +827,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   return done;
 }
 
-interface OneReviewInput { /** OP-FIVE: something besides a re-ask after a cut answer is owed for this code (another requirement or check, or `TestReviewRunInput.othersOwed`). */ othersOwed: boolean; giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; shownTo: (checkId: string) => Promise<ShownTests>; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; repository?: string | undefined; /** OP-ALLREPOS 1226: every repository of a change in several (the kept tests are looked for in each). */ repositories?: readonly string[]; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
+interface OneReviewInput { /** OP-FIVE: something besides a re-ask after a cut answer is owed for this code (another requirement or check, or `TestReviewRunInput.othersOwed`). */ othersOwed: boolean; giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; shownTo: (checkId: string) => Promise<ShownTests>; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; /** The change's files with their patches: what the kept tests are ordered by. */ files: TestReviewRunInput["files"]; repository?: string | undefined; /** OP-ALLREPOS 1226: every repository of a change in several (the kept tests are looked for in each). */ repositories?: readonly string[]; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
 
 /** The changed tests one check's review is shown: its own (`testDiff`, with their whole files in `context`), and other changed tests that can only count against a requirement. */
 interface ShownTests { testDiff: string; otherTestDiff: string; context: ReviewContext }
@@ -969,18 +947,26 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   // D2 (W9): a review given up on is kept as such first, before anything is read or asked (`reviewStopOf`).
   const stopped = reviewStopOf(deps, input);
   // C3a: the kept tests' own files, read only for a review that will be asked (never when it was given up on or cannot be asked).
-  const keptTestFiles = owedReview.keptTests === undefined || stopped !== undefined ? [] : await keptTestFilesOf(owedReview.keptTests, input.read, input.repository, input.repositories);
+  const { keptTests, keptTestFiles } = stopped === undefined ? await keptTestsShownOf(input, owedReview.keptTests, requirements) : { keptTests: owedReview.keptTests, keptTestFiles: [] };
   const { testDiff, otherTestDiff, context } = await shownWhen(stopped === undefined, input, checkId);
   const nowMs = (deps.now?.() ?? new Date()).getTime();
   const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - nowMs - TEST_REVIEW_COMMIT_MARGIN_MS);
   if (stopped === undefined && callMs !== undefined && callMs < TEST_REVIEW_CALL_MIN_MS) return undefined;
   if (stopped !== undefined || call === undefined || checking === undefined) return Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]));
-  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), ...plainWhen(formatOff), testDiff, otherTestDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), ...(input.repositories === undefined ? {} : { severalRepositories: true as const }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, onUnreadable: (note) => { log(deps, { event: "test_review.unreadable", taskId: task.taskId, ...note }); }, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
+  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), ...plainWhen(formatOff), testDiff, otherTestDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), ...(input.repositories === undefined ? {} : { severalRepositories: true as const }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, onUnreadable: (note) => { log(deps, { event: "test_review.unreadable", taskId: task.taskId, ...note }); }, results: resultsOf(proof, workflow, [checkId], owedReview.linked, keptTests) };
   // Batch TR: a call the time left cannot cover (its estimate from the prompt it would send) is not started: nothing is metered, held or paid, and the next pass asks it (the first claim at its start).
   if (!callFitsPass(review, endsAt, nowMs)) return undefined;
   const promptChars = testDiff.length + otherTestDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0);
   return await reviewRovaraTest({ ...review, call, meter: meterOf(deps, task, checking, digest, promptChars), meterAfterCut: meterOf(deps, task, checking, digest, promptChars, { perHead: CUT_REASK_HEAD_CALLS_MAX, perTask: CUT_REASK_TASK_CALLS_MAX }) })
     .catch((): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, { ran: false, failure: "review_error" }])));
+}
+
+/** The kept tests of a review, with their files, in the order the reviewer is shown them (`kept-tests-shown.ts`): the ones the plan links to its requirements, then the ones related to the changed code, then a spread. */
+async function keptTestsShownOf(input: OneReviewInput, tests: string[] | undefined, requirements: readonly ReviewedRequirement[]): Promise<{ keptTests: string[] | undefined; keptTestFiles: ReviewContextFile[] }> {
+  if (tests === undefined) return { keptTests: undefined, keptTestFiles: [] };
+  const keptTests = await keptTestsInOrder({ tests, links: requirements.flatMap((requirement) => input.proof.plan?.provesTests?.[requirement.id] ?? []), files: input.files, read: input.read, repositories: input.repositories ?? [input.repository] });
+  const keptTestFiles = await keptTestFilesOf(keptTests, input.read, input.repository, input.repositories);
+  return { keptTests: withTextFirst(keptTests, new Set(keptTestFiles.map((file) => file.path))), keptTestFiles };
 }
 
 /** Batch TR: whether the pass's time left covers the estimate of the call this review would make (a review that makes no call always fits). */

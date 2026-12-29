@@ -111,7 +111,7 @@ const UNPROVING_TESTS = `const { test } = require("node:test");\nconst assert = 
 const writesUnprovingTests = fauxAssistantMessage([fileOf("app/lib/clamp.js", CLAMP_SOURCE), fileOf(`app/${NEW_FILE}`, UNPROVING_TESTS)], { stopReason: "toolUse" });
 
 /** A normal task: a coding run (IMPLEMENT) that the broker asked for `newTests`, with no e2e checks and no `evidenceCapture`. `rounds`: how the clean round is made, for each comparison in turn. */
-async function normalTask(rounds: Array<"clean" | "none">, steps: FauxResponseStep[] = [writes, fauxAssistantMessage(`Added clamp with tests.\n${DONE}`)]) {
+async function normalTask(rounds: Array<"clean" | "none">, steps: FauxResponseStep[] = [writes, fauxAssistantMessage(`Added clamp with tests.\n${DONE}`)], planMarkdown?: string) {
   const { modelRuntime, faux } = await fauxModelRuntime();
   faux.setResponses(steps);
   const base = createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) });
@@ -124,7 +124,7 @@ async function normalTask(rounds: Array<"clean" | "none">, steps: FauxResponseSt
     : { round: { runners: nodeRunners(rootPath, rows), reports: () => [...rows], notes: () => [], close: () => Promise.resolve() } });
   const invocation: Extract<WorkerInvocation, { kind: "task" }> = {
     protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64),
-    payload: { conversationId: randomUUID(), prompt: "add clamp with tests", readiness: [TEST_COMMAND], workflowMode: "IMPLEMENT", checkReportNewTests: true },
+    payload: { conversationId: randomUUID(), prompt: "add clamp with tests", readiness: [TEST_COMMAND], workflowMode: "IMPLEMENT", checkReportNewTests: true, ...(planMarkdown === undefined ? {} : { workflowApprovedPlan: { markdown: planMarkdown, sha256: "a".repeat(64), ownerInstructions: [] } }) },
   };
   const events: WorkerEvent[] = [];
   const artifacts: WorkerArtifact[] = [];
@@ -160,6 +160,18 @@ const namesOf = (artifact: WorkerArtifact | undefined) => {
   const raw = EvidenceRawSchema.parse(JSON.parse(artifact.content));
   return (raw.checks.find((check) => check.checkId === "readiness:0")?.tests?.names ?? []).filter((name) => name.unlisted !== true).map((name) => ({ name: name.name, status: name.status }));
 };
+
+describe("the plan's test names reach the clean comparison (review 1229)", () => {
+  // Kills: `plannedTests` left out in run-task.ts, build-test-proof-run.ts or clean-build-proof.ts.
+  it("the test the plan names is the first kept test, although it is the last of the report", async () => {
+    const last = OLD_NAMES.at(-1)!;
+    const keptOf = async (markdown?: string) => TestProofSchema.parse(JSON.parse((await normalTask(["clean"], undefined, markdown)).named(TEST_PROOF_ARTIFACT).at(-1)!.content)).controlRuns?.[0]?.keptPassed;
+    const without = await keptOf();
+    expect(without).toHaveLength(OLD_NAMES.length);
+    expect(without?.[0]).not.toContain(last);
+    expect((await keptOf(`# Plan\n\n## Tests named for each requirement\n- Requirement 1: \`${last}\`\n`))?.[0]).toContain(last);
+  }, 120_000);
+});
 
 describe("a normal task (no CHECKS stage): the clean round's per-test report reaches the evidence", () => {
   // Kills: the coding run keeping no evidence-raw at all (the worker called `saveEvidenceRaw` only in the CHECKS stage), so the pack held no per-test file names and the run-inclusion row never read Proven; and a report that is read but

@@ -8,7 +8,7 @@
 // Only words that name an added test file are dropped, and only for a command the stack table knows as a test runner (its arguments are selections). A word that names an existing file, a test-name filter (`-k`, `-run`,
 // `--test-name-pattern`), a wildcard or anything else is kept as it is. Nothing to drop: no plan, and C runs the check's command as before.
 import { posix } from "node:path";
-import { TEST_PROOF_CONTROL_IDS_MAX, type ProjectCommand, type TestProofControlRun } from "@agentx/contracts";
+import { orderKeptTests, TEST_PROOF_CONTROL_IDS_MAX, type ProjectCommand, type TestProofControlRun } from "@agentx/contracts";
 import type { RunnerId } from "@agentx/stacks";
 import { isRunnerSettingsFile } from "./fails-without-change.js";
 
@@ -140,6 +140,8 @@ export interface ControlRunInput {
   headTestFiles: readonly string[];
   /** The change edited or deleted a file an old test may run with that no test id names (`changesOldTests`): then no test is kept. */
   harnessTouched?: boolean;
+  /** The order the kept tests are written in, before the list is cut (`kept-test-places.ts`). Absent: spread across their files. */
+  order?: ((tests: readonly string[]) => readonly string[]) | undefined;
   /** The id as the proof writes it (redacted part by part), or undefined to leave it out. */
   idOut: (id: string) => string | undefined;
 }
@@ -214,7 +216,8 @@ export function controlRunOf(input: ControlRunInput): TestProofControlRun {
   const lists = listsOf(input);
   if (lists.state !== "read") return { ...base, tests: lists.state, keptPassed: [], keptPassedCount: 0, controlPassedCount: 0, headPassedCount: 0, controlFailed: [], controlFailedCount: 0 };
   const head = new Set(lists.headPassed);
-  const kept = written(lists.controlPassed.filter((id) => head.has(id) && untouchedTest(id, input)), input.idOut);
+  const order = input.order ?? ((tests: readonly string[]) => orderKeptTests({ tests, limit: TEST_PROOF_CONTROL_IDS_MAX }));
+  const kept = written(order(lists.controlPassed.filter((id) => head.has(id) && untouchedTest(id, input))), input.idOut);
   const failed = written(lists.controlFailed, input.idOut);
   // Combine review (P1/P2): the tests that passed in C and failed or errored in H. Head broke behaviour the old code had (or the runner exits 0 with failing tests): the keep reading must never show this check unchanged.
   const headFailed = new Set(lists.headFailed);

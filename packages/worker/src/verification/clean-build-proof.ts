@@ -57,6 +57,8 @@ export interface CleanBuildProofInput {
   capMs?: number | undefined;
   /** Test seam: the least time worth a clean attempt. Default `CLEAN_BUILD_PROOF_MIN_BUDGET_MS`. */
   minBudgetMs?: number | undefined;
+  /** The plan's links to its tests (`RunTestProofOptions.plannedTests`). */
+  plannedTests?: readonly string[] | undefined;
   /** Test seam. */
   runProof?: typeof runTestProof;
 }
@@ -216,7 +218,7 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
     budgetMs: Math.max(0, capMs - (Date.now() - started)),
     ...(round.runners.originalCode === undefined ? {} : { originalCode: round.runners.originalCode }),
     // The clean round's reports are Rovara's own: trusted, never `untrustedReports`.
-    headReports: round.reports(),
+    headReports: round.reports(), plannedTests: input.plannedTests,
   });
   // The original code could not be shown on a clean copy (a private package, an install that failed): the comparison in the agent's sandbox still can, so the answer is never worse than before.
   if (proof.status === "not_checked" && proof.note === "original_code_unavailable") {
