@@ -13,7 +13,7 @@ import {
 } from "@agentx/contracts";
 import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
 import { readCiEvidence, ciFixPrompt, ciFixPromptWithoutOutput } from "../ci-fix/ci-fix.js";
-import { readTestStrengthBlock, testStrengthPrompt, testStrengthPromptWithoutNotes } from "./test-strengthening-evidence.js";
+import { readTestStrengthNotes, strengthRulesIn, testStrengthPrompt, testStrengthPromptWithoutNotes } from "./test-strengthening-evidence.js";
 import { conflictFixPrompt } from "../branch-sync/branch-sync.js";
 import { withTestRule } from "../proof/verification-report.js";
 import { projectE2EBaselineWanted, readWorkflowE2EBaselineRecord, requestWorkflowE2EBaselineRound } from "../e2e/baseline.js";
@@ -163,11 +163,12 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
   feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined; testNames: { section: string; count: PlannedTestNamesCount } | undefined }> {
   if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: undefined, testNames: undefined };
   const fixPrompt = found2.length === 0 && !ownerRound ? await fixRoundPrompt(deps, task, workflow) : undefined;
-  if (fixPrompt !== undefined) return { prompt: fixPrompt, approvedPlan: undefined, testNames: undefined };
-  const plan = withPlannedTestNames(await approvedCodingPlan(deps.artifacts, workflow));
+  if (fixPrompt !== undefined) return { ...fixPrompt, testNames: undefined };
+  const approvedText = await approvedCodingPlan(deps.artifacts, workflow);
+  const plan = withPlannedTestNames(approvedText, approvedText.keepRows);
   logNamesLeftOut(deps, task.taskId, plan.testNamesLeftOut);
   // The plan as structured data for the worker's conversation compaction: the worker never reads it back out of the prompt, which can hold a teammate's words.
-  const approvedPlan: WorkflowApprovedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
+  const approvedPlan = carriedPlan(workflow, plan);
   // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
   const approved = !planApprovalSkipped(workflow, plan.sha256);
   // No selected check: the coder finds and runs the repository's own tests, which AgentX reruns (never finished quietly unverified).
@@ -191,16 +192,35 @@ function fittedPrompt(deps: TaskFlowDeps, taskId: string, prompt: string, testNa
 }
 
 /** The first run of a fix round's own prompt (no send-back problems, not an owner's round), by its source; undefined for a source with none (the plan's prompt is used). */
-async function fixRoundPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<string | undefined> {
+async function fixRoundPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined } | undefined> {
+  if (workflow.fixSource === "tests") return await testsRoundPrompt(deps, task, workflow);
+  const prompt = await ciOrConflictPrompt(deps, task, workflow);
+  return prompt === undefined ? undefined : { prompt, approvedPlan: undefined };
+}
+
+/** The plan as its own field of a coding run (`WorkflowApprovedPlanSchema`). */
+const carriedPlan = (workflow: WorkflowSnapshot, plan: { text: string; sha256: string }): WorkflowApprovedPlan => ({ markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) });
+
+/**
+ * P6 (C9): the one round that strengthens a test the independent review said does not check its requirement. It is told what the review said, kept when the round started; the coder has the plan in its conversation. A round with a
+ * requirement that keeps behaviour is also sent the plan as its own field, with those requirements marked: the worker then does not ask their tests to fail on the original code (an older worker is told nothing new; the prompt says it).
+ */
+async function testsRoundPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined }> {
+  const kept = await readTestStrengthNotes(deps.store, task.taskId, deps.companyId);
+  const plan = kept !== undefined && kept.keepIds.length === 0 ? undefined : await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
+  const ids = kept?.keepIds ?? plan?.keepRows?.ids ?? [];
+  const problems = workflow.fixProblems ?? [];
+  const prompt = kept === undefined ? testStrengthPromptWithoutNotes({ problems, notes: NO_PUBLISH_NOTE, keep: ids }) : testStrengthPrompt({ block: kept.block, notes: NO_PUBLISH_NOTE });
+  if (plan === undefined || ids.length === 0) return { prompt, approvedPlan: undefined };
+  const only = kept === undefined ? problems.length > 0 && problems.every((problem) => ids.some((id) => problem.startsWith(`${id}: `))) : strengthRulesIn(kept.block) === "keep";
+  return { prompt, approvedPlan: carriedPlan(workflow, withPlannedTestNames(plan, { ids, only })) };
+}
+
+async function ciOrConflictPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<string | undefined> {
   if (workflow.fixSource === "ci") {
     // The first run of a fix for failing CI is told what CI said, kept when the round started; the coder has the plan in its conversation.
     const block = await readCiEvidence(deps.store, task.taskId, deps.companyId, workflow.revision);
     return block === undefined ? ciFixPromptWithoutOutput({ names: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : ciFixPrompt({ block, notes: NO_PUBLISH_NOTE });
-  }
-  if (workflow.fixSource === "tests") {
-    // P6 (C9): the one round that strengthens a test the independent review said does not check its requirement. It is told what the review said, kept when the round started; the coder has the plan in its conversation.
-    const block = await readTestStrengthBlock(deps.store, task.taskId, deps.companyId);
-    return block === undefined ? testStrengthPromptWithoutNotes({ problems: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : testStrengthPrompt({ block, notes: NO_PUBLISH_NOTE });
   }
   // The workspace is in the state the conflicting merge left; the run is told which files.
   return workflow.fixSource === "conflict" ? conflictFixPrompt({ paths: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : undefined;

@@ -27,6 +27,8 @@ export interface StrengthenNeed {
   text: string;
   /** The reviewer's one-line reason for the first question (a model's words: untrusted). */
   reason: string;
+  /** The requirement keeps behaviour (`keep-rows.ts`): a test for it passes on the original code and on the changed code, so it is never asked to fail there. */
+  keep?: true;
 }
 
 const oneLine = (text: string, max: number): string => redactText(text.replace(/[\p{Cc}\p{Cf}]/gu, " ")).replace(/\s+/gu, " ").trim().slice(0, max);
@@ -42,19 +44,46 @@ export function strengthenProblemLines(needs: readonly StrengthenNeed[]): string
 }
 
 /**
- * The block a coding prompt carries: its exact header, then the requirements as JSON, so nothing in a requirement or a reviewer's line can end the block or begin a line of Rovara's own.
+ * The block a coding prompt carries: its exact header, then the requirements as JSON, so nothing in a requirement or a reviewer's line can end the block or begin a line of Rovara's own. When one of them keeps behaviour, each says
+ * which rule its test follows (`rule`, Rovara's own word); a block with none is what it always was.
  */
 export function testStrengthBlock(needs: readonly StrengthenNeed[]): string {
-  return `${TEST_STRENGTH_BLOCK_HEADER}\n${JSON.stringify(needs.slice(0, TEST_STRENGTH_REQUIREMENTS_MAX).map((need) => ({
-    requirement: oneLine(need.text, TEST_STRENGTH_TEXT_MAX), reviewer: oneLine(oneLineReason(need.reason), 160),
+  const told = needs.slice(0, TEST_STRENGTH_REQUIREMENTS_MAX);
+  const ruled = told.some((need) => need.keep === true);
+  return `${TEST_STRENGTH_BLOCK_HEADER}\n${JSON.stringify(told.map((need) => ({
+    ...(ruled ? { rule: ruleOf(need) } : {}), requirement: oneLine(need.text, TEST_STRENGTH_TEXT_MAX), reviewer: oneLine(oneLineReason(need.reason), 160),
   })))}`;
+}
+
+const ruleOf = (need: Pick<StrengthenNeed, "keep">): "keep" | "new" => (need.keep === true ? "keep" : "new");
+
+/** Which rules the requirements of a block follow: `new` for a block that names none (every block before the rule was written, and one that does not read). */
+export function strengthRulesIn(block: string): "new" | "keep" | "both" {
+  let entries: unknown;
+  try { entries = JSON.parse(block.slice(TEST_STRENGTH_BLOCK_HEADER.length)); } catch { return "new"; }
+  const keeps = Array.isArray(entries) ? entries.map((entry: unknown) => (entry as { rule?: unknown } | null)?.rule === "keep") : [];
+  if (!keeps.includes(true)) return "new";
+  return keeps.includes(false) ? "both" : "keep";
+}
+
+const NEW_TEST_WORDS = "Add or tighten the assertions so the test checks each case the requirement names, including the examples it gives, and so it fails on the original code for the right reason and passes now.";
+const KEEP_TEST_WORDS = "Add or tighten the assertions so the test checks each case the requirement names, including the examples it gives, so it passes on the original code and on the changed code, and so it would fail if that behaviour were changed. Do not make it fail on the original code: a test that fails there cannot show that the behaviour was kept. If you are told later that such a test passes on the old code too, that is right: leave it as it is.";
+const SCOPE_WORDS = "Keep to the approved plan's scope. Run the task's own checks before you finish.";
+
+/** What the round is asked for, by the rules its requirements follow. Requirements of new behaviour alone are asked for exactly what they always were. */
+function strengthTask(rules: ReturnType<typeof strengthRulesIn>): string {
+  if (rules === "new") return `${NEW_TEST_WORDS} ${SCOPE_WORDS}`;
+  if (rules === "keep") return `Every requirement in the notes keeps behaviour as it was before the change. ${KEEP_TEST_WORDS} ${SCOPE_WORDS}`;
+  return ["The notes hold two kinds of requirement, and each entry says which rule its test follows.",
+    `- An entry with "rule":"keep" keeps behaviour as it was before the change. ${KEEP_TEST_WORDS}`,
+    `- An entry with "rule":"new" asks for new behaviour. ${NEW_TEST_WORDS}`, SCOPE_WORDS].join("\n");
 }
 
 /** What the round is told, around the block: Rovara's words come first and after, the block is data. The round may add or tighten tests only; weakening is never the way to a pass. */
 export function testStrengthPrompt(input: { block: string; notes: string }): string {
   return [
     "A pull request you opened holds a test that an independent reviewer said does not check what a requirement asks for. You have ONE round, with the same limits as any coding run, to strengthen it.",
-    "Add or tighten the assertions so the test checks each case the requirement names, including the examples it gives, and so it fails on the original code for the right reason and passes now. Keep to the approved plan's scope. Run the task's own checks before you finish.",
+    strengthTask(strengthRulesIn(input.block)),
     "Never delete, skip, loosen or rewrite a test so that it asserts less than it did, and never change the code under test to make a test pass. If a stronger test shows a real bug in the change, say so plainly in your final message and leave the code as it is.",
     input.notes,
     input.block,
@@ -62,9 +91,11 @@ export function testStrengthPrompt(input: { block: string; notes: string }): str
   ].join("\n\n");
 }
 
-/** The prompt when the notes could not be kept or read (an older record, a row that expired): the requirements by their own words, from the workflow's list of what the round is for. */
-export function testStrengthPromptWithoutNotes(input: { problems: readonly string[]; notes: string }): string {
-  return testStrengthPrompt({ notes: input.notes, block: `${TEST_STRENGTH_BLOCK_HEADER}\n${JSON.stringify(input.problems.slice(0, TEST_STRENGTH_REQUIREMENTS_MAX).map((problem) => ({ requirement: oneLine(problem, TEST_STRENGTH_TEXT_MAX) })))}` });
+/** The prompt when the notes could not be kept or read (an older record, a row that expired): the requirements by their own words, from the workflow's list of what the round is for. `keep`: the plan's requirements that keep behaviour. */
+export function testStrengthPromptWithoutNotes(input: { problems: readonly string[]; notes: string; keep?: readonly string[] | undefined }): string {
+  const told = input.problems.slice(0, TEST_STRENGTH_REQUIREMENTS_MAX).map((problem) => ({ problem, keep: (input.keep ?? []).some((id) => problem.startsWith(`${id}: `)) }));
+  const ruled = told.some((entry) => entry.keep);
+  return testStrengthPrompt({ notes: input.notes, block: `${TEST_STRENGTH_BLOCK_HEADER}\n${JSON.stringify(told.map((entry) => ({ ...(ruled ? { rule: entry.keep ? "keep" : "new" } : {}), requirement: oneLine(entry.problem, TEST_STRENGTH_TEXT_MAX) })))}` });
 }
 
 /** The workflow as a plain JSON value for the row (every field a snapshot holds is JSON already; this drops any `undefined`). */
@@ -73,12 +104,12 @@ const plain = (workflow: WorkflowSnapshot): unknown => JSON.parse(JSON.stringify
 /**
  * The step that keeps the round's notes and the workflow before it: a put that only succeeds for a task that has none (one round a task). Undefined when the workflow is too large to keep whole: the round is then not started.
  */
-export function testStrengthItem(input: { orgId: OrgId; taskId: string; revision: number; needs: readonly StrengthenNeed[]; before: WorkflowSnapshot; now: number; ttlAttribute?: string | undefined }): TransactItem | undefined {
+export function testStrengthItem(input: { orgId: OrgId; taskId: string; revision: number; needs: readonly StrengthenNeed[]; /** Every requirement of the plan that keeps behaviour, as this code was measured. */ keepIds?: readonly string[] | undefined; before: WorkflowSnapshot; now: number; ttlAttribute?: string | undefined }): TransactItem | undefined {
   const before = plain(input.before);
   if (JSON.stringify(before).length > TEST_STRENGTH_BEFORE_MAX_CHARS) return undefined;
   return { kind: "put", condition: when.absent(), item: {
     ...testStrengthKey(input.taskId), entityType: "TEST_STRENGTH", orgId: input.orgId, taskId: input.taskId, workflowRevision: input.revision,
-    block: testStrengthBlock(input.needs), before: before as never,
+    block: testStrengthBlock(input.needs), before: before as never, ...((input.keepIds ?? []).length === 0 ? {} : { keepIds: [...input.keepIds!] }),
     [input.ttlAttribute ?? INDEX_EXPIRY_ATTRIBUTE]: Math.floor(input.now / 1000) + RETENTION_SECONDS,
   } };
 }
@@ -92,8 +123,15 @@ async function rowOf(store: Pick<DocumentStore, "get">, taskId: string, orgId: O
 
 /** The notes block kept for the task's round. Undefined when there is none, or it is not a notes block. */
 export async function readTestStrengthBlock(store: Pick<DocumentStore, "get">, taskId: string, orgId: OrgId | undefined): Promise<string | undefined> {
+  return (await readTestStrengthNotes(store, taskId, orgId))?.block;
+}
+
+/** The notes block with the plan's requirements that keep behaviour (`keepIds`: none in a row kept before they were). Undefined as `readTestStrengthBlock`. */
+export async function readTestStrengthNotes(store: Pick<DocumentStore, "get">, taskId: string, orgId: OrgId | undefined): Promise<{ block: string; keepIds: string[] } | undefined> {
   const row = await rowOf(store, taskId, orgId);
-  return typeof row?.["block"] === "string" && row["block"].startsWith(TEST_STRENGTH_BLOCK_HEADER) ? row["block"] : undefined;
+  if (typeof row?.["block"] !== "string" || !row["block"].startsWith(TEST_STRENGTH_BLOCK_HEADER)) return undefined;
+  const keepIds = Array.isArray(row["keepIds"]) ? row["keepIds"].filter((id): id is string => typeof id === "string") : [];
+  return { block: row["block"], keepIds };
 }
 
 /** The workflow as it stood before the round. Undefined when it was not kept (or expired): the round then cannot be ended by rewinding. */

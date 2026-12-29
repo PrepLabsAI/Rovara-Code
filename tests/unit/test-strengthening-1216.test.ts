@@ -16,7 +16,7 @@ import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps
 import { requirementTextDigest, testReviewsKey } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { TEST_STRENGTH_ENDED_WORDS, strengthenNeedsOf, strengthenTestsAfterReview, startTestStrengthening } from "../../packages/broker/src/core/build-step/test-strengthening.js";
 import {
-  TEST_STRENGTH_BLOCK_HEADER, readTestStrengthBefore, readTestStrengthBlock, strengthenProblemLines, testStrengthBlock, testStrengthKey, testStrengthPrompt, testStrengthPromptWithoutNotes,
+  TEST_STRENGTH_BLOCK_HEADER, readTestStrengthBefore, readTestStrengthBlock, readTestStrengthNotes, strengthenProblemLines, testStrengthBlock, testStrengthKey, testStrengthPrompt, testStrengthPromptWithoutNotes,
 } from "../../packages/broker/src/core/build-step/test-strengthening-evidence.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { blockTaskWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
@@ -58,13 +58,15 @@ function waiting(extra: Record<string, unknown> = {}): WorkflowSnapshot {
   });
 }
 
-interface WorldOptions { spent?: number | "unreadable"; cap?: number; dayRoom?: boolean; autonomy?: "suggest" | "prepare" | "run" | "none" | "unreadable"; autofix?: { enabled?: boolean }; workflow?: WorkflowSnapshot; reviews?: Record<string, TestReviewOutcome>; plan?: boolean }
+interface WorldOptions { planDoc?: PlanDocument; spent?: number | "unreadable"; cap?: number; dayRoom?: boolean; autonomy?: "suggest" | "prepare" | "run" | "none" | "unreadable"; autofix?: { enabled?: boolean }; workflow?: WorkflowSnapshot; reviews?: Record<string, TestReviewOutcome>; plan?: boolean }
 async function world(options: WorldOptions = {}) {
+  const own = options.planDoc === undefined ? undefined : canonicalPlanJson(options.planDoc);
+  const ownArtifact = own === undefined ? undefined : { ...PLAN_ARTIFACT, sha256: createHash("sha256").update(own, "utf8").digest("hex") };
   const h = createHarness({ companyId: COMPANY });
   const milestones: Array<{ kind: string; text: string; n: number }> = [];
   const autonomy = options.autonomy ?? "run";
   Object.assign(h.deps, {
-    artifacts: options.plan === false ? undefined : reader,
+    artifacts: options.plan === false ? undefined : own === undefined ? reader : { get: async () => new TextEncoder().encode(own) },
     taskSpendUsd: async () => { if (options.spent === "unreadable") throw new Error("no spend"); return options.spent ?? 1; },
     taskCapUsd: async () => options.cap ?? 15,
     autofixDayBudgetHasRoom: async () => options.dayRoom ?? true,
@@ -75,7 +77,7 @@ async function world(options: WorldOptions = {}) {
       deliver: async () => undefined,
     },
   });
-  const workflow = options.workflow ?? waiting();
+  const workflow = options.workflow ?? waiting(ownArtifact === undefined ? {} : { artifacts: [ownArtifact], decisions: [{ ...APPROVAL, artifactDigest: ownArtifact.sha256 }] });
   await h.store.put({ item: toDocument({ ...taskKey(TASK), entityType: "DEVELOPER_TASK", companyId: COMPANY, taskId: TASK, workspaceId: "ws-1", project: "payments", startingRevision: 1, workflow }) });
   const reviews = options.reviews ?? { [key("1")]: noCheck(), [key("2")]: noCheck("never asserts minutes alone"), [key("3")]: passed };
   await h.store.put({ item: {
@@ -287,6 +289,27 @@ describe("the hook after the independent review settles", () => {
     const task = await raced.read();
     await raced.h.store.put({ item: toDocument({ ...taskKey(TASK), entityType: "DEVELOPER_TASK", companyId: COMPANY, taskId: TASK, workspaceId: "ws-1", project: "payments", startingRevision: 1, workflow: { ...task.workflow!, revision: 11 } }) });
     expect(await startTestStrengthening(raced.h.deps, task, { workflow: task.workflow!, candidateDigest: CODE.digest, needs: [{ claimId: "1", text: "x", reason: "y" }] })).toEqual({ started: false, why: "stale" });
+  });
+});
+
+describe("a round for a requirement that keeps behaviour (2026-12-29)", () => {
+  const keptPlan = (kind: "keep" | "behaviour"): PlanDocument => ({ ...PLAN, claims: [CLAIMS[0]!, { ...CLAIMS[1]!, kind }, CLAIMS[2]!],
+    checks: { proposed: [SUITE, { ...SUITE, id: "proposed-2" }], proves: { "proposed-1": ["1", "3"], "proposed-2": ["2"] }, expectOnBase: { "proposed-1": "fail", "proposed-2": kind === "keep" ? "pass" : "fail" } } });
+  const reviews = { [key("1")]: noCheck(), [key("2", "proposed-2")]: noCheck() };
+  it("says which rule each requirement follows, and keeps which ones keep behaviour with the notes", async () => {
+    const w = await world({ planDoc: keptPlan("keep"), reviews });
+    expect(await w.hook()).toEqual({ started: true });
+    const block = (await readTestStrengthBlock(w.h.store, TASK, COMPANY))!;
+    expect((JSON.parse(block.split("\n")[1]!) as Array<{ rule: string }>).map((entry) => entry.rule)).toEqual(["new", "keep"]);
+    expect(await readTestStrengthNotes(w.h.store, TASK, COMPANY)).toEqual({ block, keepIds: ["2"] });
+  });
+  it("asks for new behaviour as before when the proof of this code cannot be read, or nothing is to keep", async () => {
+    const w = await world({ planDoc: keptPlan("behaviour"), reviews });
+    expect(await strengthenTestsAfterReview(w.h.deps, { taskId: TASK }, { workspaceKey: WORKSPACE, candidateDigest: CODE.digest, proof: async () => { throw new Error("no proof"); } })).toEqual({ started: true });
+    const notes = (await readTestStrengthNotes(w.h.store, TASK, COMPANY))!;
+    expect(notes.keepIds).toEqual([]);
+    expect(notes.block).not.toContain('"rule"');
+    expect(await w.h.store.get(testStrengthKey(TASK))).not.toHaveProperty("keepIds");
   });
 });
 

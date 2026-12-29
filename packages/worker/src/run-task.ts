@@ -2863,6 +2863,7 @@ function newTestsOption(
         // Hotfix H2: a comparison in the agent's sandbox never proves a change that leaves out environment folders the coder made (work-tree-proof-guard.ts).
         hiddenEnvironment: () => hasCoderEnvironment(root, candidateInputs(manifest, root, base, candidateSweep)),
       }),
+      planned,
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,
       onNote: stage.onNote,

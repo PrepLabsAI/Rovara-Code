@@ -5,7 +5,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CheckReportSchema, type CheckReport, type ProjectCommand, type TestProof } from "../../packages/contracts/src/index.js";
+import { CheckReportSchema, type CheckReport, type PlannedTests, type ProjectCommand, type TestProof } from "../../packages/contracts/src/index.js";
 import { checksSection } from "../../packages/contracts/src/checks-section.js";
 import { NEW_TESTS_STILL_UNPROVEN_LINE, newTestsFeedback, newTestsRecord, unprovenTests, type NewTestsComparison } from "../../packages/worker/src/verification/build-test-proof.js";
 import { AgentFilesRestoreError } from "../../packages/worker/src/verification/original-code.js";
@@ -42,6 +42,8 @@ interface World {
   /** Replaces the comparison's budget or turn allowance. */
   budgetMs?: number;
   canGrantTurn?: () => boolean;
+  /** The tests the plan names, with the requirements that keep behaviour marked. */
+  planned?: PlannedTests;
   /** Settles the agent this many times (it "finishes" again after each extra turn). */
   settles?: number;
   command?: ProjectCommand;
@@ -77,6 +79,7 @@ async function build(world: World) {
         }),
         runners, rootPath: repository.directory,
       }); return (input: Parameters<typeof real>[0]) => { compareCalls += 1; return real(input); }; })(),
+      ...(world.planned === undefined ? {} : { planned: world.planned }),
       ...(world.canGrantTurn === undefined ? {} : { canGrantTurn: world.canGrantTurn }),
       onTurn: () => { turns.push("turn"); },
       onNote: (message) => { notes.push(message); },
@@ -102,6 +105,24 @@ async function build(world: World) {
 const PASSES_ON_OLD = { start: { "src/bug.ts": SOURCE_1 }, candidate: { "src/bug.ts": "export const value = 1; // refactored\n", "src/bug.test.ts": TEST_EXPECTS(1) } };
 // A correct test: it fails on the old code (value is 1) and passes on the new (value is 2).
 const PROVES = { start: { "src/bug.ts": SOURCE_1 }, candidate: { "src/bug.ts": SOURCE_2, "src/bug.test.ts": TEST_EXPECTS(2) } };
+
+// A test of behaviour that stays the same passes on both codes: that is what proves it, so no turn asks for one that fails on the old code (2026-12-29).
+describe("a new test of a requirement that keeps behaviour", () => {
+  const KEEP: PlannedTests = { requirements: [{ id: "1", keep: true, tests: [] }], onlyKeep: true };
+  it("gives no extra turn when every requirement keeps behaviour: the check is reported at once, and the record still says what was measured", async () => {
+    const run = await build({ ...PASSES_ON_OLD, planned: KEEP });
+    expect(run.turns).toEqual([]);
+    expect(run.results.map((result) => result.continue)).toEqual([undefined]);
+    expect(run.reports).toHaveLength(1);
+    expect(run.reports[0]).toMatchObject({ status: "verified", newTests: { outcome: "did_not_prove", extraTurn: "not_needed" } });
+    expect(run.notes).toEqual(["1 new test passes on the code as it was before and on the new code, as a test of behaviour that stays the same should. Rovara did not ask the builder to change it."]);
+  });
+  it("still gives the turn when a requirement of new behaviour is there too and the check cannot say whose test it is", async () => {
+    const run = await build({ ...PASSES_ON_OLD, planned: { requirements: [...KEEP.requirements, { id: "2", keep: false, tests: ["src/bug.test.ts::x"] }], onlyKeep: false } });
+    expect(run.turns).toEqual(["turn"]);
+    expect(run.results[0]!.entries?.at(-1)?.content).toContain("Requirement 1 keeps behaviour as it was");
+  });
+});
 
 describe("a new test that passes on the old code too", () => {
   it("gives the builder exactly one extra turn, with the check named, and runs nothing more until the builder finishes again", async () => {

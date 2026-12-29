@@ -14,10 +14,11 @@ import {
   type CheckReport,
   type CommandRun,
   type TestProof,
+  type PlannedTests,
 } from "@agentx/contracts";
 import type { BoundaryResult, CustomMessageEntryDraft, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { redactedTail } from "../collected-process.js";
-import { NEW_TESTS_STILL_UNPROVEN_LINE, newTestsFeedback, newTestsRecord, newTestsTurnLine, unprovenTests, type NewTestsComparison, type NewTestsComparisonInput } from "./build-test-proof.js";
+import { NEW_TESTS_STILL_UNPROVEN_LINE, keptTestsLine, newTestsFeedback, newTestsRecord, newTestsTurnLine, testsAskedToFail, type NewTestsComparison, type NewTestsComparisonInput } from "./build-test-proof.js";
 import { ownBefore, runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
 import type { AutoMutationHook } from "./auto-mutation-hook.js";
 import { mutationTurn, type MutationRound } from "./mutation-turn.js";
@@ -80,6 +81,8 @@ export interface VerificationOptions {
   newTests?: {
     /** Runs the comparison with the project's own checks. `undefined`: it could not be made, so nothing is claimed. A workspace that cannot be trusted is thrown, as for any check. */
     compare: (input: NewTestsComparisonInput) => Promise<NewTestsComparison | undefined>;
+    /** The tests the plan names, with the requirements that keep behaviour marked: their tests are right to pass on the old code and give no turn. Absent (an older broker, a run with no plan): none is known. */
+    planned?: PlannedTests | undefined;
     /** Whether the run can pay for one more turn (tool-call limit left). The dollar stop needs no question here: it ends the run itself, as it does for any turn. Absent = yes. */
     canGrantTurn?: () => boolean;
     /** Called when the builder is given the extra turn: an earlier settle's report is stale from now on. */
@@ -322,15 +325,15 @@ async function newTestsStep(
   if (await candidateMoved(options, input.candidateBefore)) return { unverified: "error" };
   if (options.signal.aborted) return { unverified: "stopped" };
   if (compared?.kind !== "compared") return {};
-  const unproven = unprovenTests(compared.proof);
-  if (unproven.length > 0 && proofTurn === "not_needed" && (compare.canGrantTurn?.() ?? true)) {
+  const { asked, kept } = testsAskedToFail(compared.proof, compare.planned);
+  if (asked.length > 0 && proofTurn === "not_needed" && (compare.canGrantTurn?.() ?? true)) {
     compare.onTurn?.();
-    note(compare.onNote, newTestsTurnLine(unproven.length));
-    return { turn: { type: "custom_message", customType: CHECKS_MESSAGE_TYPE, content: newTestsFeedback(compared.proof), display: false } };
+    note(compare.onNote, newTestsTurnLine(asked.length));
+    return { turn: { type: "custom_message", customType: CHECKS_MESSAGE_TYPE, content: newTestsFeedback(compared.proof, compare.planned), display: false } };
   }
   const record = newTestsRecord(compared.proof, proofTurn);
   if (record !== undefined) { try { compare.onProof?.(compared.proof, compared.cleanReports); } catch { /* a sink that throws never changes the report */ } }
-  if (record?.outcome === "did_not_prove") note(compare.onNote, NEW_TESTS_STILL_UNPROVEN_LINE);
+  if (record?.outcome === "did_not_prove") note(compare.onNote, asked.length > 0 ? NEW_TESTS_STILL_UNPROVEN_LINE : keptTestsLine(kept.length));
   return record === undefined ? {} : { newTests: record };
 }
 

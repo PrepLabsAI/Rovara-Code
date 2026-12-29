@@ -21,6 +21,8 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { readTask } from "../task-flow/reads.js";
 import { commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
+import { keepRowsOf } from "../proof/keep-rows.js";
+import { recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { approvedCodingPlan } from "./plan-input.js";
 import { AUTOFIX_ROUND_ESTIMATE_USD, autofixCapUsd, autofixDayRoom, fitRoundEstimateUsd, readSpend } from "./round-budget.js";
 import { claimTextsOf, readKeptTestRules } from "./test-review-run.js";
@@ -38,9 +40,9 @@ function claimIdOfReviewKey(key: string): string | undefined {
 /**
  * The requirements the independent review said the test does not check, in the plan's order. A requirement is one of them only when EVERY review kept for it ran and failed its first question (`checks`) and none passed:
  * a requirement some check proves, a review that did not run, and a requirement whose test failed for another reason (it does not fail on the old code for the right reason, or it is not a real test) are not a missing case,
- * and a stronger test is not what they need. Pure: a kept answer is read only for the words the requirement has now (`texts`).
+ * and a stronger test is not what they need. Pure: a kept answer is read only for the words the requirement has now (`texts`). `keepIds`: the requirements that keep behaviour, which are asked for another kind of test.
  */
-export function strengthenNeedsOf(reviews: Readonly<Record<string, TestReviewOutcome | undefined>>, texts: ReadonlyMap<string, string>): StrengthenNeed[] {
+export function strengthenNeedsOf(reviews: Readonly<Record<string, TestReviewOutcome | undefined>>, texts: ReadonlyMap<string, string>, keepIds: readonly string[] = []): StrengthenNeed[] {
   const byClaim = new Map<string, TestReviewOutcome[]>();
   for (const [key, outcome] of Object.entries(reviews)) {
     const claimId = claimIdOfReviewKey(key);
@@ -49,7 +51,7 @@ export function strengthenNeedsOf(reviews: Readonly<Record<string, TestReviewOut
   const needs: StrengthenNeed[] = [];
   for (const [claimId, text] of texts) {
     const reason = missingCaseReasonOf(byClaim.get(claimId) ?? []);
-    if (reason !== undefined) needs.push({ claimId, text, reason });
+    if (reason !== undefined) needs.push({ claimId, text, reason, ...(keepIds.includes(claimId) ? { keep: true as const } : {}) });
     if (needs.length >= TEST_STRENGTH_REQUIREMENTS_MAX) break;
   }
   return needs;
@@ -119,7 +121,7 @@ async function roundSkipOf(deps: TaskFlowDeps, task: TaskRecord, input: { workfl
  * Starts the round for the requirements the review named: ONE workflow change (waiting for the merge becomes coding, counted in `fixRounds.tests`), the row that keeps the notes and the workflow before it, the coding run's
  * dispatch row and the milestone, in one commit. `workflow` is the task's workflow now (the caller read it fresh); a commit that loses a race with any other change is a no-op, never an error. Never throws.
  */
-export async function startTestStrengthening(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidateDigest: string; needs: readonly StrengthenNeed[] }): Promise<StrengthenOutcome> {
+export async function startTestStrengthening(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidateDigest: string; needs: readonly StrengthenNeed[]; keepIds?: readonly string[] | undefined }): Promise<StrengthenOutcome> {
   const { workflow, needs } = input;
   try {
     const skip = await roundSkipOf(deps, task, input);
@@ -132,7 +134,7 @@ export async function startTestStrengthening(deps: TaskFlowDeps, task: TaskRecor
       if (error instanceof WorkflowTransitionError) return { started: false, why: "not_waiting" };
       throw error;
     }
-    const kept = testStrengthItem({ orgId: deps.companyId, taskId: task.taskId, revision: next.revision, needs, before: workflow, now: (deps.now?.() ?? new Date()).getTime() });
+    const kept = testStrengthItem({ orgId: deps.companyId, taskId: task.taskId, revision: next.revision, needs, keepIds: input.keepIds, before: workflow, now: (deps.now?.() ?? new Date()).getTime() });
     if (kept === undefined) return { started: false, why: "too_large" };
     const words = `Strengthening ${String(needs.length)} ${plural(needs.length, "test", "tests")} the review said ${plural(needs.length, "does", "do")} not check ${plural(needs.length, "its requirement", "their requirements")}, round 1 of ${String(TEST_STRENGTHEN_ROUNDS_MAX)}.`;
     const milestones = deps.milestones?.items(milestoneOf(deps, task, workflow, at, words), next.revision) ?? [];
@@ -152,7 +154,7 @@ export async function startTestStrengthening(deps: TaskFlowDeps, task: TaskRecor
  * The hook of the verification pass: after the independent reviews of a code are settled, the requirements they said the tests do not check start the one round. Reads the task FRESH (the pass's own writes moved the flow
  * under the snapshot it holds), the kept reviews for exactly this code and the plan's words. Never throws: a read that fails is "no round" and is looked at again on the next pass.
  */
-export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId"> & { workflow?: WorkflowSnapshot | undefined }, input: { workspaceKey: DocumentKey; candidateDigest: string }): Promise<StrengthenOutcome> {
+export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId"> & { workflow?: WorkflowSnapshot | undefined }, input: { workspaceKey: DocumentKey; candidateDigest: string; /** The proof of this code, read only when a round may start: which requirements keep behaviour is then read as the review read it. Absent or unreadable: by the plan alone. */ proof?: (() => Promise<ProofContext | undefined>) | undefined }): Promise<StrengthenOutcome> {
   // Every verification pass of every open pull request comes through here: the snapshot the pass already holds answers "the round is used" without a read.
   if (task.workflow !== undefined && workflowFixRoundsLeft(task.workflow, "tests") <= 0) return { started: false, why: "round_used" };
   try {
@@ -165,8 +167,10 @@ export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<
     const texts = claimTextsOf(plan?.structured);
     if (texts === undefined) return { started: false, why: "no_need" };
     const kept = await readKeptTestRules(deps, input.workspaceKey, input.candidateDigest, undefined, texts);
-    const needs = kept === undefined ? [] : strengthenNeedsOf(kept.reviews, texts);
-    return await startTestStrengthening(deps, fresh, { workflow, candidateDigest: input.candidateDigest, needs });
+    if (kept === undefined || strengthenNeedsOf(kept.reviews, texts).length === 0) return { started: false, why: "no_need" };
+    const proof = await input.proof?.().catch(() => undefined);
+    const keepIds = keepRowsOf({ plan: plan?.structured, testProof: proof?.testProof, recordedCheckIds: recordedCheckIdsOf(workflow) }, input.candidateDigest).ids;
+    return await startTestStrengthening(deps, fresh, { workflow, candidateDigest: input.candidateDigest, needs: strengthenNeedsOf(kept.reviews, texts, keepIds), keepIds });
   } catch (error) {
     log(deps, { event: "build_step.test_strengthening_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return { started: false, why: "stale" };
