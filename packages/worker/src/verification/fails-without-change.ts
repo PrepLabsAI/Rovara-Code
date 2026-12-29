@@ -30,6 +30,7 @@
 // test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves. Review 1213: a side that holds exactly head's
 // files (no code file changed: B when no build file changed either, BH when one did) never credits, since its failure can only be a flake or the environment (`sourceChanged`).
 import { NO_TEST_MATCHED, STACK_ROWS, type RunnerId } from "@agentx/stacks";
+import type { InstalledNames } from "../installed-names.js";
 import type { CheckOutcome, TestProofReason, TestProofVerdict, TestResultStatus } from "@agentx/contracts";
 
 export interface Reading { verdict: TestProofVerdict; reason: TestProofReason }
@@ -72,6 +73,11 @@ export interface CheckFacts {
   newTests: readonly string[] | undefined;
   /** The change edited a build or dependency file (`isBuildFile`). */
   buildChanged: boolean;
+  /**
+   * Deep check 1227: the package names each side has installed after its install (`installed-names.ts`): the candidate's, B's and BH's (when it ran). Absent: the runners keep no such list (a fake, the agent's sandbox), and the check reads as
+   * it always did. `mayAlterTools`: the change edited a build file or a code file, so the installed packages could differ because of it (a list that cannot be read then credits nothing).
+   */
+  installed?: { head: InstalledNames; base: InstalledNames; headBuild?: InstalledNames | undefined; mayAlterTools: boolean; /** Only code files changed (no build file, and no changed file that could alter what is installed): both sides declare the same tools, so two readable lists that differ show a package that moved between two fetches (an unpinned dependency), never the change. */ onlyCode?: boolean } | undefined;
   /**
    * The change edited a file that is neither a test, test support nor a build file (its code). Without one, B (or BH, when a build file changed) holds exactly head's files: a failure there that head did not have is a flake or the
    * environment, never the change, so it never reads "fails without the change" (review 1213 P3).
@@ -174,12 +180,68 @@ const sameAsHead = (value: Reading): Reading => (value.verdict === "proves_chang
 /** B holds exactly head's files: nothing but the test and support files (laid over) and no build or code file changed. */
 const baseIsHead = (facts: CheckFacts): boolean => !facts.sourceChanged && !facts.buildChanged;
 
-/** Whether BH must run: a build file changed, C passed, and B's answer is a load failure (BH tells the change's code from its build files). */
-export const needsHeadBuild = (facts: CheckFacts): boolean => facts.buildChanged && controlOf(facts) === "passed" && loadClass(facts);
+/**
+ * Whether BH must run: a build file changed, and either C passed and B's answer is a load failure (BH tells the change's code from its build files), or B's own reading credits the change while a code file changed too
+ * (`buildGuarded`: the same tools on both sides, deep check 1227).
+ */
+export const needsHeadBuild = (facts: CheckFacts): boolean => facts.buildChanged && (controlOf(facts) === "passed" && loadClass(facts) || creditsBeforeGuard(facts));
+
+// ---- Deep check 1227: a test counts as failed before only when both sides had the same test tools
+//
+// A build or dependency file the change edited can bring a TOOL a new test needs (a pytest plugin in tox.ini, a test library in a requirements file, a test extra or group in pyproject.toml). The original code's side does not have it, so the new test
+// fails there for a missing tool, and B's reading was "fails without the change" although nothing the change's code did is in it. With a build file AND a code file changed, a credit from B therefore stands only when BH (the original source with the
+// change's test AND build files, so the same tools as head) fails too: then the code is the difference. A BH that passes reads "passes without the change"; a BH that did not run, or that names nothing about the test, is never a credit.
+
+/** Whether a credit from B must be confirmed by BH: the change edited a build file and a code file. */
+const buildGuarded = (facts: CheckFacts): boolean => facts.buildChanged && facts.sourceChanged;
+
+/** Whether B alone credits the check or one of its tests while BH is needed to confirm it (BH may not have run yet: the readings then are B's own). */
+function creditsBeforeGuard(facts: CheckFacts): boolean {
+  if (!buildGuarded(facts)) return false;
+  return checkReading(facts).verdict === "proves_change" || (perTestMode(facts) && facts.newTests!.some((id) => testReading(facts, id).verdict === "proves_change"));
+}
+
+/**
+ * Whether the side that gave the credit lacks a package the candidate has: the original code's side (B) or, when a build file and a code file changed, BH (the guard run). A test that fails where a package is missing fails for the
+ * package, not for the code, so such a credit is never given (with or without a code change; the change's files need not be recognised: the two sides are asked what they have). A list that cannot be read credits nothing when the change could have altered
+ * the packages. Versions are not compared, and the project's own package is not in a list. When only code files changed, two readable lists are not compared at all (drift, see `onlyCode`).
+ */
+function toolsLack(facts: CheckFacts, side: "base" | "headBuild"): boolean {
+  const lists = facts.installed;
+  if (lists === undefined) return false;
+  const credit = side === "headBuild" ? lists.headBuild : lists.base;
+  if (credit === undefined) return false;
+  if (lists.head.state === "unreadable" || credit.state === "unreadable") return lists.mayAlterTools;
+  // Only code changed: both sides declare the same tools, so a readable difference is drift (an unpinned dependency fetched again, a release between two rounds), never the change; a tool that could not be installed on one side is refused by the round itself (`recordToolsOf`).
+  if (lists.onlyCode === true) return false;
+  const have = new Set(credit.names);
+  return lists.head.names.some((name) => !have.has(name));
+}
+
+/** B's credit for the whole check, confirmed by BH when a build file and a code file changed. Any other reading is B's. */
+function guardedCheck(facts: CheckFacts, value: Reading): Reading {
+  if (value.verdict !== "proves_change") return value;
+  if (!buildGuarded(facts)) return toolsLack(facts, "base") ? UNRECOGNIZED_ON_OLD : value;
+  const fromHeadBuild = headBuildCheck(facts.headBuild, facts.newTests !== undefined);
+  if (fromHeadBuild.verdict !== "proves_change") return fromHeadBuild;
+  return toolsLack(facts, "headBuild") ? UNRECOGNIZED_ON_OLD : value;
+}
+
+/** B's credit for one test, confirmed by BH's reading of the same test (no BH, or a BH that names nothing about the test, never confirms). */
+function guardedTest(facts: CheckFacts, id: string, value: Reading): Reading {
+  if (value.verdict !== "proves_change") return value;
+  if (!buildGuarded(facts)) return toolsLack(facts, "base") ? UNRECOGNIZED_ON_OLD : value;
+  const run = facts.headBuild;
+  if (run === undefined) return UNRECOGNIZED_ON_OLD;
+  const own = run.tests.kind === "none" ? undefined : testClassOf(run, id);
+  const fromHeadBuild = own === undefined ? headBuildWithoutReport(run) : own.kind === "settled" ? own.reading : NEEDS_CHANGE_TO_LOAD;
+  if (fromHeadBuild.verdict !== "proves_change") return fromHeadBuild;
+  return toolsLack(facts, "headBuild") ? UNRECOGNIZED_ON_OLD : value;
+}
 
 /** The whole check's reading (also what stands for its tests when there are too many to list). */
 export function decideCheck(facts: CheckFacts): Reading {
-  const value = checkReading(facts);
+  const value = guardedCheck(facts, checkReading(facts));
   return baseIsHead(facts) ? sameAsHead(value) : value;
 }
 
@@ -240,7 +302,7 @@ function headBuildCheck(run: SideRun | undefined, headReported: boolean): Readin
 
 /** One new test's reading (per-test mode only). */
 export function decideTest(facts: CheckFacts, id: string): Reading {
-  const value = testReading(facts, id);
+  const value = guardedTest(facts, id, testReading(facts, id));
   return baseIsHead(facts) ? sameAsHead(value) : value;
 }
 
@@ -329,6 +391,7 @@ export function headBuildReplacesBase(facts: CheckFacts): boolean {
 export function headBuildAsBase(facts: CheckFacts, run: SideRun, newTests: readonly string[] | undefined): CheckFacts {
   return {
     base: run, newTests, buildChanged: false, sourceChanged: facts.sourceChanged,
+    ...(facts.installed === undefined ? {} : { installed: { head: facts.installed.head, base: facts.installed.headBuild ?? { state: "unreadable" }, mayAlterTools: facts.installed.mayAlterTools } }),
     ...(facts.testFilesOnlyAdded === undefined ? {} : { testFilesOnlyAdded: facts.testFilesOnlyAdded }), ...(facts.headPassed === undefined ? {} : { headPassed: facts.headPassed }),
   };
 }
@@ -356,8 +419,15 @@ const GO_VENDOR_LIST = "vendor/modules.txt";
 export function isBuildFile(path: string): boolean {
   const name = path.split("/").at(-1) ?? "";
   if (GO_RESOLUTION.test(name) || path === GO_VENDOR_LIST || path.endsWith(`/${GO_VENDOR_LIST}`)) return true;
-  return STACK_BUILD_FILES.some((file) => (file.includes("/") ? path === file || path.endsWith(`/${file}`) : name === file)) || STACK_BUILD_PATTERNS.some((pattern) => pattern.test(name)) || RUNNER_SETTINGS.test(name);
+  return STACK_BUILD_FILES.some((file) => (file.includes("/") ? path === file || path.endsWith(`/${file}`) : name === file)) || STACK_BUILD_PATTERNS.some((pattern) => pattern.test(name)) || RUNNER_SETTINGS.test(name) || REQUIREMENTS_FILE.test(path);
 }
+
+/**
+ * Deep check 1227: every Python requirements file the test-tool reader accepts (`requirements-test.txt`, `test-requirements.txt`, `requirements/test.txt`, `tests/requirements.txt`, ...) and the dev requirements Get ready installs
+ * (`requirements-dev.txt`): the tools of the tests are declared there, so the change editing one edits the tools the original code's side has. A superset is only one more run. The files `tox.ini` names with `-r` are named by
+ * `changedTestFiles` (it reads tox.ini).
+ */
+const REQUIREMENTS_FILE = /(?:^|\/)(?:[\w.-]*requirements[\w.-]*\.txt|requirements\/[\w.-]+\.txt|(?:[\w.-]*[_.-])?(?:reqs?|deps|dependencies|constraints)(?:[_.-][\w.-]*)?\.(?:txt|in)|(?:reqs?|deps|dependencies|constraints)\/[\w.-]+\.(?:txt|in)|[\w.-]*requirements[\w.-]*\.in)$/u;
 
 /**
  * Test support the change's tests may need that is not on the test-path list: pytest's `conftest.py`, mock and fixture folders, test utilities and the runners' setup files. Laid over the original code with the test files (B and BH),

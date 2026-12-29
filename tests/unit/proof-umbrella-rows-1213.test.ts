@@ -57,7 +57,7 @@ describe("a requirement with parts reads from its parts", () => {
     const links = { "1": [OLD], "1.1": [OK], "1.2": [LEN], "2": [OLD], "2.1": [OK] };
     const built = rows(links, [item(OK, "proves_change", "assertion_failed_on_old"), item(LEN, "proves_change", "assertion_failed_on_old")]);
     expect(built.map((row) => [row.claimId, row.result])).toEqual([["1", "proven"], ["1.1", "proven"], ["1.2", "proven"], ["2", "proven"], ["2.1", "proven"]]);
-    for (const row of built) expect(row.ruleVerdict?.words ?? "").not.toContain("not added or changed");
+    for (const row of built) expect(row.ruleVerdict?.words ?? "").not.toContain("none of the tests the change added or changed");
   });
 
   // Kills: the parent reading Proven (or "no test") when one part is not proven: it reads the weakest part.
@@ -65,7 +65,7 @@ describe("a requirement with parts reads from its parts", () => {
     const links = { "1": [OLD], "1.1": [OK], "1.2": [LEN], "2": [OLD], "2.1": [OK] };
     const built = rows(links, [item(OK, "proves_change", "assertion_failed_on_old"), item(LEN, "does_not_prove", "passed_on_old")]);
     expect(ruleOf(built)).toEqual([["1", "passed", "test_passes_without_change"], ["1.1", "proven", "test_failed_before_passes_now"], ["1.2", "passed", "test_passes_without_change"], ["2", "proven", "test_failed_before_passes_now"], ["2.1", "proven", "test_failed_before_passes_now"]]);
-    expect(built[0]!.ruleVerdict!.words).not.toContain("not added or changed");
+    expect(built[0]!.ruleVerdict!.words).not.toContain("none of the tests the change added or changed");
   });
 
   // Kills: a leaf's own "not added or changed" being rewritten: only a requirement WITH parts reads from them.

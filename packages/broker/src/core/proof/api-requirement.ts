@@ -1,7 +1,7 @@
 // OP-RULES 1227 (owner C, E2): the screen rule (T4 and T5, `test-requirement-proof.ts` `visualVerdict`: a test must name what the requirement names, on a page, be about the change by importing a source file the change touched, and hold a
 // positive expectation) is not applied to a requirement that is a CALL: "A caller of GET /api/echo?text=hello gets 200 with the text and its character count" counted as a screen because the plain word "text" and the path are in the screen
 // word lists, and a test of a call never has a screen query. The lift is narrow, and every part must hold:
-//   1. the sentence's SUBJECT is the call: "GET /path ...", or "a caller / call / request of|to [GET] /path ..." (the path starts the call; a status code or an endpoint word alone is no signal);
+//   1. the sentence's SUBJECT is the call: "GET /path ...", "a caller / call / request of|to [GET] /path ...", or "Calling|Requesting GET /path ..." (the path starts the call; a status code or an endpoint word alone is no signal);
 //   2. no page word in the requirement (a page, a screen, "shows", "sees", a button, a browser, a README ...); in the plan's sentence of how it is proved, a page word keeps the screen rule too, but "route" and "url" are allowed there
 //      (a test "calls the echo route");
 //   3. no changed test looks at a screen (a DOM or browser query or expectation: `UI_TEST_API`); and
@@ -17,8 +17,11 @@ import { UI_TEST_API, isVisualRequirement } from "@agentx/contracts";
  * browser and of a document (a README names an endpoint without being about the call). A test of this file holds the two lists to it word by word.
  */
 const PAGE_WORD = /\b(?:pages?|screens?|routes?|urls?|dashboards?|buttons?|banners?|badges?|menus?|dialogs?|modals?|icons?|tooltips?|toolbars?|sidebars?|navbars?|ui|user interface|see|sees|seen|show|shows|shown|display|displays|displayed|visible|appear|appears|render|renders|labels?|links?|columns?|headings?|tabs?|html|css|dom|browsers?|forms?|inputs?|toasts?|popups?|click(?:s|ed|ing)?|tap(?:s|ped)?|hover|navigates?|scrolls?|screenshots?|pictures?|images?|readme|docs?|documentation|guide|changelog|comments?|docstrings?)\b|\.mdx?\b/iu;
-/** The requirement's own subject is the call: "GET /x ...", or "a caller / call / request of|to [GET] /x (or /api/x) ...". The path is the first group. */
-const CALL_SUBJECT = /^\s*(?:(?:[Aa]n?|[Tt]he|[Aa]ny|[Ee]very|[Ee]ach)\s+)?(?:(?:[Cc]allers?|[Cc]lients?|[Cc]alls?|[Rr]equests?)\s+(?:of|to|for)\s+(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?|(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)(\/[\w\-.~%/]*[\w-])/u;
+/**
+ * The requirement's own subject is the call: "GET /x ...", "a caller / call / request of|to [GET] /x (or /api/x) ...", or (OP-RULES2 1228, owner approved) an opening "Calling GET /x ..." / "Requesting GET /x ..." (there the method is required,
+ * and no word stands before the opening). The path is the first group.
+ */
+const CALL_SUBJECT = /^\s*(?:(?:[Cc]alling|[Rr]equesting)\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+|(?:(?:[Aa]n?|[Tt]he|[Aa]ny|[Ee]very|[Ee]ach)\s+)?(?:(?:[Cc]allers?|[Cc]lients?|[Cc]alls?|[Rr]equests?)\s+(?:of|to|for)\s+(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?|(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+))(\/[\w\-.~%/]*[\w-])/u;
 /** In the plan's sentence of proof a route or a URL is what the test calls, not a page. */
 const ROUTE_WORDS = /\b(?:routes?|urls?)\b/giu;
 

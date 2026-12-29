@@ -119,7 +119,7 @@ function scriptRunnerLeftEmpty(runner: RunnerId, executable: string, before: rea
 // when the change edited or deleted any old test file a test is kept only when its id names a test file of head's tree that the change did not touch (a test whose id names no file, a Go package, a JUnit class, is then left out).
 
 /** One run's report as the control reading takes it (a `CommandRunReport` that was read). */
-export interface ReadReport { digest: string; truncated: boolean; totals: { passed: number; failed: number; skipped: number; error: number }; tests: ReadonlyArray<{ id: string; status: "passed" | "failed" | "skipped" | "error" }> }
+export interface ReadReport { digest: string; truncated: boolean; /** Where the report was read from (`CommandRunReport.source`). */ source?: string | undefined; totals: { passed: number; failed: number; skipped: number; error: number }; tests: ReadonlyArray<{ id: string; status: "passed" | "failed" | "skipped" | "error" }> }
 
 export interface ControlRunInput {
   checkId: string;
@@ -181,12 +181,19 @@ export function untouchedTest(id: string, input: Pick<ControlRunInput, "touchedT
 
 type TestsState = TestProofControlRun["tests"];
 
+/**
+ * Whether C's report is C's own and not head's very bytes. Equal digests say the runner wrote nothing of its own (C's file is head's). A Gradle or Maven report is the exception: its digest covers only what the build folder said (class,
+ * test name, status), so a check that passes the same tests in C and in H has equal digests; that report is proven fresh by the folder snapshot taken before the run (`readBuildFolders`: a folder holding a file the run did not write is
+ * `stale_files`, no report at all). Only when BOTH sides were read that way (`default_folder`) is the digest test skipped; a flagged report (pytest, vitest, jest, dotnet, go, ...) or one of unknown source keeps it.
+ */
+const ownReport = (control: ReadReport, head: ReadReport): boolean => control.digest !== head.digest || (control.source === "default_folder" && head.source === "default_folder");
+
 /** Why C's and H's lists cannot be read, or the lists. */
 function listsOf(input: ControlRunInput): { state: Exclude<TestsState, "read"> } | { state: "read"; controlPassed: string[]; controlFailed: string[]; headPassed: string[]; headFailed: string[] } {
   if (!input.trusted) return { state: "not_trusted" };
   if (input.head === undefined) return { state: "no_head_report" };
   const control = input.control;
-  if (control === undefined || control === "none" || control.digest === input.head.digest) return { state: "no_control_report" };
+  if (control === undefined || control === "none" || !ownReport(control, input.head)) return { state: "no_control_report" };
   const controlPassed = listedAll(control, ["passed"]);
   const controlFailed = listedAll(control, ["failed", "error"]);
   const headPassed = listedAll(input.head, ["passed"]);

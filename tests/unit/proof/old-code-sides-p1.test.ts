@@ -4,9 +4,11 @@
 import { rm } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { TestProofSchema, TestProofWriteSchema, type CommandRun, type ProjectCommand, type TestProof } from "../../../packages/contracts/src/index.js";
-import { decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, LOAD_FAILURE_ON_OLD, PASSED_ON_OLD, UNRECOGNIZED_ON_OLD, type CheckFacts, type SideRun } from "../../../packages/worker/src/verification/fails-without-change.js";
+import { decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, needsHeadBuild, LOAD_FAILURE_ON_OLD, PASSED_ON_OLD, UNRECOGNIZED_ON_OLD, type CheckFacts, type SideRun } from "../../../packages/worker/src/verification/fails-without-change.js";
 import { changesOldTests, controlRunOf, untouchedTest, type ControlRunInput, type ReadReport } from "../../../packages/worker/src/verification/old-code-control.js";
 import { runTestProof, serializeTestProof } from "../../../packages/worker/src/verification/test-proof.js";
+import { gitOriginalCode } from "../../../packages/worker/src/verification/original-code.js";
+import type { InstalledNames } from "../../../packages/worker/src/installed-names.js";
 import { sidesRunner } from "../../support/old-code-sides-fake.js";
 import { passedEntry, repositoryWithCandidate } from "../../support/test-proof-fixture.js";
 
@@ -149,8 +151,14 @@ describe("BH replaces B when the check needs the change's build files", () => {
 
   it("per test, BH replaces B only when every reading is 'could not run'", () => {
     const perTest = l2Facts({ newTests: ["t::a", "t::b"], base: side({ text: LOAD_FAILURE_ON_OLD, tests: { kind: "read", statuses: new Map([["t::a", "failed"]]), complete: true, failedOutside: false } }) });
-    expect(decideTest(perTest, "t::a").verdict).toBe("proves_change");
-    expect(headBuildReplacesBase(perTest)).toBe(false);
+    // Deep check 1227: B's credit for "t::a" is confirmed by BH (the same tools as head) or it is none: with no BH it is "could not run" (and BH is wanted). The test still reads as B's credit once BH confirms it.
+    expect(decideTest(perTest, "t::a").verdict).toBe("could_not_run_on_old");
+    expect(needsHeadBuild(perTest)).toBe(true);
+    // With no confirmed credit every reading is "could not run", so BH (the same tools as head) is the one that is read in B's place.
+    expect(headBuildReplacesBase(perTest)).toBe(true);
+    // A reading B still holds that is not "could not run" keeps B: a test that PASSED in B stays B's.
+    const mixed = l2Facts({ newTests: ["t::a", "t::b"], base: side({ text: LOAD_FAILURE_ON_OLD, tests: { kind: "read", statuses: new Map([["t::a", "failed"], ["t::b", "passed"]]), complete: true, failedOutside: false } }) });
+    expect(headBuildReplacesBase(mixed)).toBe(false);
   });
 
   // PROPERTY: BH with no code change never credits (it holds head's files); with a code change, its credit needs a test that ran and failed there or a missing name the change added, never a load failure alone or an unclear run.
@@ -181,10 +189,22 @@ describe("BH replaces B when the check needs the change's build files", () => {
 
 const NODE_ALL: ProjectCommand = { cwd: ".", executable: "node", args: ["--test"], timeoutSeconds: 60 };
 
-async function prove(start: Record<string, string>, change: Record<string, string | null>, command: ProjectCommand, extra: Partial<Parameters<typeof runTestProof>[0]> = {}, ids: "file" | "bare" = "file"): Promise<{ proof: TestProof; calls: string[] }> {
+type Phase = "head" | "B" | "C" | "BH";
+async function prove(start: Record<string, string>, change: Record<string, string | null>, command: ProjectCommand, extra: Partial<Parameters<typeof runTestProof>[0]> = {}, ids: "file" | "bare" = "file", installed?: (phase: Phase) => InstalledNames): Promise<{ proof: TestProof; calls: string[] }> {
   const made = await repositoryWithCandidate(start, change);
   try {
     const runners = sidesRunner(made.directory, { ids });
+    // Deep check 1227: the package lists of the side the runners are on (by what is laid over the original code: nothing is C, the tests B, the tests and a build file BH).
+    let phase: Phase = "head";
+    if (installed !== undefined) {
+      runners.installedNames = async () => installed(phase);
+      extra = { ...extra, originalCode: (repositories) => {
+        const inner = gitOriginalCode(repositories);
+        const overlay = repositories[0]!.overlay ?? [];
+        const here: Phase = overlay.length === 0 ? "C" : overlay.some((path) => path === "package.json") ? "BH" : "B";
+        return { run: async <R>(work: () => Promise<R>): Promise<R> => { phase = here; try { return await inner.run(work); } finally { phase = "head"; } } };
+      }, ...extra };
+    }
     const head = await runners.runProjectCommand(command, new AbortController().signal);
     expect(head.exitCode).toBe(0);
     const headRow: CommandRun = { checkId: "readiness:0", side: "head", exitCode: 0, report: runners.lastReport() ?? { state: "none", reason: "no_runner_report" } };
@@ -268,6 +288,32 @@ describe("runTestProof: BH in B's place (L2, a task the change adds to its build
     const { proof } = await prove(start, same, command);
     expect(proof.readOnHeadBuild).toEqual(["readiness:0"]);
     for (const item of proof.items) expect(item.verdict).not.toBe("proves_change");
+  });
+
+  it("package lists: BH read in B's place counts its OWN list. The same lists keep the credit; a BH whose list cannot be read, or that lacks a package the candidate has, never credits (B's list is not used for it)", async () => {
+    const names = (...list: string[]): InstalledNames => ({ state: "read", names: list });
+    const lists = (byPhase: Partial<Record<Phase, InstalledNames | "throws">>) => (phase: Phase): InstalledNames => { const found = byPhase[phase] ?? names("a"); if (found === "throws") throw new Error("no list"); return found; };
+    const verdicts = async (installed: (phase: Phase) => InstalledNames) => (await prove(start, addTask("initials=2\n"), command, {}, "file", installed)).proof.items.filter((item) => item.test === "tests/initials.test.js::initialsAB").map((item) => item.verdict);
+    expect(await verdicts(lists({}))).toEqual(["proves_change"]);
+    // B's list is fine and equal to the candidate's; only BH's cannot be read.
+    expect(await verdicts(lists({ BH: "throws" }))).not.toContain("proves_change");
+    // BH lacks a package the candidate has (B's list would have said otherwise).
+    expect(await verdicts(lists({ head: names("a", "b"), B: names("a", "b"), BH: names("a") }))).not.toContain("proves_change");
+  });
+
+  it("drift: when only code files changed (no build file) two readable lists that differ are not compared; any other changed file keeps the comparison", async () => {
+    const scripts = JSON.stringify({ scripts: { "check-initials": "node --test tests/initials.test.js" } });
+    const first = { "src/code.js": "initials=0\n", "package.json": scripts, "tests/old.test.js": "T old initials 0\n" };
+    const test = { "tests/initials.test.js": "T initialsAB initials 2\n" };
+    const names = (...list: string[]): InstalledNames => ({ state: "read", names: list });
+    const drifted = (phase: Phase): InstalledNames => (phase === "head" ? names("a", "b") : names("a"));
+    const verdicts = async (change: Record<string, string>, installed: (phase: Phase) => InstalledNames) => (await prove(first, { ...change, ...test }, command, {}, "file", installed)).proof.items.filter((item) => item.test === "tests/initials.test.js::initialsAB").map((item) => item.verdict);
+    // Only a code file: the lists drifted (a new name on the candidate's side), the credit stands.
+    expect(await verdicts({ "src/code.js": "initials=2\n" }, drifted)).toEqual(["proves_change"]);
+    // A code file and a file that could alter what is installed (no build-file name, not a known code kind): the comparison stands, so the lists decide.
+    expect(await verdicts({ "src/code.js": "initials=2\n", "src/extra.cfg": "x=1\n" }, drifted)).not.toContain("proves_change");
+    // An unreadable list still credits nothing with only code changed.
+    expect(await verdicts({ "src/code.js": "initials=2\n" }, (phase) => (phase === "B" ? { state: "unreadable" } : names("a")))).not.toContain("proves_change");
   });
 
   it("with no code change at all, BH is never run in B's place and nothing proves", async () => {

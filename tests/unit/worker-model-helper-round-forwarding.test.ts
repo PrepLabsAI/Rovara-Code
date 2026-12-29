@@ -31,6 +31,7 @@ function populatedFake(): Required<CheckRunners> {
     endRound: method(),
     markEntries: method(),
     sandboxName: method(),
+    installedNames: method(),
   };
 }
 

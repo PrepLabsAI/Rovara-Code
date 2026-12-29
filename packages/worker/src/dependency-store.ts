@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, isShareablePackageEcosystem, type ProjectCommand } from "@agentx/contracts";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
+import { sharedRequirementsText, testToolsOf, type TestTools, type TestToolsInfo } from "./dependency-test-tools.js";
 import { inspectRepository } from "./private-install-plan.js";
 import { npmrcVariableNames, privateLibrariesOf, type PrivateLibrary } from "./private-libraries.js";
 
@@ -52,9 +53,10 @@ interface Recipe {
   steering?: readonly string[];
   /** The recipe is planned only for a repository that has one of its lockfiles (uv and Poetry: a project file alone does not say which tool installs it). */
   requiresLock?: true;
-  prefetch(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
+  /** `tools`: the test tools the repository declares (Python recipes only: dependency-test-tools.ts), whose soft steps come after the recipe's own. */
+  prefetch(pinned: boolean, tools?: TestTools): ReadonlyArray<{ executable: string; args: readonly string[] }>;
   /** The install line of a round, offline from the data. Empty when the project's own commands read the data directly (Go, cargo, Maven). */
-  install(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
+  install(pinned: boolean, tools?: TestTools): ReadonlyArray<{ executable: string; args: readonly string[] }>;
 }
 
 const cacheFolder = (name: string): string => join(SANDBOX_CACHE_DIRECTORY, name);
@@ -200,20 +202,20 @@ const RECIPES: readonly Recipe[] = [
     prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, PNPM_PREFETCH_SCRIPT] }],
     install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, PNPM_INSTALL_SCRIPT] }] },
   { ecosystem: "pip", lockfiles: ["requirements.txt"], manifests: ["requirements.txt"], data: ["wheels"], words: "Python packages", steering: ["setup.py", "setup.cfg", "pyproject.toml"],
-    prefetch: () => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }],
-    install: () => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }] },
+    prefetch: (_pinned, tools) => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }, ...(tools?.prefetch ?? [])],
+    install: (_pinned, tools) => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }, ...(tools?.install ?? [])] },
   // PYTHON PROJECT ENVIRONMENTS (fix 5, 14 Dec retest: "pytest isn't installed", R2/R4/S4/W3): a project's own virtual environment `.venv` in the clean round, for uv, Poetry and pyproject-only projects, from the same store. ONE Python recipe per repository
   // (`chosenPythonOf`: uv.lock, poetry.lock, requirements.txt, then a `[project]` table), as Get ready chooses. All three install with `uv` (the image has it), which keeps what it downloaded in `UV_CACHE_DIR` (`.agentx-cache/uv-cache`, home-cache.ts)
   // and installs again from there with `--offline`; the project's own build backend runs in the prefetch, so an entry is ONE COMMIT's alone (`entryScope`).
   { ecosystem: "uv", lockfiles: ["uv.lock"], manifests: ["pyproject.toml"], requiresLock: true, data: ["uv-cache"], words: "Python packages (uv)", steering: ["uv.toml", "setup.py", "setup.cfg"],
-    prefetch: () => [{ executable: "uv", args: ["sync", "--frozen"] }],
-    install: () => [{ executable: "uv", args: ["sync", "--frozen", "--offline"] }] },
+    prefetch: (_pinned, tools) => [{ executable: "uv", args: ["sync", "--frozen"] }, ...(tools?.prefetch ?? [])],
+    install: (_pinned, tools) => [{ executable: "uv", args: ["sync", "--frozen", "--offline"] }, ...(tools?.install ?? [])] },
   { ecosystem: "poetry", lockfiles: ["poetry.lock"], manifests: ["pyproject.toml"], requiresLock: true, data: ["uv-cache", "poetry-frozen"], words: "Python packages (Poetry)", steering: ["poetry.toml", "setup.py", "setup.cfg"],
     prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, POETRY_PREFETCH_SCRIPT] }],
     install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, POETRY_INSTALL_SCRIPT] }] },
   { ecosystem: "pyproject", lockfiles: [], manifests: ["pyproject.toml"], data: ["uv-cache"], words: "Python packages (pyproject)", steering: ["uv.toml", "setup.py", "setup.cfg"],
-    prefetch: () => [{ executable: "uv", args: ["sync"] }],
-    install: () => [{ executable: "uv", args: ["sync", "--offline"] }] },
+    prefetch: (_pinned, tools) => [{ executable: "uv", args: ["sync"] }, ...(tools?.prefetch ?? [])],
+    install: (_pinned, tools) => [{ executable: "uv", args: ["sync", "--offline"] }, ...(tools?.install ?? [])] },
   { ecosystem: "composer", lockfiles: ["composer.lock"], manifests: ["composer.json"], data: ["composer"], words: "PHP packages", steering: ["auth.json"],
     prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, COMPOSER_PREFETCH_SCRIPT] }],
     install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, COMPOSER_INSTALL_SCRIPT] }] },
@@ -260,6 +262,10 @@ export interface DependencyPlan {
    * line, composer, go, cargo, maven) and no `auth.json` among its key files (Composer's credentials file: whatever it let the prefetch fetch stays on this machine).
    */
   shareable: boolean;
+  /** Deep check 1227: the command that lists what the plan's install left installed (the folder it ran in, then the packages as JSON: `installed-names.ts`), run after the install steps. Absent: the plan installs no Python packages. */
+  freeze?: ProjectCommand;
+  /** Deep check 1227: the test tools the plan's steps put in (names only, for the round's note and for the comparison of its two sides). Absent: the project declares none. */
+  tools?: TestToolsInfo;
 }
 
 export interface DependencyPlanResult {
@@ -273,8 +279,6 @@ export interface DependencyPlanResult {
 /** A proof round's prefetch holds no company package token (the broker's exchange serves a preparation only), so a repository that installs from a private registry cannot get a clean copy of its dependencies. */
 export const PRIVATE_REGISTRY_REFUSAL = "needs a private registry Rovara has no token for in a clean proof round";
 
-/** A requirements line that is not a plain index requirement: a local folder or file, an editable, a URL or VCS address, or another requirements or constraints file. Its content is not in the key, so the entry is this commit's own. */
-const PIP_LOCAL_LINE = /^\s*(?:-e\b|--editable\b|-r\b|--requirement\b|-c\b|--constraint\b|-f\b|--find-links\b|\.|\/|~|file:|[a-z][a-z0-9+.-]*:\/\/|[a-z0-9+.-]+\+[a-z]+:)/iu;
 const POM_WALK_MAX_FOLDERS = 5_000;
 
 /** Every `pom.xml` below `folder` (a multi-module build's modules can add build extensions), relative paths in a fixed order. Never follows a link; skips `.git`. */
@@ -320,6 +324,12 @@ async function readKeyFile(path: string): Promise<Buffer | undefined> {
   return readFile(path).catch(() => undefined);
 }
 
+/** The list of what a Python plan's environment holds (run in the plan's folder, after the install). The folder first, so the project's own editable install can be told from any other. */
+const UV_LIST = "pwd -P; uv pip list --python .venv/bin/python --offline --format json";
+const PIP_LIST = "pwd -P; .venv/bin/pip list --disable-pip-version-check --format json";
+const FREEZE_SCRIPTS: Partial<Record<Ecosystem, string>> = { uv: UV_LIST, pyproject: UV_LIST, poetry: UV_LIST, pip: PIP_LIST };
+const FREEZE_SECONDS = 2 * 60;
+
 const commandOf = (repoPath: string, step: { executable: string; args: readonly string[] }, seconds: number, env?: Record<string, string>): ProjectCommand => ({
   cwd: repoPath, executable: step.executable, args: [...step.args], timeoutSeconds: seconds, ...(env === undefined ? {} : { env }),
 });
@@ -328,7 +338,7 @@ const commandOf = (repoPath: string, step: { executable: string; args: readonly 
  * What makes a store entry this round's alone: a plan with private libraries (its entry holds their data), or a pip requirements file that points at the repository's own files or a URL (the prefetch can run that code), which is this commit's alone.
  * Undefined: the entry is shared by every lockfile with the same files.
  */
-function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockBytes: Buffer | undefined, commit: string | undefined): string | undefined {
+function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockBytes: Buffer | undefined, commit: string | undefined, testToolsLocal = false): string | undefined {
   if (hasPrivateLibraries) return randomUUID();
   // Gradle's prefetch RUNS the project's build logic with the network (its scripts, but also buildSrc's and an included build's Java/Kotlin sources, an in-project annotation processor, the test sources testClasses compiles), and that code
   // can write anything into modules-2. No file list can key all of it, so an entry is ONE COMMIT's alone: the candidate's build logic never fills the entry the original code's side (or another task) reads, whatever files it left alone.
@@ -340,7 +350,7 @@ function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockByte
   // pnpm too: `pnpm fetch` loads the project's pnpmfile hooks (`.pnpmfile.cjs`, or the file `.npmrc`/pnpm-workspace.yaml names), which can require any of the checkout's files, and the entry now carries the pnpm that the offline line RUNS
   // (`corepack`). A candidate's hooks must never fill the entry the original code's side, or another task, runs.
   if (ecosystem === "pnpm") return commit ?? randomUUID();
-  const local = ecosystem === "pip" && lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")));
+  const local = ecosystem === "pip" && ((lockBytes !== undefined && !sharedRequirementsText(lockBytes.toString("utf8"))) || testToolsLocal);
   return local ? commit ?? randomUUID() : undefined;
 }
 
@@ -444,37 +454,48 @@ async function recipeManifests(folder: string, recipe: Recipe, lock: KeyFile | u
   return manifests;
 }
 
-interface PlanInput { input: { repoPath: string; image: string; commit?: string; prefetchSeconds?: number }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> } }
+interface PlanInput { input: { repoPath: string; image: string; commit?: string; pythonScope?: string; prefetchSeconds?: number }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> }; tools?: TestTools | undefined }
 
 /** One recipe's plan: its key over every file it reads, the prefetch and the install. */
-function planOf({ input, recipe, lock, manifests, pins, privates }: PlanInput): DependencyPlan {
+function planOf({ input, recipe, lock, manifests, pins, privates, tools }: PlanInput): DependencyPlan {
   // A requirements line that points at the repository's own files (or a URL) can run that code in the prefetch: the entry is then this commit's alone.
   const ownLibraries = recipe.ecosystem === "npm" ? privates.libraries : [];
   const libraryEnv = ownLibraries.length > 0 ? privates.emptyVariables : undefined;
-  const scope = entryScope(recipe.ecosystem, ownLibraries.length > 0, lock?.bytes, input.commit);
+  // The guard run (old code plus the change's build files) names its own scope for the Python stacks: a requirements file that includes another, or dependencies the project reads from a file its pyproject does not hold, are not in the key, so the original commit's entry would stand for it.
+  const commit = PYTHON.has(recipe.ecosystem) && input.pythonScope !== undefined ? input.pythonScope : input.commit;
+  const scope = entryScope(recipe.ecosystem, ownLibraries.length > 0, lock?.bytes, commit, tools?.localLines === true);
   // Pinned only by a lockfile (pip's `requirements.txt` counts: it is the one file pip reads). Maven has none: what the pom does not pin (plugins, ranges) floats, and the notes say so.
   const pinned = lock !== undefined;
-  const files = [...(lock === undefined ? [] : [{ path: lock.name, bytes: lock.bytes }]), ...manifests, ...pins]
+  const files = [...(lock === undefined ? [] : [{ path: lock.name, bytes: lock.bytes }]), ...manifests, ...(tools?.keyFiles ?? []), ...pins]
     .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index)
     .map((file) => ({ path: file.path, sha256: createHash("sha256").update(file.bytes).digest("hex") }))
     .sort((a, b) => a.path.localeCompare(b.path));
-  const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }) })).digest("hex").slice(0, 32);
+  // The test tools' own steps are in the key, so an entry made before they existed (or by other steps) is never read as holding them; a plan with no tools keeps its key.
+  const toolSteps = tools === undefined ? undefined : [...tools.prefetch, ...tools.install].map((step) => [step.executable, ...step.args]);
+  const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }), ...(toolSteps === undefined ? {} : { toolSteps }) })).digest("hex").slice(0, 32);
   const shareable = scope === undefined && isShareablePackageEcosystem(recipe.ecosystem) && !files.some((file) => basename(file.path) === "auth.json");
   return {
     ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files, shareable,
-    prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, input.prefetchSeconds ?? PREFETCH_SECONDS, libraryEnv)),
-    install: recipe.install(pinned).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
+    prefetch: recipe.prefetch(pinned, tools).map((step) => commandOf(input.repoPath, step, input.prefetchSeconds ?? PREFETCH_SECONDS, libraryEnv)),
+    install: recipe.install(pinned, tools).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
     data: recipe.data, words: recipe.words,
+    ...(FREEZE_SCRIPTS[recipe.ecosystem] === undefined ? {} : { freeze: commandOf(input.repoPath, { executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, FREEZE_SCRIPTS[recipe.ecosystem]!] }, FREEZE_SECONDS) }),
     ...(lock === undefined ? {} : { lockfile: lock.name }),
     ...(ownLibraries.length === 0 ? {} : { privateLibraries: ownLibraries }),
+    ...(tools === undefined ? {} : { tools: { where: tools.where, units: tools.units } }),
   };
+}
+
+/** The declared test tools of a Python recipe (none for any other ecosystem). The note that says which were installed is written by the round, after the steps ran (`testToolsNote`). */
+async function declaredToolsFor(folder: string, ecosystem: Ecosystem): Promise<TestTools | undefined> {
+  return ecosystem === "uv" || ecosystem === "pyproject" || ecosystem === "pip" ? testToolsOf(folder, ecosystem) : undefined;
 }
 
 /**
  * What to prefetch and install for the repository checked out at `<checkoutRoot>/<repoPath>`: one plan per ecosystem the repository's files name. Reads the checkout only (the fresh one), never the workspace.
  * A stack with no recipe here (`unsupportedStackOf`) is REFUSED with the reason: the side is not made and its checks read couldn't run, never run without their dependencies.
  */
-export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string; prefetchSeconds?: number }): Promise<DependencyPlanResult> {
+export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string; pythonScope?: string; prefetchSeconds?: number }): Promise<DependencyPlanResult> {
   const folder = join(input.checkoutRoot, input.repoPath);
   const plans: DependencyPlan[] = [];
   const notes: string[] = [];
@@ -492,10 +513,20 @@ export async function planDependencies(input: { checkoutRoot: string; repoPath: 
     const lock = await lockIn(folder, recipe);
     const manifests = await recipeManifests(folder, recipe, lock);
     if (manifests === undefined) continue;
-    plans.push(planOf({ input, recipe, lock, manifests, pins, privates }));
+    // The test tools the project declares (tox.ini, a test extra or group, a test requirements file) go into the clean copy too, from the reader Get ready uses; a tool declared nowhere is never guessed.
+    const tools = await declaredToolsFor(folder, recipe.ecosystem);
+    plans.push(planOf({ input, recipe, lock, manifests, pins, privates, tools }));
     if (lock === undefined) notes.push(`the ${recipe.words} for ${where} came from its manifest, not a lockfile, so nothing pins their versions`);
   }
   return { plans, notes };
+}
+
+/** Deep check 1227: removes a plan's entry when it is a flagged one (its prefetch could not install a declared test tool), so the next prefetch fetches it again; a whole entry stays. Returns whether one was removed. Never throws. */
+export async function discardFlaggedDependencies(root: string, plan: Pick<DependencyPlan, "key">): Promise<boolean> {
+  const found = await storedEntry(root, plan);
+  if (found === undefined || (found.marker.toolFailures?.length ?? 0) === 0) return false;
+  await forceRemove(found.folder).catch(() => undefined);
+  return true;
 }
 
 /** Removes a plan's entry from the store (an ephemeral one, once the round has its copy). Never throws. */
@@ -506,16 +537,39 @@ export async function discardDependencies(root: string, plan: Pick<DependencyPla
 /** The store's folder for dependencies. */
 export const dependencyStoreFolder = (root: string, key: string): string => join(root, DEPENDENCY_STORE_DIRECTORY, key);
 
-interface DependencyMarker { key: string; ecosystem: Ecosystem; pinned: boolean; files: ReadonlyArray<{ path: string; sha256: string }>; image: string; createdAt: string; bytes: number }
+interface DependencyMarker { key: string; ecosystem: Ecosystem; pinned: boolean; files: ReadonlyArray<{ path: string; sha256: string }>; image: string; createdAt: string; bytes: number; /** Deep check 1227: a test tool the prefetch could not install (its marked lines). An entry that has any is never a hit again: it belongs to the round that made it. */ toolFailures?: string[] }
 
-/** The entry's folder when `plan` is in the store (a real directory whose marker holds this key), else undefined. */
-export async function storedDependencies(root: string, plan: Pick<DependencyPlan, "key">): Promise<string | undefined> {
+/** How long an entry whose prefetch could not install a declared test tool stays a LOCAL hit (its stored failures are told to every round that asks): a tool that is gone from the index is not downloaded for again on every round. */
+export const FLAGGED_ENTRY_LOCAL_MS = 60 * 60 * 1000;
+
+/** The entry's folder and marker when `plan` is in the store (a real directory whose marker holds this key), whatever its tool failures; undefined otherwise. */
+async function storedEntry(root: string, plan: Pick<DependencyPlan, "key">): Promise<{ folder: string; marker: Partial<DependencyMarker> } | undefined> {
   const folder = dependencyStoreFolder(root, plan.key);
   try {
     if (!(await lstat(folder)).isDirectory()) return undefined;
     const marker = JSON.parse(await readFile(join(folder, DEPENDENCY_MARKER), "utf8")) as Partial<DependencyMarker>;
-    return marker.key === plan.key ? folder : undefined;
+    return marker.key === plan.key ? { folder, marker } : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * The entry's folder when `plan` is in the store, else undefined. An entry whose prefetch could not install a declared test tool (`toolFailures`) is not "in the store" for the readers that share it (the project's saved copy, the cache
+ * fill): never uploaded, and `ensureDependencies` reuses it only locally and only for `FLAGGED_ENTRY_LOCAL_MS` (`withToolFailures`: the round that places it).
+ */
+export async function storedDependencies(root: string, plan: Pick<DependencyPlan, "key">, options: { withToolFailures?: boolean } = {}): Promise<string | undefined> {
+  const found = await storedEntry(root, plan);
+  if (found === undefined) return undefined;
+  return (found.marker.toolFailures?.length ?? 0) > 0 && options.withToolFailures !== true ? undefined : found.folder;
+}
+
+/** The local hit for `plan`: a whole entry, or a flagged one younger than `FLAGGED_ENTRY_LOCAL_MS` (with the failures it was stored with). */
+async function localHit(root: string, plan: Pick<DependencyPlan, "key">, now: Date): Promise<{ folder: string; toolFailures?: string[] } | undefined> {
+  const found = await storedEntry(root, plan);
+  if (found === undefined) return undefined;
+  const failures = found.marker.toolFailures ?? [];
+  if (failures.length === 0) return { folder: found.folder };
+  const made = Date.parse(found.marker.createdAt ?? "");
+  return Number.isFinite(made) && now.getTime() - made >= 0 && now.getTime() - made < FLAGGED_ENTRY_LOCAL_MS ? { folder: found.folder, toolFailures: failures } : undefined;
 }
 
 /**
@@ -573,7 +627,7 @@ export interface PrefetchRun {
    * Makes a root holding a clean checkout of the repository (the caller gives it the checkout it already made), starts a container over it, runs the commands in order and returns `ok` only when every one exited 0.
    * `root` holds the data under `.agentx-cache` afterwards; the caller copies it out and calls `cleanup`.
    */
-  run(plan: DependencyPlan, signal: AbortSignal): Promise<{ ok: true; root: string; cleanup(): Promise<void> } | { ok: false; reason: string }>;
+  run(plan: DependencyPlan, signal: AbortSignal): Promise<{ ok: true; root: string; cleanup(): Promise<void>; /** The marked lines of the test tools that could not be installed (`label: why`), when any. */ toolFailures?: string[] } | { ok: false; reason: string }>;
 }
 
 /** The prefetch's data folders copied into `<work>/data`; how many bytes, and whether there was any. */
@@ -596,7 +650,7 @@ async function copyPrefetchedData(prefetchedRoot: string, plan: DependencyPlan, 
   return { bytes, any };
 }
 
-const INFLIGHT = new Map<string, Promise<{ ok: true } | { ok: false; reason: string }>>();
+const INFLIGHT = new Map<string, Promise<EnsureResult>>();
 
 /**
  * Makes sure `plan` is in the store: a hit is touched (so it is the last to be pruned) and returned; a miss is prefetched through `prefetch`, its data checked (no link in it), written into `<store>/deps/<key>` whole with a marker
@@ -614,7 +668,7 @@ export interface EnsureOptions {
   noPrefetch?: true | undefined;
 }
 
-export type EnsureResult = { ok: true; hit: boolean; restored?: true } | { ok: false; reason: string };
+export type EnsureResult = { ok: true; hit: boolean; restored?: true; /** The test tools the prefetch could not install (`label: why`): the entry was kept for this round only. */ toolFailures?: string[] } | { ok: false; reason: string };
 /** The reason `ensureDependencies` answers for a miss it was told not to prefetch. */
 export const NOT_SAVED_REASON = "no saved copy";
 
@@ -625,15 +679,43 @@ async function restoredFromRemote(root: string, plan: DependencyPlan, options: E
   return true;
 }
 
+/** The prefetched data kept as the store's entry for `plan` (made in a work folder and renamed in), and the result the round gets. The prefetch's folder is always cleaned up. */
+async function keepPrefetched(root: string, plan: DependencyPlan, prefetched: Extract<Awaited<ReturnType<PrefetchRun["run"]>>, { ok: true }>, options: EnsureOptions, where: string): Promise<EnsureResult> {
+  const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());
+  try {
+    await mkdir(join(work, "data"), { recursive: true, mode: 0o755 });
+    const { bytes, any } = await copyPrefetchedData(prefetched.root, plan, work);
+    // A project with nothing to download (no dependencies) is a finished entry too, but a prefetch that left no data and installs through Rovara's own line is not an install: say so.
+    if (!any && plan.install.length > 0) return { ok: false, reason: `the ${plan.words} install left no data to keep` };
+    const toolFailures = prefetched.toolFailures ?? [];
+    const marker: DependencyMarker = { key: plan.key, ecosystem: plan.ecosystem, pinned: plan.pinned, files: plan.files, image: options.image, createdAt: (options.now?.() ?? new Date()).toISOString(), bytes, ...(toolFailures.length === 0 ? {} : { toolFailures: toolFailures.slice(0, 10) }) };
+    await writeFile(join(work, DEPENDENCY_MARKER), `${JSON.stringify(marker)}\n`);
+    await run("chmod", ["-R", "go-w", work], { maxBuffer: 1 << 20 });
+    const final = dependencyStoreFolder(root, plan.key);
+    await mkdir(dirname(final), { recursive: true });
+    await forceRemove(final);
+    await rename(work, final);
+    await pruneDependencyStore(root, options.capBytes ?? DEPENDENCY_STORE_CAP_BYTES, plan.key).catch(() => undefined);
+    // Said only now that the entry is in the store (an entry with a test tool that could not be installed is this round's alone, and not said to be reused).
+    if (toolFailures.length === 0) options.progress?.(`Rovara kept the ${plan.words} for ${where}, so later rounds reuse them.`);
+    return { ok: true, hit: false, ...(toolFailures.length === 0 ? {} : { toolFailures: toolFailures.slice(0, 10) }) };
+  } catch (error) {
+    return { ok: false, reason: `Rovara could not keep the ${plan.words} it installed (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
+  } finally {
+    await forceRemove(work).catch(() => undefined);
+    await prefetched.cleanup().catch(() => undefined);
+  }
+}
+
 export function ensureDependencies(root: string, plan: DependencyPlan, prefetch: PrefetchRun, options: EnsureOptions): Promise<EnsureResult> {
   const running = INFLIGHT.get(plan.key);
-  if (running !== undefined) return running.then((result) => (result.ok ? { ok: true as const, hit: false } : result));
+  if (running !== undefined) return running.then((result) => (result.ok ? { ok: true as const, hit: false, ...(result.toolFailures === undefined ? {} : { toolFailures: result.toolFailures }) } : result));
   const job = (async (): Promise<EnsureResult> => {
-    const found = await storedDependencies(root, plan);
+    const found = await localHit(root, plan, options.now?.() ?? new Date());
     if (found !== undefined) {
       const now = new Date();
-      await utimes(join(found, DEPENDENCY_MARKER), now, now).catch(() => undefined);
-      return { ok: true, hit: true };
+      await utimes(join(found.folder, DEPENDENCY_MARKER), now, now).catch(() => undefined);
+      return { ok: true, hit: true, ...(found.toolFailures === undefined ? {} : { toolFailures: found.toolFailures }) };
     }
     const where = plan.repoPath === "." ? "this project" : plan.repoPath;
     // PC2: a fresh machine fills the entry from the project's saved copy (checked and unpacked by the remote tier) instead of downloading it again; any failure there is a plain miss.
@@ -643,29 +725,7 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
     options.progress?.(`Rovara is installing the ${plan.words} for ${where} now from ${plan.pinned ? plan.lockfile ?? "the lockfile" : "the manifest"} in a clean container. This can take several minutes.`);
     const prefetched = await prefetch.run(plan, options.signal);
     if (!prefetched.ok) return prefetched;
-    const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());
-    try {
-      await mkdir(join(work, "data"), { recursive: true, mode: 0o755 });
-      const { bytes, any } = await copyPrefetchedData(prefetched.root, plan, work);
-      // A project with nothing to download (no dependencies) is a finished entry too, but a prefetch that left no data and installs through Rovara's own line is not an install: say so.
-      if (!any && plan.install.length > 0) return { ok: false, reason: `the ${plan.words} install left no data to keep` };
-      const marker: DependencyMarker = { key: plan.key, ecosystem: plan.ecosystem, pinned: plan.pinned, files: plan.files, image: options.image, createdAt: (options.now?.() ?? new Date()).toISOString(), bytes };
-      await writeFile(join(work, DEPENDENCY_MARKER), `${JSON.stringify(marker)}\n`);
-      await run("chmod", ["-R", "go-w", work], { maxBuffer: 1 << 20 });
-      const final = dependencyStoreFolder(root, plan.key);
-      await mkdir(dirname(final), { recursive: true });
-      await forceRemove(final);
-      await rename(work, final);
-      await pruneDependencyStore(root, options.capBytes ?? DEPENDENCY_STORE_CAP_BYTES, plan.key).catch(() => undefined);
-      // Said only now that the entry is in the store.
-      options.progress?.(`Rovara kept the ${plan.words} for ${where}, so later rounds reuse them.`);
-      return { ok: true, hit: false };
-    } catch (error) {
-      return { ok: false, reason: `Rovara could not keep the ${plan.words} it installed (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
-    } finally {
-      await forceRemove(work).catch(() => undefined);
-      await prefetched.cleanup().catch(() => undefined);
-    }
+    return keepPrefetched(root, plan, prefetched, options, where);
   })();
   INFLIGHT.set(plan.key, job);
   return job.finally(() => INFLIGHT.delete(plan.key));
@@ -676,7 +736,7 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
  * (`treeBytes`: no symbolic link but the package manager's own, inside the folder): the round reads the entry as it is now, not as it was when stored.
  */
 export async function placeDependencies(root: string, plan: DependencyPlan, roundRoot: string): Promise<void> {
-  const entry = await storedDependencies(root, plan);
+  const entry = await storedDependencies(root, plan, { withToolFailures: true });
   if (entry === undefined) throw new Error("the dependency data is not in the store");
   for (const relative of plan.data) {
     const from = join(entry, "data", relative);

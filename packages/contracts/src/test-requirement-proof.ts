@@ -84,7 +84,8 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_not_about_the_change: "Not proven: the test does not use the code the change touched",
   test_negative_only: "Not proven: the test only shows something is absent, and that is true without the change",
   test_not_a_refusal: "Not proven: no test calls the action as a member and expects a refusal",
-  test_not_among_new: "Not proven: the test linked to this requirement was not added or changed, so it was not shown failing before the change",
+  // The rule says this only when the change added or changed tests that it reads one by one and none of them has the name the plan gave this requirement's test (a check with no such test is read as a whole): said as that, never as "the linked test was not added".
+  test_not_among_new: "Not proven: none of the tests the change added or changed has the name the plan gave this requirement's test, so it was not shown failing before the change",
   // The plan says a person judges the requirement from before and after pictures, and the browser run took none: said as that, never as a fault of the test.
   no_pictures_to_judge: "Couldn't check: there are no pictures to judge this from",
   // Not a failure and not a gap: the review is on its way and this reading is replaced when it lands (beta 1213 X9: the page first said "Couldn't check: nobody has reviewed", then the verdict). Said as what is happening.

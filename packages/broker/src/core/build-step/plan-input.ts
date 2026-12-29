@@ -23,6 +23,8 @@ export interface ApprovedPlan {
   expectedTestChanges?: ExpectedTestChange[];
   /** The files the plan says it changes (`filesChanged`, tidied; a structured plan only; none when it names none). A test file listed here may gain new tests without that being "a test the plan did not mention". */
   plannedFiles?: string[];
+  /** The plan's links from a requirement to its own tests (`provesTests`; a structured plan only): the coder is told these names (`withPlannedTestNames`). */
+  provesTests?: Record<string, string[]>;
   /** The owner's own request as the plan records it (its first "why" entry), for judging a test change when no plan was approved. A structured plan only. */
   request?: string;
   /**
@@ -41,6 +43,11 @@ export function textReaderOf(artifacts: ArtifactReader | undefined): (objectKey:
   };
 }
 
+/** The plan's test names, from a structured plan that has them (`withPlannedTestNames`). */
+function namedTestsOf(loaded: NonNullable<Awaited<ReturnType<typeof loadWorkflowDocument>>>): Pick<ApprovedPlan, "provesTests"> {
+  return loaded.format === "structured" && loaded.plan.provesTests !== undefined ? { provesTests: loaded.plan.provesTests } : {};
+}
+
 /** The owner-approved coding plan. WORKSPACE_NOT_READY when it is missing or no longer matches its digest: coding never starts from a plan nobody approved. */
 export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts" | "decisions">): Promise<ApprovedPlan> {
   const plan = workflow.artifacts.filter((artifact) => artifact.type === "plan").at(-1);
@@ -56,6 +63,7 @@ export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, 
     ...(loaded.format === "structured" && approval !== undefined ? { structured: loaded.plan } : {}),
     ...(loaded.format === "structured" && (loaded.plan.expectedTestChanges?.length ?? 0) > 0 ? { expectedTestChanges: loaded.plan.expectedTestChanges! } : {}),
     ...(loaded.format === "structured" && tidyFilePaths(loaded.plan.filesChanged ?? []).length > 0 ? { plannedFiles: tidyFilePaths(loaded.plan.filesChanged ?? []) } : {}),
+    ...namedTestsOf(loaded),
     ...(loaded.format === "structured" && approval !== undefined && loaded.plan.setupChanges !== undefined && loaded.plan.setupChanges.length > 0 ? { setupChanges: loaded.plan.setupChanges } : {}),
   };
 }
