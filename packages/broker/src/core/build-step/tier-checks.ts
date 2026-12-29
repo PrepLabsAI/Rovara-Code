@@ -30,7 +30,7 @@ import { iso, log } from "../task-flow/support.js";
 import { isOutageOnly, planScopeQuestion, readScopeQuestion, scopeBanner, scopeHolds, withScopeBanner, type ScopeQuestionRecord } from "./scope-question.js";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "./plan-input.js";
-import { pathsIn, planFiles } from "../decisions/plan-facts.js";
+import { planChangeFilesOf } from "../decisions/plan-risk.js";
 import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { changeDescription, pushDescription, type DescriptionSink } from "./description-text.js";
 import { fileListsOf } from "./repository-coverage.js";
@@ -459,9 +459,39 @@ export function docsPlanOf(flow: WorkflowFlow | undefined): boolean {
   return firstEstimate !== undefined && firstEstimate.kinds.length > 0 && firstEstimate.kinds.every((kind) => kind === "docs");
 }
 
-/** The code files a change touched that the plan did not name (never a document, never a test beside a planned file unless the task was planned as documents only). */
-export function outsidePlanCodeFiles(plannedFiles: readonly string[], files: ReadonlyArray<{ path: string; previousPath?: string | undefined }>, docsPlan: boolean): string[] {
-  return plannedPathsExceeded(plannedFiles, files).filter((path) => fileTypeOf(path) !== "prose" && files.some((file) => file.path === path) && !(!docsPlan && testOfPlannedFile(path, plannedFiles)));
+/** A planned path in the workspace's own form: `repo/<name>/src/a.ts` is the repository `<name>`'s file `src/a.ts`. A name that starts with a dot is a tool's folder (`repo/.github/ci.yml`), never a repository's. */
+const PLANNED_IN_REPOSITORY = /^repo\/(?!\.)([^/]+)\/(.+)$/u;
+/** The name a changed file's repository goes by in the plan (`org/name` and `name` are the same repository). */
+const repositoryNameOf = (repository: string | undefined): string | undefined => {
+  const name = repository?.split("/").at(-1);
+  return name === undefined || name === "" ? undefined : name;
+};
+/** A planned entry with a wildcard, as a pattern over a repository's own paths: `*` stays inside one folder, `**` crosses folders, `?` is one character. Nothing but wildcards and slashes is no pattern (it would cover everything). */
+function globOf(entry: string): RegExp | undefined {
+  if (!/[*?]/u.test(entry) || !/[^*?/]/u.test(entry)) return undefined;
+  const source = entry.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replace(/\*\*\/|\*\*|\*|\?/gu, (token) => (token === "**/" ? "(?:.*/)?" : token === "**" ? ".*" : token === "*" ? "[^/]*" : "[^/]"));
+  return new RegExp(`^${source}$`, "u");
+}
+
+/**
+ * The code files a change touched that the plan did not name (never a document, never a test beside a planned file unless the task was planned as documents only). Each file is compared with the plan's files OF ITS OWN REPOSITORY:
+ * a plan path `repo/<name>/src/a.ts` is the file `src/a.ts` of repository `<name>` (the diff's paths are the repository's own), and it never covers the same path in another repository. A plan path with no repository covers a file only
+ * when the change is in one repository (it cannot say which one it means in several). A planned folder (a trailing `/`) covers what is under it, and a planned pattern (`src/**` + `/*.ts`) what it matches.
+ */
+export function outsidePlanCodeFiles(plannedFiles: readonly string[], files: ReadonlyArray<{ path: string; previousPath?: string | undefined; repository?: string | undefined }>, docsPlan: boolean): string[] {
+  const several = new Set(files.flatMap((file) => repositoryNameOf(file.repository) ?? [])).size > 1;
+  const entries = plannedFiles.map((entry) => { const found = PLANNED_IN_REPOSITORY.exec(entry.replaceAll("\\", "/")); return found === null ? { path: entry } : { repository: found[1]!, path: found[2]! }; });
+  const outside: string[] = [];
+  for (const file of files) {
+    const name = repositoryNameOf(file.repository);
+    const mine = entries.filter((entry) => (entry.repository === undefined ? !several : name === undefined ? !several : entry.repository === name)).map((entry) => entry.path);
+    const patterns = mine.flatMap((entry) => globOf(entry) ?? []);
+    const planned = [...mine.filter((entry) => globOf(entry) === undefined), ...(patterns.some((pattern) => pattern.test(file.path)) ? [file.path] : [])];
+    for (const path of plannedPathsExceeded(planned, [file])) {
+      if (path === file.path && fileTypeOf(path) !== "prose" && !(!docsPlan && testOfPlannedFile(path, planned)) && !outside.includes(path)) outside.push(path);
+    }
+  }
+  return outside;
 }
 
 /** The flow with the unplanned files as the note the reviewers and the proof read (bounded; the field is left out when there are none). Unchanged when it already says the same. */
@@ -478,7 +508,7 @@ export function withOutsidePlanFiles(current: WorkflowFlow | undefined, outside:
  * The unplanned code files of a build that has just finished, read from the worker's own diff, before any pull request exists (so the reviewers and the first pull request description already carry the note).
  * Undefined when the plan or the diff cannot be read: then nothing is said (the note is never guessed).
  */
-export async function outsidePlanFilesOfBuild(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, read: { files: ReadonlyArray<{ path: string; previousPath?: string | undefined }> } | undefined): Promise<string[] | undefined> {
+export async function outsidePlanFilesOfBuild(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, read: { files: ReadonlyArray<{ path: string; previousPath?: string | undefined; repository?: string | undefined }> } | undefined): Promise<string[] | undefined> {
   if (read === undefined) return undefined;
   const plannedFiles = await plannedPathsOf(deps, workflow, task.requestText);
   return plannedFiles === undefined ? undefined : outsidePlanCodeFiles(plannedFiles, read.files, docsPlanOf(workflow.flow));
@@ -491,13 +521,16 @@ export async function withBuildOutsidePlanNote(deps: TaskFlowDeps, task: TaskRec
   return flow === undefined ? workflow : { ...workflow, flow };
 }
 
-/** The files the plan names (a structured plan's cited files, the paths a Markdown plan's words name) and the files the request and Understand's reading name. Undefined: the plan cannot be read (nothing is judged by it). */
+/**
+ * The files the plan changes, as its approval card lists them (`planChangeFilesOf`: `filesChanged`, else what the plan's claims and work items change, never what it keeps or only cites), each with the `repo/<name>/` folder of its repository
+ * kept, and the files the request and Understand's reading name. Undefined: the plan cannot be read (nothing is judged by it). A plan's cited evidence and every path its prose mentions are NOT planned files.
+ */
 export async function plannedPathsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot, requestText: string | undefined): Promise<string[] | undefined> {
   const artifact = workflow.artifacts.filter((entry) => entry.type === "plan").at(-1);
   if (artifact === undefined) return undefined;
   const loaded = await loadWorkflowDocument(textReaderOf(deps.artifacts), artifact, {}).catch(() => undefined);
   if (loaded === undefined) return undefined;
-  return [...new Set([...(loaded.format === "structured" ? planFiles(loaded.plan) : []), ...pathsIn(loaded.markdown), ...namedPaths(requestText, workflow.intent?.assessment)])];
+  return [...new Set([...planChangeFilesOf(loaded, true), ...namedPaths(requestText, workflow.intent?.assessment)])];
 }
 
 /** The grown tier's two reviews, or the fixed result when this install has no reviewer to call (Code's laptop): recorded for the head, so the person is told and the task never waits on a run that cannot happen. */

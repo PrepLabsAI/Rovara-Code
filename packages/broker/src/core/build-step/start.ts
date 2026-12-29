@@ -40,7 +40,7 @@ import { projectTestCommands } from "../plan/context.js";
 import { setupFailureOf } from "../prepare/outcome.js";
 import { reopenFailedRePrepare } from "../task-flow/re-prepare.js";
 import {
-  AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
+  AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands, withPlannedTestNames, withoutNamesOverLimit, type PlannedTestNamesCount,
   sendBackPrompt, sendBackProblemsPromptSection, unfinishedSetupNote, verifiedTestsNote,
 } from "./prompts.js";
 /** The timeline line and milestone text of the setup warning (DEC 254zzz447): fixed words, never the check's failing step (repository text). */
@@ -160,11 +160,12 @@ async function feedbackPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
 }
 
 async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, requestId: string,
-  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined }> {
-  if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: undefined };
+  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined; testNames: { section: string; count: PlannedTestNamesCount } | undefined }> {
+  if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: undefined, testNames: undefined };
   const fixPrompt = found2.length === 0 && !ownerRound ? await fixRoundPrompt(deps, task, workflow) : undefined;
-  if (fixPrompt !== undefined) return { prompt: fixPrompt, approvedPlan: undefined };
-  const plan = await approvedCodingPlan(deps.artifacts, workflow);
+  if (fixPrompt !== undefined) return { prompt: fixPrompt, approvedPlan: undefined, testNames: undefined };
+  const plan = withPlannedTestNames(await approvedCodingPlan(deps.artifacts, workflow));
+  logNamesLeftOut(deps, task.taskId, plan.testNamesLeftOut);
   // The plan as structured data for the worker's conversation compaction: the worker never reads it back out of the prompt, which can hold a teammate's words.
   const approvedPlan: WorkflowApprovedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
   // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
@@ -174,7 +175,19 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
   const prompt = found2.length === 0 && !ownerRound
     ? implementPrompt(plan, approved, findTests)
     : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId), verifiedTests), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
-  return { prompt, approvedPlan };
+  return { prompt, approvedPlan, testNames: plan.testNames };
+}
+
+/** The planned test names did not go to the coder because of their size: counts only, never a name. */
+function logNamesLeftOut(deps: TaskFlowDeps, taskId: string, count: PlannedTestNamesCount | undefined): void {
+  if (count !== undefined) log(deps, { event: "build_step.test_names_left_out", taskId, ...count });
+}
+
+/** The whole coding prompt, without the planned names when they alone take it over what a step accepts. */
+function fittedPrompt(deps: TaskFlowDeps, taskId: string, prompt: string, testNames: { section: string; count: PlannedTestNamesCount } | undefined): string {
+  const fitted = withoutNamesOverLimit(prompt, testNames?.section);
+  if (fitted !== prompt) logNamesLeftOut(deps, taskId, testNames?.count);
+  return fitted;
 }
 
 /** The first run of a fix round's own prompt (no send-back problems, not an owner's round), by its source; undefined for a source with none (the plan's prompt is used). */
@@ -262,8 +275,8 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   const ownerRound = await ownerStartedRound(deps, task.taskId, workflow);
   // The project's verified test commands, read from its profile (the planner's own source, `projectTestCommands`): the coder runs tests the way Get ready proved they run.
   const verifiedTests = await projectTestCommands(deps, task);
-  const { prompt: implementation, approvedPlan } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound, verifiedTests);
-  const prompt = `${withOwnerInstructions(implementation, manual)}${verifiedTestsNote(verifiedTests)}${unfinishedSetupNote(setupFailureOf(task))}`;
+  const { prompt: implementation, approvedPlan, testNames } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound, verifiedTests);
+  const prompt = fittedPrompt(deps, task.taskId, `${withOwnerInstructions(implementation, manual)}${verifiedTestsNote(verifiedTests)}${unfinishedSetupNote(setupFailureOf(task))}`, testNames);
   const startFrom = fixStartHead(workflow);
   const readiness = selectedCheckCommands(workflow).readiness;
   // Ordered work (spec 059): a plan the owner approved with a work breakdown is coded as that breakdown, never as plain coding. A fix round (CI, a conflict, feedback) carries none (the worker protocol forbids it): it

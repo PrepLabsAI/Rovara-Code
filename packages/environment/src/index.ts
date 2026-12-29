@@ -5,6 +5,7 @@ export * from "./scan/types.js";
 export * from "./line-rules.js";
 export * from "./scan/index.js";
 export * from "./scan/ci.js";
+export { declaredTestDeps, plainRequirement, requirementArgs, type DeclaredTestDeps } from "./scan/python-test-deps.js";
 export { javaMajorOf, readVersions } from "./scan/versions.js";
 export { MAX_WORKSPACE_DIRS, detectGoBuild, goDirectives, safeRelative, unquote } from "./scan/go.js";
 export { blankBlocks, detectJavaBuild } from "./scan/java.js";

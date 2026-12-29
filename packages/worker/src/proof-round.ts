@@ -20,7 +20,9 @@ import type { OriginalCode, OriginalCodeRepository } from "./verification/origin
 import type { TaskSandbox } from "./task-sandbox.js";
 import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
 import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
-import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+import { addOfflineFailures, failedLabelsOf, failureWords, prefetchReasonsOf, testToolsFailureNote, testToolsNote, toolKey, toolsDifference } from "./dependency-test-tools.js";
+import { combinedNames, inRepository, installedNamesOf, type InstalledNames } from "./installed-names.js";
+import { discardDependencies, discardFlaggedDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
 import { runWithReport, type ReportFolders } from "./verification/runner-reports.js";
@@ -105,7 +107,12 @@ interface Side {
   /** The folder Rovara made for this side's reports, and its own scratch (removed with the side). Absent for a side that runs no checks (a sealed round's). */
   reports: ReportFolders | undefined;
   reportsScratch: string | undefined;
+  /** The package names this side has installed after every install step (`installed-names.ts`). */
+  installed: InstalledNames;
 }
+
+/** Thrown inside a side's making when its tools must be fetched again: the side is made once more from a clean checkout. */
+class RefetchSide extends Error {}
 
 /** A lockfile pointed at staged private libraries for the install, and its committed text to put back. */
 interface PointedLockfile { path: string; original: Buffer }
@@ -227,10 +234,17 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   }
 
   /** One dependency plan per repository of the checkout (what to prefetch and install, from the checkout's own lockfiles). */
-  async function planSide(commits: ReadonlyMap<string, string>, root: string): Promise<DependencyPlan[]> {
+  /** The guard run holds the change's build files over the original commit: for the Python stacks its entry is scoped to both commits, never the original code's own (B's). Other sides: none. */
+  function guardScopes(kind: CommandRunSide, commits: ReadonlyMap<string, string>): Map<string, string> | undefined {
+    if (kind !== "base_with_head_build") return undefined;
+    return new Map(options.repositories.map((repository) => [repository.repositoryId, `${commits.get(repository.repositoryId)!}+${repository.candidateCommit}`]));
+  }
+
+  async function planSide(commits: ReadonlyMap<string, string>, root: string, pythonScopes?: ReadonlyMap<string, string>): Promise<DependencyPlan[]> {
     const plans: DependencyPlan[] = [];
     for (const repository of options.repositories) {
-      const planned = await planDependencies({ checkoutRoot: root, repoPath: repository.path, image: options.image, commit: commits.get(repository.repositoryId)! });
+      const scope = pythonScopes?.get(repository.repositoryId);
+      const planned = await planDependencies({ checkoutRoot: root, repoPath: repository.path, image: options.image, commit: commits.get(repository.repositoryId)!, ...(scope === undefined ? {} : { pythonScope: scope }) });
       for (const note of planned.notes) if (!notes.includes(note)) notes.push(note);
       if (planned.refused !== undefined) throw new Error(planned.refused);
       plans.push(...planned.plans);
@@ -266,28 +280,108 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     return { path: lockPath, original };
   }
 
-  /** The dependency data of each plan, from the store (prefetched in a clean container on a miss), placed in the side's own cache folder. */
-  async function placeDependenciesOf(plans: readonly DependencyPlan[], root: string, signal: AbortSignal): Promise<void> {
+  /** The dependency data of each plan, from the store (prefetched in a clean container on a miss), placed in the side's own cache folder. Returns the reasons the prefetch gave for the test tools it could not install (by repository and label). */
+  async function placeDependenciesOf(plans: readonly DependencyPlan[], root: string, signal: AbortSignal): Promise<Map<string, string>> {
+      const failed = new Map<string, string>();
       for (const plan of plans) {
         try {
           const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }), ...(options.remote === undefined ? {} : { remote: options.remote }) });
           if (!ensured.ok) throw new Error(ensured.reason);
+          for (const [key, reason] of prefetchReasonsOf(plan.repoPath, ensured.toolFailures ?? [])) failed.set(key, reason);
           await placeDependencies(options.dependencyRoot, plan, root);
         } finally {
           // The entry of a plan with private libraries holds their data: it was made for this round alone.
           if (plan.privateLibraries !== undefined && plan.privateLibraries.length > 0) await discardDependencies(options.dependencyRoot, plan);
         }
       }
+      return failed;
   }
 
-  /** Rovara's own offline install line, run in the side's container from the placed data. */
-  async function installPlans(plans: readonly DependencyPlan[], runners: CheckRunners, root: string, signal: AbortSignal): Promise<void> {
+  /** One of a plan's offline install commands: it stops the side when it fails; a tool it marks as not installed is added to `failed` (with the prefetch's reason when it gave one). */
+  async function installStep(plan: DependencyPlan, command: DependencyPlan["install"][number], runners: CheckRunners, root: string, signal: AbortSignal, prefetchReasons: ReadonlyMap<string, string>, failed: Map<string, string>): Promise<void> {
+    const result = await runners.runProjectCommand(command, signal);
+    if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}`);
+    addOfflineFailures(plan.repoPath, result.stderr, prefetchReasons, failed);
+  }
+
+  /**
+   * Rovara's own offline install line, run in the side's container from the placed data. The declared test tools are soft steps: a tool that could not be installed says so on a marked line (never stops the round). The real reason is the
+   * prefetch's (`prefetchFailed`: the network was there); the offline step's own words for the same tool ("network disabled") are not kept over it. The OFFLINE step decides that a tool failed. Returns every tool that failed, by repository and label, with its reason.
+   */
+  async function installPlans(plans: readonly DependencyPlan[], runners: CheckRunners, root: string, signal: AbortSignal, prefetchFailed: ReadonlyMap<string, string>): Promise<Map<string, string>> {
+      const failed = new Map<string, string>();
       for (const plan of plans) {
-        for (const command of plan.install) {
-          const result = await runners.runProjectCommand(command, signal);
-          if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}`);
-        }
+        for (const command of plan.install) await installStep(plan, command, runners, root, signal, prefetchFailed, failed);
       }
+      return failed;
+  }
+
+  /**
+   * The install of every plan, then the comparison of its failed tools with the other side's. One network blip on this side must not cost an hour of "not checked": when this side lacks a tool the other side has, its flagged entries are
+   * removed and the side is made again from a clean checkout (`buildSide`), once.
+   */
+  async function installedTools(label: Side["label"], plans: readonly DependencyPlan[], runners: CheckRunners, root: string, signal: AbortSignal, prefetchFailed: ReadonlyMap<string, string>): Promise<Map<string, string>> {
+    const failed = await installPlans(plans, runners, root, signal, prefetchFailed);
+    if (await refetchWanted(label, plans, failed)) throw new RefetchSide();
+    recordToolsOf(label, plans, failed);
+    return failed;
+  }
+
+  /** The two sides of a comparison must have had the same test tools: a tool both declare that could be installed on one side and not on the other is a difference no test can be read through, so the side that shows it is not made. */
+  const toolRecords: Array<{ label: Side["label"]; declared: ReadonlySet<string>; failed: ReadonlySet<string> }> = [];
+  function recordToolsOf(label: Side["label"], plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>): void {
+    const declared = new Set(plans.flatMap((plan) => plan.tools?.units.map((unit) => toolKey(plan.repoPath, unit.label)) ?? []));
+    for (const other of toolRecords) {
+      if (other.label === label) continue;
+      const differs = toolsDifference({ declared, failed: new Set(failed.keys()) }, other);
+      if (differs !== undefined) throw new Error(`the test tool ${differs.slice(0, 80)} could not be installed on one side of the comparison and was on the other, so the two sides did not have the same tools`);
+    }
+    toolRecords.push({ label, declared, failed: new Set(failed.keys()) });
+  }
+
+  /**
+   * Whether this side's tools should be fetched again: the other side's record differs from this side's in tools that failed HERE (and not there), and an entry of this side's plans was flagged (the prefetch could not install a tool, which
+   * is what a blip looks like). The flagged entries are removed on the way, so the second prefetch is a real one (once per entry in the round). A side that has every tool the other lacks, or a difference with nothing flagged, is not fetched again.
+   */
+  async function refetchWanted(label: Side["label"], plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>): Promise<boolean> {
+    const declared = new Set(plans.flatMap((plan) => plan.tools?.units.map((unit) => toolKey(plan.repoPath, unit.label)) ?? []));
+    const mine = { declared, failed: new Set(failed.keys()) };
+    const missesMore = toolRecords.some((other) => other.label !== label && toolsDifference(mine, other) !== undefined && [...mine.failed].some((key) => !other.failed.has(key)));
+    if (!missesMore) return false;
+    let discarded = false;
+    // Once per entry in this round: a tool that stays missing is not fetched again by every side the round makes.
+    for (const plan of plans.filter((one) => !refetched.has(one.key))) {
+      refetched.add(plan.key);
+      discarded = (await discardFlaggedDependencies(options.dependencyRoot, plan)) || discarded;
+    }
+    return discarded;
+  }
+  const refetched = new Set<string>();
+
+  /** After the steps ran: what was installed, and what could not be and why (once each), in the round's notes. */
+  function noteTools(plans: readonly DependencyPlan[], failed: ReadonlyMap<string, string>, root: string): void {
+    for (const plan of plans) {
+      const note = plan.tools === undefined ? undefined : testToolsNote(plan.tools, plan.repoPath, failedLabelsOf(failed, plan.repoPath));
+      if (note !== undefined && !notes.includes(note)) notes.push(note);
+    }
+    const failure = testToolsFailureNote(failureWords(failed), root);
+    if (failure !== undefined && !notes.includes(failure)) notes.push(failure);
+  }
+
+  /**
+   * Deep check 1227: what the side really has installed, after the install (and the test tools): each Python plan's own list command runs in the side's container (the final state, not what the prefetch fetched). A list that fails, times out
+   * or cannot be read makes the whole answer "unreadable" (never an empty list), and the side is still made. A plan that installs no Python packages adds nothing, so a project in another language has the empty list on both sides.
+   */
+  async function installedOn(plans: readonly DependencyPlan[], runners: CheckRunners, signal: AbortSignal): Promise<InstalledNames> {
+    const lists: InstalledNames[] = [];
+    for (const plan of plans) {
+      if (plan.freeze === undefined) continue;
+      try {
+        const result = await runners.runProjectCommand(plan.freeze, signal);
+        lists.push(result.exitCode === 0 && !result.timedOut ? inRepository(installedNamesOf(result.stdout), plan.repoPath) : { state: "unreadable" });
+      } catch { lists.push({ state: "unreadable" }); }
+    }
+    return combinedNames(lists);
   }
 
   /** The report folder of one side: a new folder of the round's mountable scratch (the same kind of place as the side's checkout), made before the container so it can mount it. A side that cannot have one runs without reports. */
@@ -317,7 +411,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   }
 
   /** Makes one side: clean checkout, trusted dependencies, a fresh container, the install line. Any failure removes what was made and is thrown as one sentence. */
-  async function buildSide(label: Side["label"], kind: CommandRunSide, commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
+  async function makeSide(label: Side["label"], kind: CommandRunSide, commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
     let scratch: string | undefined;
     let reportsScratch: string | undefined;
     let sandbox: TaskSandbox | undefined;
@@ -331,9 +425,9 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       await checkoutRepositories(label, commits, root, signal);
       await overlay({ root });
       // Trusted dependencies: one plan per repository, prefetched on a miss, placed into the side's own fresh cache folder.
-      const plans = await planSide(commits, root);
+      const plans = await planSide(commits, root, guardScopes(kind, commits));
       await stageLibraries(label, plans, root, pointed);
-      await placeDependenciesOf(plans, root, signal);
+      const prefetchFailed = await placeDependenciesOf(plans, root, signal);
       const buildMode = options.sealed === true ? "root" : mode;
       // P2: a side that runs checks also gets a folder of its own for the runners' reports (outside the checkout; the container mounts it and nothing else of the worker's). A side that cannot make it runs without (no report).
       const made = await sandboxFor(root, buildMode);
@@ -341,13 +435,15 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       reportsScratch = made.reports?.scratch;
       await sandbox.start();
       const runners = createCheckRunners({ rootPath: root, sandbox, trustedProjectPython: true });
-      await installPlans(plans, runners, root, signal);
+      const toolsFailed = await installedTools(label, plans, runners, root, signal, prefetchFailed);
+      noteTools(plans, toolsFailed, root);
+      const installed = await installedOn(plans, runners, signal);
       // The install is done: each lockfile is written back exactly as committed.
       for (const entry of pointed) await writeFile(entry.path, entry.original);
       pointed.length = 0;
       // A round that only needs the folder (the sealed round of a task with test services mounts it in its own check sandbox) does not keep this container: it was the one that installed.
       if (buildMode === "root") { await sandbox.dispose().catch(() => undefined); }
-      const side: Side = { label, kind, scratch, root, sandbox, runners, reports: made.reports?.folders, reportsScratch };
+      const side: Side = { label, kind, scratch, root, sandbox, runners, reports: made.reports?.folders, reportsScratch, installed };
       sides.push(side);
       return side;
     } catch (error) {
@@ -355,7 +451,17 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       await sandbox?.dispose().catch(() => undefined);
       if (reportsScratch !== undefined) await forceRemove(reportsScratch).catch(() => undefined);
       if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
+      if (error instanceof RefetchSide) throw error;
       throw fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** A side made, and made once more from a clean checkout when its tools need to be fetched again (`refetchWanted`: the second attempt's entries are fresh, and a second difference is the answer). */
+  async function buildSide(label: Side["label"], kind: CommandRunSide, commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
+    try { return await makeSide(label, kind, commits, overlay, mode); }
+    catch (error) {
+      if (!(error instanceof RefetchSide)) throw error;
+      return makeSide(label, kind, commits, overlay, mode);
     }
   }
 
@@ -411,6 +517,8 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     /** The check the next command belongs to (the pack names a report by it). */
     beginCheck(checkId) { currentCheck = checkId; },
     lastReport: () => lastReport,
+    /** Deep check 1227: what the side the next command runs on has installed (the candidate's, or the original code's inside `originalCode(...).run`). */
+    async installedNames() { return (await sideFor()).installed; },
     async runProjectCommand(command, signal, session) {
       lastReport = undefined;
       refuseWhenSealed();
