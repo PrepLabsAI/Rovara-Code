@@ -92,8 +92,8 @@ describe("an unreadable complete answer: asked once more, or final", () => {
     const plain = outcomesOfReply(jsonIn(text), reqsOf(["1", "2", "3"], plannedKind), "+x", false);
     for (const [id, value] of Object.entries(kept)) expect(value === "ran" ? plain[id]!.ran : plain[id]!.ran === false).toBe(true);
     if (misread !== undefined && notes.length > 0) expect(notes[0]!.misread).toBe(misread);
-    // The line holds numbers and a word, never a word of the reply.
-    for (const note of notes) { expect(Object.keys(note).sort()).toEqual(["askAgain", "length", "misread", "stopReason", "stopped"]); expect(note.length).toBe(text.length); expect(note.stopReason).toBe("complete"); }
+    // The line holds numbers and fixed words, never a word of the reply.
+    for (const note of notes) { expect(Object.keys(note).sort()).toEqual(["askAgain", "fence", "first", "last", "length", "misread", "parse", "replyFormat", "stopReason", "stopWhy", "stopped"]); for (const [key, value] of Object.entries(note)) if (typeof value === "string") expect(value, key).toMatch(/^[a-z_]+$/u); expect(note.length).toBe(text.length); expect(note.stopReason).toBe("complete"); }
   });
 
   it("the table is not one-sided: some rows are asked again and some are final", () => {
