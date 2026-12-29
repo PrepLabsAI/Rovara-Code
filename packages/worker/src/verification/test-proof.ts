@@ -431,14 +431,18 @@ async function installedOf(runners: CheckRunners): Promise<InstalledNames | unde
 const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean; onlyCode: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged, onlyCode: changed.onlyCode } });
 
 /**
- * Deep check 1227: the changed files that cannot alter what a side installs. Turned around (DR5): a change's file is code unless it is one that can DECLARE packages, so a fix that also touches a `.json`, `.yaml`, `.tsx`, `.png` or shell
- * file keeps its credit when a name drifts. Compared as before (not code): a file with no extension (`Pipfile`, `Procfile`), a dependency list or a setting (`.txt`, `.in`, `.pip`, `.req`, `.cfg`, `.toml`, `.ini`, `.lock`), a package or
- * archive (`.whl`, `.egg`, `.gz`, `.tgz`, `.zip`, `.tar`) and a conda environment file (`environment.yml`, `conda*.yaml`). The build files (`setup.py`, `noxfile.py`, `Pipfile`, `pyproject.toml`, `requirements*.txt`, `tox.ini`, ...) never get here:
- * `isBuildFile` takes them out of `sources`, and one of them changed is `buildChanged`, which is never `onlyCode`.
+ * Deep check 1227: the changed files that cannot alter what a side installs, so a fix that also touches a `.json`, `.yaml`, `.tsx`, `.png` or shell file keeps its credit when a package name drifts (DR5). The HARMLESS kinds are named: program
+ * source, markup, data, scripts, images, and `Dockerfile` and `LICENSE` by their exact names (a clean side starts from the sandbox's image, never one built from the repository's Dockerfile). Anything else is compared: a requirements file can
+ * have any name (`-r requirements.dev`, `-r tools.list`, no extension at all), so an unknown name may declare packages. A conda environment file is compared although it is YAML. The build files (`setup.py`, `noxfile.py`, `Pipfile`,
+ * `pyproject.toml`, `requirements*.txt`, `tox.ini`, ...) never get here: `isBuildFile` takes them out of `sources`, and one of them changed is `buildChanged`, which is never `onlyCode`.
  */
-const ONLY_CODE_FILE = /\.(?!(?:txt|in|pip|req|cfg|toml|ini|lock|whl|egg|gz|tgz|zip|tar)$)[A-Za-z0-9]+$/u;
+const HARMLESS_FILE = new RegExp(`(?:^|/)(?:Dockerfile|LICENSE)$|\\.(?:${[
+  "pyi?|pyx|pxd|[cm]?[jt]sx?|vue|svelte|go|rs|rb|java|kts?|scala|cs|php|swift|cc?|cpp|hh?|hpp|sql|sh|bash|zsh|ps1",
+  "md|mdx|rst|html?|css|scss|sass|less|jinja2?|j2|tmpl|graphql|proto|json|ya?ml|xml|csv|tsv|po|snap",
+  "png|jpe?g|gif|svg|ico|webp|pdf|woff2?|ttf",
+].join("|")})$`, "u");
 const CONDA_ENVIRONMENT_FILE = /(?:^|\/)(?:environment|conda|conda-env|conda-lock)[\w.-]*\.ya?ml$/u;
-export const onlyCodeChanged = (buildChanged: boolean, perRepository: ReadonlyArray<{ changed: Pick<ChangedTests, "sources"> }>): boolean => !buildChanged && perRepository.every(({ changed }) => changed.sources.every((path) => ONLY_CODE_FILE.test(path) && !CONDA_ENVIRONMENT_FILE.test(path)));
+export const onlyCodeChanged = (buildChanged: boolean, perRepository: ReadonlyArray<{ changed: Pick<ChangedTests, "sources"> }>): boolean => !buildChanged && perRepository.every(({ changed }) => changed.sources.every((path) => HARMLESS_FILE.test(path) && !CONDA_ENVIRONMENT_FILE.test(path)));
 
 /** The runners, with each planned id named as its check, keeping the runners' own report of each planned command by its position in the sub-plan (the first command of a check is its result; a rerun is not). */
 function capturingReports(runners: CheckRunners, ids: readonly string[]): { runners: CheckRunners; reports: Map<number, CommandRunReport | undefined> } {

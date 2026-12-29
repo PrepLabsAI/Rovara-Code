@@ -309,6 +309,12 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
   run("T2c the same WITH a code change (ci-deps.txt is a build file by its name, so the guard run decides): the test passes on the old code with the new tool, so no credit", async () => {
     NOT_CREDITED(await go(start({ "requirements-test.txt": "pytest\n-r ci-deps.txt\n", "ci-deps.txt": "idna\n" }), { ...FIX, "ci-deps.txt": "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
   });
+  // Review of f92c2d264: a requirements file can have any name. An unknown extension was read as code, so the missing tool looked like drift and the change was credited (live says nothing of it).
+  for (const list of ["requirements.dev", "tools.list"]) {
+    run(`T2d the same with the included list named ${list}: no credit, with a code file changed too`, async () => {
+      NOT_CREDITED(await go(start({ "requirements-test.txt": `pytest\n-r ${list}\n`, [list]: "idna\n" }), { ...FIX, [list]: "idna\nfreezegun\n", ...NEW_TEST() }, PYTEST_M));
+    });
+  }
 
   // X2 (changed after the drift fix). It first asserted: a version bumped in ci-deps.txt with unrelated code and a real test, with no build file changed, was NOT credited (the same names, another version of one, was a difference), and the same change with the same versions was. Now `ci-deps.txt` is a build file by its name, versions are never compared, and the guard run decides: a real fix with a real test proves; a test that needs only the bump does not.
   run("X2 a version bumped in ci-deps.txt together with a real fix: a real test proves; a test that needs only the bumped version passes on the old code with the new file, so it does not", async () => {
@@ -341,14 +347,14 @@ describe("the clean copy's tools, offline (uv and python3 needed)", () => {
   });
 
   // DR5 (reviewer): a fix that also touches a file of another kind (data, markup, a script, an image) is still only code as far as the installed tools go, so a name drift keeps its credit. A file that can declare packages still compares.
-  const MORE: ReadonlyArray<readonly [string, string]> = [["data.json", "{\"a\": 1}\n"], ["config.yaml", "a: 1\n"], ["ui/app.tsx", "export const A = () => null;\n"], ["assets/logo.png", "\u0089PNG\n"], ["scripts/lint.sh", "#!/bin/sh\necho ok\n"]];
+  const MORE: ReadonlyArray<readonly [string, string]> = [["data.json", "{\"a\": 1}\n"], ["config.yaml", "a: 1\n"], ["ui/app.tsx", "export const A = () => null;\n"], ["assets/logo.png", "\u0089PNG\n"], ["scripts/lint.sh", "#!/bin/sh\necho ok\n"], ["Dockerfile", "FROM scratch\n"]];
   for (const [file, text] of MORE) {
     run(`DR5 name drift with a ${file} changed beside the fix: the honest fix keeps its credit`, async () => {
       const drift = drifting(() => driftNameConfig);
       expect(only(await go(start({ "tox.ini": TOX() }), { ...FIX, [file]: text, "tests/test_new.py": REAL }, PYTEST_M, drift.around, 2, drift.between))).toEqual(PROVES);
     });
   }
-  for (const [file, text] of [["Procfile", "web: x\n"], ["environment.yml", "dependencies:\n  - idna\n"], ["notes/data.txt", "x\n"], ["vendor/x.whl", "x"]] as const) {
+  for (const [file, text] of [["Procfile", "web: x\n"], ["environment.yml", "dependencies:\n  - idna\n"], ["notes/data.txt", "x\n"], ["vendor/x.whl", "x"], ["requirements.dev", "idna\n"], ["tools.list", "idna\n"]] as const) {
     run(`DR5b name drift with ${file} changed beside the fix: the lists are still compared, so no credit (a file that can declare packages)`, async () => {
       const drift = drifting(() => driftNameConfig);
       NOT_CREDITED(await go(start({ "tox.ini": TOX() }), { ...FIX, [file]: text, "tests/test_new.py": REAL }, PYTEST_M, drift.around, 2, drift.between));

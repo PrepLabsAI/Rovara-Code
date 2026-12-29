@@ -137,3 +137,20 @@ Four mutants of the fourth pass survived the recheck (no list for pip, no list f
 | D5 | `ONLY_CODE_FILE` | `.txt` counts as code | killed |
 | D6 | `ONLY_CODE_FILE` | a file with no extension counts as code | killed |
 | D7 | `ONLY_CODE_FILE` | the old list of code kinds back | killed (flow DR5: json, yaml, tsx, png, sh) |
+
+## Review of f92c2d264: the harmless kinds are named
+
+`ONLY_CODE_FILE` listed the unsafe extensions, so a package list with any other extension (`-r requirements.dev`, `-r tools.list` in `requirements-test.txt`) was read as code and a missing tool was credited. `HARMLESS_FILE` names the harmless kinds instead; everything else, and a file with no extension, is compared. `Dockerfile` and `LICENSE` are harmless by exact name. D4 to D7 above are about the old constant. Run against `tests/unit/proof/only-code-changed-1228.test.ts`.
+
+| # | Location | Mutant | Result |
+|---|---|---|---|
+| E1 | `onlyCodeChanged` | `every` repository to `some` | killed |
+| E2 | `onlyCodeChanged` | `every` source to `some` | killed |
+| E3 | `onlyCodeChanged` | a conda environment file counts as harmless | killed |
+| E4 | `HARMLESS_FILE` | any lower-case extension is harmless | killed |
+| E5 | `HARMLESS_FILE` | `.list` is harmless | killed |
+| E6 | `HARMLESS_FILE` | the extension is not tied to the end of the path | killed |
+| E7 | `HARMLESS_FILE` | `Dockerfile` and `LICENSE` match as the end of a longer name | killed |
+| E8 | `HARMLESS_FILE` | `Dockerfile` and `LICENSE` are compared | killed |
+| E9 | `onlyCodeChanged` | a changed build file is ignored | killed |
+| E10 | `HARMLESS_FILE` | JSON and YAML are compared | killed |
