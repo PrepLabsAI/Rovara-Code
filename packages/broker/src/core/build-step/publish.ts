@@ -18,7 +18,9 @@ import {
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
 import { pushedBranchHead } from "./branch-visible.js";
 import { stopRefOf } from "../task-view/stop-ref.js";
-import { lessonsUsedOf, recordPublishedDiff, riskFromFiles, ticketIssueKeyOf, verifyPublishedChanges } from "./changed-files.js";
+import { lessonsUsedOf, recordPublishedDiff, riskFromFiles, ticketIssueKeyOf, verifyPublishedChanges, type VerifyPassOptions } from "./changed-files.js";
+import { markTestReviewDue } from "./test-review-pass.js";
+import { checkingModelOf } from "./tier-review-calls.js";
 import { openBranchWriters } from "../branch-sync/branch-writers.js";
 import { linkedChangeRequestStep } from "../proof/revert/linked-change-requests.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
@@ -359,14 +361,26 @@ async function readPublicationHead(deps: TaskFlowDeps, operation: OperationRecor
 // ---- the end of a publication
 
 /**
+ * OP 1228: where the checking model is sent a reply format, the publication does not ask the reviews: it has no end time of its own inside a function that lives 60 seconds, and a first use of a format can take longer, which froze the
+ * function in the middle of the call. The task goes on the review pass's due list (due at once, never looked at, so it is taken first), exactly as the merge job leaves them; the pull request says "being reviewed" until the pass keeps the
+ * answers. Any other model: asked here, as before. A model that cannot be read is left to the pass too.
+ */
+async function reviewsLeftToPass(deps: TaskFlowDeps, task: TaskRecord): Promise<VerifyPassOptions> {
+  if (deps.tierReviewTakesFormat === undefined) return {};
+  const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
+  if (checking === undefined || !(await deps.tierReviewTakesFormat(checking.model).catch(() => true))) return {};
+  return { reviewsOwed: () => markTestReviewDue(deps.store, deps.companyId, task.taskId, (deps.now?.() ?? new Date()).getTime()) };
+}
+
+/**
  * Reads the changed files from the code host and judges the risk now (`verifyPublishedChanges`), once the last repository has its pull request (a list read while another repository's is still to come is not the whole change).
  * Best effort: a host that cannot answer leaves it to merge tracking's sweep, which asks again.
  */
-async function judgeRiskAtOnce(deps: TaskFlowDeps, taskId: string, registered: Pick<WorkflowSnapshot, "stage" | "state">): Promise<void> {
+export async function judgeRiskAtOnce(deps: TaskFlowDeps, taskId: string, registered: Pick<WorkflowSnapshot, "stage" | "state">): Promise<void> {
   if (registered.stage === "PULL_REQUEST" && registered.state === "READY") return;
   try {
     const fresh = await readTask(deps, taskId);
-    if (fresh !== undefined) await verifyPublishedChanges(deps, fresh);
+    if (fresh !== undefined) await verifyPublishedChanges(deps, fresh, undefined, await reviewsLeftToPass(deps, fresh));
   } catch (error) {
     log(deps, { event: "build_step.risk_not_judged_at_once", taskId, error: error instanceof Error ? error.name : "unknown" });
   }

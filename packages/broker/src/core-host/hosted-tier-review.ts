@@ -116,18 +116,21 @@ const provablyUncharged = (response: Response): boolean => GATEWAY_REFUSALS.has(
  * so one timeout says "not ready yet", not "never": later items are sent the format again soon. One timeout must not cost the format for an hour.
  */
 const REPLY_FORMAT_PAUSE_MS = 600_000;
-/** After this many refusals of the format in a row (no answer with the format between), the model is sent none for an hour: a refusal that repeats is the model's or the account's, not one reply that could not match the schema (Opus and Sonnet 5.6 answer 400 for that one, and the same request can then succeed). */
+/** After this many refusals of the format in a row, or this many unanswered requests with it (no answer with the format between), the model is sent none for an hour: a refusal that repeats is the model's or the account's, not one reply that could not match the schema (Opus and Sonnet 5.6 answer 400 for that one, and the same request can then succeed). */
 const REPLY_FORMAT_REFUSALS_IN_A_ROW = 3;
 const REPLY_FORMAT_LONG_PAUSE_MS = 3_600_000;
 /** What the process remembers, per model name, of the reply format: until when it is paused, and how many refusals came in a row. Kept in this process only: a restart, or another server, starts without it (the per-item rules in `test-review-run.ts` do not depend on it). */
 function replyFormatMemory(now: () => number) {
-  const state = new Map<string, { until: number; refusals: number }>();
+  const state = new Map<string, { until: number; refusals: number; silences: number }>();
+  const of = (alias: string): { until: number; refusals: number; silences: number } => state.get(alias) ?? { until: 0, refusals: 0, silences: 0 };
+  /** Keeps the counts, and pauses the model: an hour once `inARow` reaches the limit, else ten minutes. A pause already longer (another call's, in flight at the same time) is never shortened. */
+  const pause = (alias: string, counts: { refusals: number; silences: number }, inARow: number): void => { state.set(alias, { ...counts, until: Math.max(of(alias).until, now() + (inARow >= REPLY_FORMAT_REFUSALS_IN_A_ROW ? REPLY_FORMAT_LONG_PAUSE_MS : REPLY_FORMAT_PAUSE_MS)) }); };
   return {
     paused: (alias: string): boolean => (state.get(alias)?.until ?? 0) > now(),
     /** A request that carried the format was refused: the number of refusals in a row, now counting this one. */
-    refused: (alias: string): number => { const refusals = (state.get(alias)?.refusals ?? 0) + 1; state.set(alias, { refusals, until: now() + (refusals >= REPLY_FORMAT_REFUSALS_IN_A_ROW ? REPLY_FORMAT_LONG_PAUSE_MS : REPLY_FORMAT_PAUSE_MS) }); return refusals; },
-    /** A request that carried the format went unanswered: a pause, and the refusals in a row stay as they were. */
-    unanswered: (alias: string): void => { state.set(alias, { refusals: state.get(alias)?.refusals ?? 0, until: now() + REPLY_FORMAT_PAUSE_MS }); },
+    refused: (alias: string): number => { const { refusals, silences } = of(alias); pause(alias, { refusals: refusals + 1, silences }, refusals + 1); return refusals + 1; },
+    /** A request that carried the format went unanswered: counted like a refusal, in a count of its own (neither starts the other again). */
+    unanswered: (alias: string): void => { const { refusals, silences } = of(alias); pause(alias, { refusals, silences: silences + 1 }, silences + 1); },
     /** A request that carried the format was answered: the format works for this model. */
     answered: (alias: string): void => { state.delete(alias); },
   };
@@ -184,7 +187,7 @@ function usagePayload(input: { provider: string; modelId: string; usage: Record<
 type UnbookedUsage = Parameters<UsageBooking["bookUsageReport"]>[0];
 
 /** The call and the meter the tier pass takes (`deps.tierReviewCall`, `deps.tierReviewMeter`), or undefined when this install cannot make them (no gateway, no task-token key): the tier pass then says the reviews could not run. */
-export function hostedTierReview(options: HostedTierReviewOptions): { call: TierReviewCall; meter: TierReviewMeter; sweep: NonNullable<TaskFlowDeps["tierReviewSettleHeld"]> } | undefined {
+export function hostedTierReview(options: HostedTierReviewOptions): { call: TierReviewCall; meter: TierReviewMeter; sweep: NonNullable<TaskFlowDeps["tierReviewSettleHeld"]>; takesFormat: NonNullable<TaskFlowDeps["tierReviewTakesFormat"]> } | undefined {
   const { flow, companyId } = options;
   const settings = readGatewayModelAccess(options.env);
   if (settings === undefined || "problem" in settings) return undefined;
@@ -447,11 +450,13 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       throw error;
     }
   };
-  return { call, meter, sweep: (maxMs: number) => sweepHeldReviewCalls(settleDeps, maxMs) };
+  /** OP 1228: whether a review on this model would be sent a reply format (a pause aside). A read that fails answers yes: the caller that asks has no time for a first compile. */
+  const takesFormat = async (model: ModelSelection | undefined): Promise<boolean> => { const alias = await modelOf(model); return alias === undefined || isClaudeAgentModel(alias); };
+  return { call, meter, takesFormat, sweep: (maxMs: number) => sweepHeldReviewCalls(settleDeps, maxMs) };
 }
 
 /** Gives the flow's deps the hosted call and meter, where this install can make them. Without them the tier pass records that the reviews could not run, and the change cannot merge through Rovara. */
 export function wireHostedTierReview(options: HostedTierReviewOptions): void {
   const built = hostedTierReview(options);
-  if (built !== undefined) Object.assign(options.flow, { tierReviewCall: built.call, tierReviewMeter: built.meter, tierReviewSettleHeld: built.sweep });
+  if (built !== undefined) Object.assign(options.flow, { tierReviewCall: built.call, tierReviewMeter: built.meter, tierReviewTakesFormat: built.takesFormat, tierReviewSettleHeld: built.sweep });
 }

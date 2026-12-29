@@ -41,7 +41,7 @@ function rowsStore() {
   } };
 }
 
-function world(input: { alias?: string; now?: () => Date; store?: ReturnType<typeof rowsStore>["store"]; taskLimitMicros?: number; taskLimitSupported?: () => Promise<boolean>; room?: number; reply?: () => Promise<Response> | Response; booking?: (report: unknown) => Promise<boolean>; timeoutMs?: number } = {}) {
+function world(input: { routeDown?: true; alias?: string; now?: () => Date; store?: ReturnType<typeof rowsStore>["store"]; taskLimitMicros?: number; taskLimitSupported?: () => Promise<boolean>; room?: number; reply?: () => Promise<Response> | Response; booking?: (report: unknown) => Promise<boolean>; timeoutMs?: number } = {}) {
   const posts: Array<{ headers: Headers; body: string }> = [];
   const booked: unknown[] = [];
   const fetchStub = (async (url: string | URL, init?: RequestInit) => {
@@ -53,7 +53,7 @@ function world(input: { alias?: string; now?: () => Date; store?: ReturnType<typ
     return new Promise<Response>((resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))); Promise.resolve(reply()).then(resolve, reject); });
   }) as unknown as typeof fetch;
   const logs: Array<Record<string, unknown>> = [];
-  const flow = { log: (entry: Record<string, unknown>) => { logs.push(entry); }, store: input.store ?? (input.taskLimitMicros === undefined ? rowsStore().store : { ...rowsStore().store, get: async () => ({ ...TASK, taskLimitMicros: input.taskLimitMicros }) }), companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => ({ alias: input.alias ?? MODEL }) } };
+  const flow = { log: (entry: Record<string, unknown>) => { logs.push(entry); }, store: input.store ?? (input.taskLimitMicros === undefined ? rowsStore().store : { ...rowsStore().store, get: async () => ({ ...TASK, taskLimitMicros: input.taskLimitMicros }) }), companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => { if (input.routeDown === true) throw new Error("down"); return { alias: input.alias ?? MODEL }; } } };
   const built = hostedTierReview({
     env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now: input.now ?? (() => new Date()),
     taskRoomUsd: async () => input.room ?? 5, booking: { bookUsageReport: input.booking ?? (async (report) => { booked.push(report); return true; }) }, fetch: fetchStub, ...(input.taskLimitSupported === undefined ? {} : { taskLimitSupported: input.taskLimitSupported }), ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
@@ -313,6 +313,62 @@ describe("OP 1228: the reply format on a Claude call", () => {
     clock += 600_000;
     await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined); // n = 7: refused, the third in a row
     expect(w.logs.filter((line) => line["event"] === "tier_review.reply_format_refused").map((line) => line["inARow"])).toEqual([1, 2, 3]);
+  });
+
+  it("three unanswered calls with the format in a row pause it for an hour; a pause already on is never shortened; an answer starts the count again", async () => {
+    let clock = Date.parse("2026-12-28T10:00:00Z");
+    let n = 0;
+    const w = world({ timeoutMs: 30, now: () => new Date(clock), reply: () => (++n === 3 ? OK() : new Promise<Response>(() => undefined)) });
+    const sent = async (): Promise<boolean> => { await w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined); return "output_config" in bodyOf(w.posts.at(-1)!); };
+    for (const step of [1, 2, 3]) { expect(await sent(), `call ${String(step)}`).toBe(true); clock += 600_000; }
+    // The third was answered: two more silences are 1 and 2 (ten minutes each), the next is the third.
+    for (const step of [4, 5, 6]) { expect(await sent(), `call ${String(step)}`).toBe(true); clock += 600_000; }
+    expect(await sent(), "an hour after three in a row").toBe(false);
+    clock += 3_000_000 - 1;
+    expect(await sent(), "a millisecond before the hour").toBe(false);
+    clock += 1;
+    expect(await sent()).toBe(true);
+  });
+
+  it("the two counts do not start each other again, and a shorter pause from a call that was in flight never cuts the hour short", async () => {
+    let clock = Date.parse("2026-12-28T10:00:00Z");
+    const waiting: Array<(response: Response) => void> = [];
+    let mode: "hang" | "refuse" | "held" = "hang";
+    // (an unanswered call here is a 504 from a load balancer: counted like a call cut off, with no timer in the test)
+    const w = world({ now: () => new Date(clock), reply: () => (mode === "hang" ? new Response("{}", { status: 504 }) : mode === "refuse" ? new Response("{}", { status: 400 }) : new Promise<Response>((resolve) => { waiting.push(resolve); })) });
+    const call = () => w.run(PROMPT, { format: TEST_REVIEW_FORMAT }).catch(() => undefined);
+    const sent = () => "output_config" in bodyOf(w.posts.at(-1)!);
+    await call(); clock += 600_000;
+    await call(); clock += 600_000;
+    mode = "refuse";
+    await call(); clock += 600_000;
+    mode = "hang";
+    await call();
+    clock += 600_000;
+    await call();
+    expect(sent(), "two silences, a refusal, a silence: the third silence, an hour").toBe(false);
+    // A call sent before the hour began ends after it did: its ten minutes do not replace the hour.
+    clock += 3_600_000;
+    mode = "held";
+    const first = call(); const second = call();
+    await vi.waitFor(() => { expect(waiting).toHaveLength(2); });
+    waiting[0]!(new Response("{}", { status: 504 }));
+    await first;
+    mode = "refuse"; // the plain re-send is refused too
+    waiting[1]!(new Response("{}", { status: 400 }));
+    await second;
+    clock += 600_000;
+    const withFormatSoFar = () => w.posts.filter((post) => "output_config" in bodyOf(post)).length;
+    const before = withFormatSoFar();
+    await call();
+    expect(withFormatSoFar(), "still inside the hour").toBe(before);
+  });
+
+  it("says which models are sent a format: a Claude model, not another, and a model that cannot be named", async () => {
+    expect(await world().built.takesFormat(undefined)).toBe(true);
+    expect(await world({ routeDown: true }).built.takesFormat(undefined), "cannot be named: yes, never ask it with no time").toBe(true);
+    expect(await world({ alias: "gpt-5.1" }).built.takesFormat({ provider: "openai", modelId: "gpt-5.1" })).toBe(false);
+    expect(await world().built.takesFormat({ provider: "anthropic", modelId: "claude-sonnet-4-6" })).toBe(true);
   });
 
   it("an access fault is not a refusal of the format: the gateway's 503 (Bedrock 401 or 403: not enabled, unavailable) and 403 are the call's own failure, with no second request, no line, and the format stays on", async () => {

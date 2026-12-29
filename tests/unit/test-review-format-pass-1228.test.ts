@@ -2,7 +2,7 @@
 // the real rule and the kept row. A request that carried the format and got no answer is kept as `format_unanswered` (NOT final); the next ask of the same requirement goes out plain, so a requirement can never use its attempts on the
 // format alone; a claim taken over from an asker that never ended is asked plain. (The ten-minute pause per model is the transport's: `hosted-tier-review-format-1228.test.ts`.) Fixtures are those of `test-review-pass-1217.test.ts`.
 import { randomUUID } from "node:crypto";
-import { TierReviewNoRetry, type SchemaTrace } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewNoRetry, type SchemaTrace } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { TEST_REVIEW_FORMAT, KIND_REVIEW_FORMAT } from "../../packages/broker/src/core/build-step/review-reply-schemas.js";
 import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, queryAll, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
@@ -16,10 +16,11 @@ import { markTestReviewDue, runTestReviewPass, testReviewDueKey, TEST_REVIEW_PAS
 import { formatOffFor, formatOffForAny } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { REVIEW_TIMEOUT_MS } from "../../packages/broker/src/core/decisions/tier-reviewer.js";
 import { TEST_REVIEW_CLAIM_STALE_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { judgeRiskAtOnce } from "../../packages/broker/src/core/build-step/publish.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
-import { kindReviewKeyFor } from "../../packages/broker/src/core/proof/row-kind.js";
+import { KIND_REVIEW_CHECK_ID, kindReviewKeyFor } from "../../packages/broker/src/core/proof/row-kind.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { ORG } from "../support/service-host.js";
 
@@ -264,6 +265,39 @@ describe("OP 1228: the reply format in the review pass and in the publication", 
     expect(await w.store.get(key), "asked and kept: given back").toBeUndefined();
   });
 
+  // Kills: the claim given back when the only requirements left are cut ones held for a later pass: the next ask would carry the format again.
+  it("a taken-over claim whose requirements are all held (cut, something else owed) stays a takeover: the next ask is plain", async () => {
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    const key = { ...(await w.workspace()), sk: `TEST_REVIEW_CLAIM#${CODE.digest}#proposed-1` };
+    const task = w.task();
+    const run = (extra: object = {}) => runTestReviews(w.deps, task, { workflow: (task as { workflow: WorkflowSnapshot }).workflow, proof, read: files, files: w.patched, endsAt: w.clock() + TEST_REVIEW_PASS_MAX_MS, ...extra });
+    const deps = w.deps as unknown as { tierReviewCall: unknown };
+    const answering = deps.tierReviewCall;
+    deps.tierReviewCall = async () => { throw new TierReviewAnswerCut('{"answers":['); };
+    await run();
+    expect((await keptOf(w)).reviews[reviewKey("1")]).toEqual({ ran: false, failure: "answer_cut" });
+    deps.tierReviewCall = answering;
+    await w.store.put({ item: { ...key, entityType: "TEST_REVIEW_CLAIM", taskId: "gone", token: "old", claimedAt: w.clock() - TEST_REVIEW_CLAIM_STALE_MS - 1 } });
+    await run({ othersOwed: true });
+    expect(w.calls, "held: nothing asked").toEqual([]);
+    expect((await w.store.get(key))?.["claimedAt"], "left, already stale").toBe(0);
+    await run();
+    expect(w.calls.map((call) => call.format)).toEqual([undefined]);
+    expect(await w.store.get(key), "given back").toBeUndefined();
+  });
+
+  // Kills: the kind review forgetting that it took its claim over.
+  it("the kind review: a claim taken over from an asker that never ended is asked plain", async () => {
+    const claims = [...PLAN.claims, { id: "3", text: "The route handler lives in src/app.ts", kind: "detail" as const }];
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    const task = w.task();
+    await w.store.put({ item: { ...(await w.workspace()), sk: `TEST_REVIEW_CLAIM#${CODE.digest}#${KIND_REVIEW_CHECK_ID}`, entityType: "TEST_REVIEW_CLAIM", taskId: "gone", token: "old", claimedAt: w.clock() - TEST_REVIEW_CLAIM_STALE_MS - 1 } });
+    await runKindReviews(w.deps, task, { workflow: (task as { workflow: WorkflowSnapshot }).workflow, proof: { ...proof, plan: { ...PLAN, claims } }, read: files, files: w.patched, endsAt: w.clock() + TEST_REVIEW_PASS_MAX_MS });
+    expect(w.calls.map((call) => call.format)).toEqual([undefined]);
+  });
+
   // Kills: `some` read as `every`: one call asks several requirements together, so one that calls for plain makes the call plain; and the three rules each alone.
   it("`formatOffFor`: each rule alone, and a call that asks several requirements is plain when any one of them calls for it", () => {
     const outage = { ran: false as const, failure: "unavailable" };
@@ -297,5 +331,104 @@ describe("OP 1228: the reply format in the review pass and in the publication", 
     w.advance(60_000);
     await run();
     expect(w.calls.map((call) => call.format)).toEqual([KIND_REVIEW_FORMAT, undefined]);
+  });
+});
+
+describe("OP 1228: a model that is sent a format has its reviews left to the pass by the publication (`judgeRiskAtOnce`, no end time of its own)", () => {
+  const publish = (w: World, n = 0) => judgeRiskAtOnce(w.deps, w.ids[n]!, { stage: "WAIT_FOR_MERGE", state: "WAITING" });
+  const takes = (w: World, answer: boolean | Error) => { (w.deps as unknown as { tierReviewTakesFormat: unknown }).tierReviewTakesFormat = async () => { if (answer instanceof Error) throw answer; return answer; }; };
+  const rowWords = async (w: World, n = 0) => rowsOf(w.ids[n]!, { ...proof, testRules: await readKeptTestRules(w.deps, await w.workspace(n), CODE.digest) }).map((row) => [row.result, row.ruleVerdict?.reason, row.ruleVerdict?.words]);
+
+  // Kills: the publication asking with the format inside a 60 second function (a first compile froze it: nothing kept, the claim left behind); a deferred review the pass does not find, or words that claim a result.
+  it("publication asks nothing and leaves no claim; the task is due at once; the pass asks with the format; cold, then answered", async () => {
+    const w = world({ host: true });
+    await w.verified({ notYet: true });
+    takes(w, true);
+    await publish(w);
+    expect(w.calls, "nothing asked at publication: the test review and the kind review").toEqual([]);
+    expect(await queryAll(w.store, { pk: (await w.workspace()).pk, sk: { op: "beginsWith", prefix: "TEST_REVIEW_CLAIM#" } })).toEqual([]);
+    expect(await dueRow(w)).toMatchObject({ entityType: "TEST_REVIEWS_DUE", lastRunAt: 0, dueAt: w.clock() });
+    expect(await w.store.get(verifiedFilesKey(await w.workspace(), CODE.digest)), "no quiet time: the pass owns it").toMatchObject({ testReviewsByPass: true });
+    for (const [result, reason, words] of await rowWords(w)) { expect(result, "no early Ready").not.toBe("proven"); expect(reason, "the merge hold's own reason: never \"couldn't check\"").toBe("review_not_asked"); expect(words).toBe("Rovara's test is being reviewed"); }
+    w.setMode("cold");
+    expect(await runTestReviewPass(w.ports()), "the very next pass takes it").toMatchObject({ looked: 1 });
+    expect(w.calls).toEqual([{ format: TEST_REVIEW_FORMAT }]);
+    for (const [result] of await rowWords(w)) expect(result).not.toBe("proven");
+    w.advance(60_000);
+    await runTestReviewPass(w.ports());
+    expect(w.calls.map((call) => call.format)).toEqual([TEST_REVIEW_FORMAT, undefined]);
+    expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
+  });
+
+  // Kills: the kind review asked by the publication, or lost by leaving it to the pass.
+  it("the kind review is left to the pass too", async () => {
+    const claims = [...PLAN.claims, { id: "3", text: "The route handler lives in src/app.ts", kind: "detail" as const }];
+    const w = world({ host: true });
+    (w.deps as unknown as { designReview: unknown }).designReview = { proofContext: async () => ({ ...proof, plan: { ...PLAN, claims } }) };
+    await w.verified({ notYet: true });
+    takes(w, true);
+    await publish(w);
+    expect(w.calls).toEqual([]);
+    await runTestReviewPass(w.ports());
+    expect(w.calls.map((call) => call.format)).toEqual([TEST_REVIEW_FORMAT, KIND_REVIEW_FORMAT]);
+  });
+
+  it("a model sent no format is asked by the publication as before; a model that cannot be read is left to the pass", async () => {
+    const plain = world({ host: true });
+    await plain.verified({ notYet: true });
+    takes(plain, false);
+    await publish(plain);
+    expect(plain.calls).toHaveLength(1);
+    expect(await dueRow(plain)).toBeUndefined();
+    const unread = world({ host: true });
+    await unread.verified({ notYet: true });
+    takes(unread, new Error("down"));
+    await publish(unread);
+    expect(unread.calls).toEqual([]);
+    expect(await dueRow(unread)).toBeDefined();
+  });
+
+  // The process dies in the middle of the pass's call: nothing is kept, the claim stays, and the ask that takes it over is plain.
+  it("the process dies mid-call: the next pass past the claim's life asks plain and answers", async () => {
+    const w = world({ host: true });
+    await w.verified({ notYet: true });
+    takes(w, true);
+    await publish(w);
+    const deps = w.deps as unknown as { tierReviewCall: unknown };
+    const answering = deps.tierReviewCall;
+    let reached: () => void = () => undefined;
+    const inFlight = new Promise<void>((resolve) => { reached = resolve; });
+    deps.tierReviewCall = () => { reached(); return new Promise<string>(() => undefined); };
+    void runTestReviewPass(w.ports());
+    await inFlight;
+    deps.tierReviewCall = answering;
+    w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
+    await runTestReviewPass(w.ports());
+    expect(w.calls).toEqual([{ format: undefined }]);
+    expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
+  });
+
+  // Kills: two tasks of one pass sharing a claim, a kept row or the plain rule.
+  it("two tasks at once: both are asked with the format in one pass, in flight together; both cold, both asked again plain", async () => {
+    const w = world({ host: true, tasks: 2 });
+    await w.verified({ notYet: true });
+    takes(w, true);
+    await publish(w, 0);
+    await publish(w, 1);
+    expect(w.calls).toEqual([]);
+    const deps = w.deps as unknown as { tierReviewCall: (input: unknown) => Promise<string> };
+    const stub = deps.tierReviewCall;
+    let arrived = 0;
+    let release: () => void = () => undefined;
+    const both = new Promise<void>((resolve) => { release = resolve; });
+    deps.tierReviewCall = async (input) => { arrived += 1; if (arrived === 2) release(); await both; return stub(input); };
+    w.setMode("cold");
+    expect(await runTestReviewPass(w.ports())).toMatchObject({ looked: 2 });
+    expect(w.calls).toEqual([{ format: TEST_REVIEW_FORMAT }, { format: TEST_REVIEW_FORMAT }]);
+    deps.tierReviewCall = stub;
+    w.advance(60_000);
+    await runTestReviewPass(w.ports());
+    expect(w.calls.slice(2)).toEqual([{ format: undefined }, { format: undefined }]);
+    for (const n of [0, 1]) expect(await provenRows(w, n)).toEqual(IDS.map((id) => [id, "proven"]));
   });
 });
