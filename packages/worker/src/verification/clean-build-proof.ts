@@ -11,11 +11,13 @@
 // FALLBACK: whenever the clean path cannot give an answer at least as good as today's, the caller runs the comparison on the agent's sandbox as before, and the reason is recorded (the task's timeline). That is: no round could be made (no sandbox
 // image, a dev container, an unsupported stack, an install that failed), a check that passed in the workspace did not pass on the clean copy, the time cap ran out, or the original code could not be shown on a clean copy.
 // What never changes: a report the AGENT could have written is never trusted (that path keeps `untrustedReports`), and a failed or unconfirmed run never upgrades a verdict.
-import { redactText, type CheckEntry, type CommandRun, type TestProof } from "@agentx/contracts";
+import { redactText, type CheckEntry, type CommandRun, type ProjectCommand, type TestProof } from "@agentx/contracts";
 import type { ProofRound } from "../proof-round.js";
 import type { CandidateRepositoryIdentity } from "./candidate.js";
+import { TEST_TOOLS_FAILURE_PREFIX } from "../dependency-test-tools.js";
 import { runChecks, withCheckIds, type CheckPlan } from "./checks.js";
 import { isWorkspaceUnsafe } from "./original-code.js";
+import { missingRunnerNote, missingRunnerOf } from "./runner-missing.js";
 import { changedTestFiles, runTestProof, testChecksToRerun, type TestProofRepository } from "./test-proof.js";
 
 /** The longest the whole clean attempt may take (making the round, the checks run again, and the comparison). */
@@ -30,7 +32,7 @@ export type CleanRoundMaker = (candidate: readonly CandidateRepositoryIdentity[]
 
 export type CleanBuildOutcome =
   /** `reports`: what the clean round's own runners reported, per command run on it (`round.reports()`, read before the round is closed): Rovara's reports of the clean copy, never the agent's. */
-  | { kind: "proof"; proof: TestProof; notes: string[]; reports: CommandRun[] }
+  | { kind: "proof"; proof: TestProof; notes: string[]; reports: CommandRun[]; /** A check ran no test on the clean copy because its test runner is not installed there (`missingRunnerOf`): the words for the timeline and the proof's clean re-run note. */ runnerMissing?: string }
   /**
    * The comparison goes on in the agent's sandbox. `reason` is undefined when there was nothing to run again (nothing to say). `notes` are the round's own notes (what its install came from, and so on), when a round was made: they are kept
    * with the reason so the timeline and the proof record say WHY the clean re-run did not run (redacted, one line each, bounded).
@@ -169,6 +171,22 @@ export async function cleanBuildProof(input: CleanBuildProofInput): Promise<Clea
 export const failedOnCleanCopy = (entry: CheckEntry): boolean =>
   entry.after === "failed" && typeof entry.exitCode === "number" && entry.exitCode !== 126 && entry.exitCode !== 127 && entry.toolchainRefused === undefined;
 
+/**
+ * A check run again whose WHOLE output is its test runner's start-up error (`missingRunnerOf`: the runner is not installed in the clean copy): it ran no test, so it is neither a failing test nor a pass. It stays what `failedOnCleanCopy` made it (no
+ * comparison credit, no fallback to the agent's sandbox: nothing here is loosened); this only says what happened, in words, so a person can tell a missing tool from a failing test. Undefined when no check is like that.
+ */
+function runnerMissingWords(entries: readonly CheckEntry[], commands: readonly ProjectCommand[], round: Pick<ProofRound, "notes">): string | undefined {
+  for (const [at, entry] of entries.entries()) {
+    if (entry.after !== "failed" || missingRunnerOf(entry, commands[at]) === undefined) continue;
+    const found = missingRunnerOf(entry, commands[at])!;
+    // The round's note for tools that could not be installed (their names and the real reason) rides along: it is why the runner is missing when the project declared it.
+    const failure = roundNotesOf(round).find((note) => note.startsWith(TEST_TOOLS_FAILURE_PREFIX));
+    const reasons = failure === undefined ? undefined : /\((.*)\)$/u.exec(failure)?.[1];
+    return missingRunnerNote({ label: entry.label, runner: found.runner, output: entry.output, installNote: reasons === undefined ? undefined : `Not installed: ${reasons}.` });
+  }
+  return undefined;
+}
+
 /** Why the checks run again did not all pass on the clean copy, in words; undefined when they all did, or when every one that did not pass failed there (`failedOnCleanCopy`). */
 function notPassedWords(entries: readonly CheckEntry[], wanted: number): string | undefined {
   const broken = entries.find((entry) => entry.after !== "passed" && !failedOnCleanCopy(entry));
@@ -205,5 +223,15 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
     const reason = "the original code could not be shown on a clean copy";
     return seen.failedClean ? { kind: "no_comparison", reason } : fallback(reason);
   }
-  return { kind: "proof", proof, notes: round.notes(), reports: round.reports() };
+  const runnerMissing = runnerMissingWords(ran.entries, subPlan.readiness ?? [], round);
+  return { kind: "proof", proof, notes: withBuildFilesNote(proof, round.notes()), reports: round.reports(), ...(runnerMissing === undefined ? {} : { runnerMissing }) };
+}
+
+/** What a "passes on the original code" reading means when the original code ran WITH the change's build files and passed: the change's build files (a dependency, a test tool, a setting) made the test pass, not its code. */
+export const BUILD_FILES_ALONE_NOTE = "A test passes on the original code once the change's build files (dependencies, test tools, settings) are in place: the build files alone make it pass, so it does not show the change's code failing without it.";
+export function withBuildFilesNote(proof: Pick<TestProof, "items" | "originalRuns">, notes: readonly string[]): string[] {
+  // The same check: one whose reading is "passed on the old code" AND whose own run with the change's build files passed (another check's run says nothing about it).
+  const passedWithBuildFiles = new Set((proof.originalRuns ?? []).filter((run) => run.side === "base_with_head_build" && run.after === "passed").map((run) => run.checkId));
+  const sameCheck = proof.items.some((item) => item.verdict === "does_not_prove" && item.reason === "passed_on_old" && passedWithBuildFiles.has(item.checkId));
+  return sameCheck && !notes.includes(BUILD_FILES_ALONE_NOTE) ? [...notes, BUILD_FILES_ALONE_NOTE] : [...notes];
 }

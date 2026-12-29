@@ -24,7 +24,10 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TEST_PROOF_RAW_COMMAND_MAX, TEST_PROOF_RAW_RUNS_MAX, TEST_PROOF_RAW_TESTS_MAX, TestProofWriteSchema, TEST_PROOF_CONTROL_RUNS_MAX, type TestProofControlRun, checkOutputTail, type TestProofOriginalRun, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
+import { toxIncludes } from "../dependency-test-tools.js";
+import type { InstalledNames } from "../installed-names.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
+import { missingRunnerOf } from "./runner-missing.js";
 import { isTestPath } from "./test-paths.js";
 import { inlineChangeOf } from "./rust-inline-tests.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
@@ -123,8 +126,8 @@ interface ChangedTests {
 
 /** The test files the candidate added, changed or deleted versus the start commit, in one repository. */
 /** Notes a changed path's build-file and test-support roles (P3) and says whether it is a test path (the only kind the rest of `changedTestFiles` keeps). */
-function sortedAsTest(result: ChangedTests, path: string): boolean {
-  const build = isBuildFile(path);
+function sortedAsTest(result: ChangedTests, path: string, toxIncluded: ReadonlySet<string>): boolean {
+  const build = isBuildFile(path) || toxIncluded.has(path);
   if (build) result.build.push(path);
   if (isTestPath(path)) return true;
   if (isTestSupportPath(path)) result.support.push(path);
@@ -146,17 +149,31 @@ async function changedInlineTests(repository: Pick<TestProofRepository, "directo
   }
 }
 
+/**
+ * Deep check 1227: the files the repository's tox.ini (the original's or the candidate's) reads its test requirements from with `-r` (they declare test tools, so a change to one is a build-file change: `isBuildFile`).
+ * Read from the two commits' root tox.ini, as the clean copy's test-tool reader does; a repository with none (or one that cannot be read) names none.
+ */
+async function toxIncludedFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<Set<string>> {
+  const included = new Set<string>();
+  for (const revision of [`${repository.startCommit}`, `${repository.candidateTreeSha}`]) {
+    const text = await git(repository.directory, ["show", `${revision}:tox.ini`], {}, false).catch(() => undefined);
+    if (text !== undefined) for (const path of toxIncludes(text)) included.add(path);
+  }
+  return included;
+}
+
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
   const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], harness: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
+  const toxIncluded = await toxIncludedFiles(repository);
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [fromMode, toMode, , , status] = fields[index]!.replace(/^:/, "").split(" ");
     const path = fields[index + 1]!;
     if (path === "" || fromMode === GITLINK_MODE || toMode === GITLINK_MODE) continue;
     result.harness.push(...[path].filter((one) => changesOldTests(one, status === "A", { test: isTestPath(one), support: isTestSupportPath(one) })));
     // X3 Rust: a source file that adds or changes tests in the file itself (`#[cfg(test)] mod tests`) is a changed test file too; its code, if it changed, still counts as the change's code.
-    if (!sortedAsTest(result, path) && !(await changedInlineTests(repository, path, status, result))) continue;
+    if (!sortedAsTest(result, path, toxIncluded) && !(await changedInlineTests(repository, path, status, result))) continue;
     result.paths.push(path);
     if (status === "D") result.deleted += 1;
     else {
@@ -275,6 +292,8 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const views: ViewContext = { options, commands, reports, changed: { paths: changedPresent, sources }, headReports: headReportsOf(options.headReports) };
   const buildChanged = perRepository.some(({ changed }) => changed.build.length > 0);
   const sourceChanged = perRepository.some(({ changed }) => changed.source > 0);
+  // Deep check 1227: what the candidate has installed, read once (the active side is the candidate's here), beside B's list.
+  const installed = installedFactsOf(await installedOf(options.runners), ran.installed, { buildChanged, sourceChanged, onlyCode: onlyCodeChanged(buildChanged, perRepository) });
   const changedSources = perRepository.flatMap(({ changed }) => changed.sources);
   const testFilesOnlyAdded = perRepository.every(({ changed }) => changed.changed === 0 && changed.deleted === 0);
   const pending: PendingCheck[] = [];
@@ -285,7 +304,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await withNewCodeMissing(await viewOf(views, index, ran, entry), newCodeFor);
     const text = classifyEntry(entry, options.signal.aborted, added, queried[position], changedSources);
-    pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
+    pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, ...installed, ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it. B1: C's command leaves out the words that select a test file the change added.
   const runnerOf = (index: number) => runnerIdOf(commands[index]!, options.rootPath);
@@ -359,7 +378,7 @@ interface Weakened { compared: TestProofWeakening[]; notCompared: Array<{ checkI
 // ---- P3: the runs on the original code, and what each says (the rule itself is fails-without-change.ts)
 
 /** One run of some checks on the original code: their entries, the reports their own commands wrote (read while it was shown), and the runners' structured reports (the clean round's), by plan index. */
-interface OriginalRun { entries: CheckEntry[]; oldReports: Map<number, ReadResult>; structured: Map<number, CommandRunReport | undefined> }
+interface OriginalRun { entries: CheckEntry[]; oldReports: Map<number, ReadResult>; structured: Map<number, CommandRunReport | undefined>; /** Deep check 1227: the package names the side this run was made on has installed (`installed-names.ts`); absent when the runners keep no list. */ installed?: InstalledNames }
 /** `commandOf`: the command to run for a plan index instead of the check's own (B1: the control's, `old-code-control.ts`); undefined keeps the check's. */
 type OnOriginal = (indexes: readonly number[], overlayOf: (changed: ChangedTests) => string[], withHeadBuild?: boolean, commandOf?: (index: number) => ProjectCommand | undefined) => Promise<OriginalRun>;
 /** B's overlay: the change's test files and its test support. */
@@ -382,14 +401,17 @@ async function runOnOriginal(input: { options: RunTestProofOptions; commands: re
   try {
     return await input.originalCode.run(async () => {
       if (!moved) for (const report of reports.values()) if (report.spec.source === "file") await unlink(report.path).catch(() => undefined);
-      const round = await runChecks(subPlan, capture.runners, { budgetMs: input.budgetMs, signal: options.signal });
+      const ran = await runChecks(subPlan, capture.runners, { budgetMs: input.budgetMs, signal: options.signal });
+      // A run whose WHOLE output is its test runner's start-up error ran no test: it is no failure of the old code and no proof (`missing-runner`: closed reading), so it is a check that did not run.
+      const round = { ...ran, entries: ran.entries.map((entry, position) => (entry.after === "failed" && missingRunnerOf(entry, commands[indexes[position]!]) !== undefined ? { ...entry, after: "not_run" as const } : entry)) };
       // Read while the original code is shown, before the files are put back.
       const oldReports = new Map<number, ReadResult>();
       for (const [position, index] of indexes.entries()) {
         const report = reports.get(index);
         if (report !== undefined) oldReports.set(index, await oldReportOf(report, { command: commands[index]!, entry: round.entries[position], root: options.runners.reportRoot?.() ?? options.rootPath, moved }));
       }
-      return { entries: round.entries, oldReports, structured: new Map(indexes.map((index, position) => [index, capture.reports.get(position)])) };
+      const installed = await installedOf(options.runners);
+      return { entries: round.entries, oldReports, structured: new Map(indexes.map((index, position) => [index, capture.reports.get(position)])), ...(installed === undefined ? {} : { installed }) };
     });
   } catch (error) {
     if (isWorkspaceUnsafe(error)) unconfirmedStop = isUnconfirmedStop(error);
@@ -398,6 +420,29 @@ async function runOnOriginal(input: { options: RunTestProofOptions; commands: re
     if (!unconfirmedStop && !moved) for (const report of reports.values()) if (report.spec.source === "file") await restoreFile(report);
   }
 }
+
+/** The package names the side the runners' next command runs on has installed (inside `originalCode.run`, the original code's); a list that cannot be had is "unreadable", never absent. Undefined: these runners keep no list. */
+async function installedOf(runners: CheckRunners): Promise<InstalledNames | undefined> {
+  if (runners.installedNames === undefined) return undefined;
+  try { return await runners.installedNames(); } catch { return { state: "unreadable" }; }
+}
+
+/** The facts' part for the package lists: both sides' lists when the runners keep them, else nothing (the check reads as it always did). */
+const installedFactsOf = (head: InstalledNames | undefined, base: InstalledNames | undefined, changed: { buildChanged: boolean; sourceChanged: boolean; onlyCode: boolean }): Pick<CheckFacts, "installed"> => (head === undefined || base === undefined ? {} : { installed: { head, base, mayAlterTools: changed.buildChanged || changed.sourceChanged, onlyCode: changed.onlyCode } });
+
+/**
+ * Deep check 1227: the changed files that cannot alter what a side installs, so a fix that also touches a `.json`, `.yaml`, `.tsx`, `.png` or shell file keeps its credit when a package name drifts (DR5). The HARMLESS kinds are named: program
+ * source, markup, data, scripts, images, and `Dockerfile` and `LICENSE` by their exact names (a clean side starts from the sandbox's image, never one built from the repository's Dockerfile). Anything else is compared: a requirements file can
+ * have any name (`-r requirements.dev`, `-r tools.list`, no extension at all), so an unknown name may declare packages. A conda environment file is compared although it is YAML. The build files (`setup.py`, `noxfile.py`, `Pipfile`,
+ * `pyproject.toml`, `requirements*.txt`, `tox.ini`, ...) never get here: `isBuildFile` takes them out of `sources`, and one of them changed is `buildChanged`, which is never `onlyCode`.
+ */
+const HARMLESS_FILE = new RegExp(`(?:^|/)(?:Dockerfile|LICENSE)$|\\.(?:${[
+  "pyi?|pyx|pxd|[cm]?[jt]sx?|vue|svelte|go|rs|rb|java|kts?|scala|cs|php|swift|cc?|cpp|hh?|hpp|sql|sh|bash|zsh|ps1",
+  "md|mdx|rst|html?|css|scss|sass|less|jinja2?|j2|tmpl|graphql|proto|json|ya?ml|xml|csv|tsv|po|snap",
+  "png|jpe?g|gif|svg|ico|webp|pdf|woff2?|ttf",
+].join("|")})$`, "u");
+const CONDA_ENVIRONMENT_FILE = /(?:^|\/)(?:environment|conda|conda-env|conda-lock)[\w.-]*\.ya?ml$/u;
+export const onlyCodeChanged = (buildChanged: boolean, perRepository: ReadonlyArray<{ changed: Pick<ChangedTests, "sources"> }>): boolean => !buildChanged && perRepository.every(({ changed }) => changed.sources.every((path) => HARMLESS_FILE.test(path) && !CONDA_ENVIRONMENT_FILE.test(path)));
 
 /** The runners, with each planned id named as its check, keeping the runners' own report of each planned command by its position in the sub-plan (the first command of a check is its result; a rerun is not). */
 function capturingReports(runners: CheckRunners, ids: readonly string[]): { runners: CheckRunners; reports: Map<number, CommandRunReport | undefined> } {
@@ -715,6 +760,7 @@ async function addHeadBuild(pending: readonly PendingCheck[], onOriginal: OnOrig
     const entry = run.entries[position];
     if (entry === undefined) continue;
     one.facts.headBuild = (await headBuildSideOf(context, one.index, run, entry, added)).side;
+    if (one.facts.installed !== undefined) one.facts.installed = { ...one.facts.installed, headBuild: run.installed ?? { state: "unreadable" } };
   }
 }
 
@@ -745,7 +791,8 @@ async function replaceWithHeadBuild(pending: readonly PendingCheck[], onOriginal
     const entry = run.entries[position];
     if (entry === undefined) continue;
     const { side, newTests } = await headBuildSideOf(context, one.index, run, entry, added);
-    const facts = headBuildAsBase(one.facts, side, newTests);
+    const withNames = one.facts.installed === undefined ? one.facts : { ...one.facts, installed: { ...one.facts.installed, headBuild: run.installed ?? { state: "unreadable" as const } } };
+    const facts = headBuildAsBase(withNames, side, newTests);
     if (decideCheck(facts).verdict === "not_checked") continue;
     one.facts = facts;
     replaced.push(one.base.checkId);
