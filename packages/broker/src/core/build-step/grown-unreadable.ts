@@ -21,8 +21,16 @@ const ENTRIES: ReadonlyArray<{ opens: RegExp; ends: RegExp }> = [
   { opens: /^\{\s*"text"\s*:\s*"/u, ends: new RegExp(String.raw`"\s*,\s*"mustFix"\s*:\s*${FALSE}\s*\}`, "u") },
   { opens: new RegExp(String.raw`^\{\s*"mustFix"\s*:\s*${FALSE}\s*,\s*"text"\s*:\s*"`, "u"), ends: /"\s*\}(?=\s*(?:,|\]|$))/u },
 ];
-/** In an entry's words: a must-fix in any spelling, the start of another entry or list, or an escape that could spell one. */
-const HIDES = /must[\s_-]*(?:be[\s_-]*)?fix|"(?:text|findings)"\s*:|\\u/iu;
+/**
+ * In an entry's words: a must-fix in any spelling, the start of another entry or list, an escape that could spell one, or the end of an object (a string closed before a brace, or a brace before a comma, a bracket or another brace):
+ * the entry then ended there without its own `mustFix`, and the one found belongs to a later entry, whatever its keys are called.
+ */
+const HIDES = /must[\s_-]*(?:be[\s_-]*)?fix|"(?:text|findings)"\s*:|\\u|"\s*\}|\}\s*[,{[\]]/iu;
+/**
+ * Whether an entry's words could hold the structure of another entry: a quote that is not escaped (the string may have ended there) together with any brace or bracket, wherever it stands (`"the token leaks", {"note": ...` never closes
+ * its first object). With no such quote the words are one string, and a brace in them is text.
+ */
+const maySplit = (words: string): boolean => /[{}[\]]/u.test(words) && words.replace(/\\[\s\S]/gu, "").includes("\"");
 
 /** What follows the entry that opens `text`, or undefined when it is not a whole entry that plainly says it need not be fixed. */
 function afterHarmlessEntry(text: string): string | undefined {
@@ -31,7 +39,8 @@ function afterHarmlessEntry(text: string): string | undefined {
     if (open === null) continue;
     const words = text.slice(open[0].length);
     const end = ends.exec(words);
-    return end === null || HIDES.test(words.slice(0, end.index)) ? undefined : words.slice(end.index + end[0].length).trimStart();
+    const own = words.slice(0, end?.index);
+    return end === null || HIDES.test(own) || maySplit(own) ? undefined : words.slice(end.index + end[0].length).trimStart();
   }
   return undefined;
 }

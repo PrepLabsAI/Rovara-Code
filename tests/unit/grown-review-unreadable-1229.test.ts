@@ -120,14 +120,23 @@ describe("which unreadable answers may be asked again (nothing in them is, or co
   it.each([
     ["no text", ""], ["a part of the opening", "```json\n{\"find"], ["an opened list", "{\"findings\": ["], ["a quote inside a string", BROKEN], ["fenced", `\`\`\`json\n${BROKEN}\n\`\`\``],
     ["a raw line break in a string", `{"findings": [${entry("one\ntwo")}]}`], ["the bare list", `[${entry("a")}, ${entry("b")}]`], ["the other key order", "{\"findings\": [{\"mustFix\": false, \"text\": \"a \"b\" c\"}]}"],
-    ["cut after an entry", `{"findings": [${entry("a")},`], ["a closing mark too many", `{"findings": [${entry("a")}]}}`], ["false as a string", "{\"findings\": [{\"text\": \"a\", \"mustFix\": \"false\"}]}"],
+    ["braces in words whose quotes are all escaped", "{\"findings\": [{\"text\": \"the {a: \\\"b\\\", c } object\nis [unused]\", \"mustFix\": false}]}"], ["cut after an entry", `{"findings": [${entry("a")},`], ["a closing mark too many", `{"findings": [${entry("a")}]}}`], ["false as a string", "{\"findings\": [{\"text\": \"a\", \"mustFix\": \"false\"}]}"],
   ])("asked again: %s", (_name, text) => { expect(grownStopWhyOf(text)).toBe("none"); });
   it.each([
     ["words only", "This leaks the token.", "start_not_format"], ["words before the list", `The token leaks.\n${CLEAN}`, "start_not_format"], ["words after the list", `${CLEAN}\nBut the token leaks.`, "text_after_list"],
     ["another list", "{\"issues\": [{\"text\": \"x\"}]}", "start_not_format"], ["another key first", "{\"summary\": \"the token leaks\", \"findings\": [", "start_not_format"],
     ["an entry that is cut", `{"findings": [${entry("a")}, {"text": "the tok`, "entry_unclear"], ["cut in its mustFix", "{\"findings\": [{\"text\": \"x\", \"mustFix\": tr", "entry_unclear"],
     ["no mustFix", "{\"findings\": [{\"text\": \"the token leaks\"}]}", "entry_unclear"], ["mustFix null", "{\"findings\": [{\"text\": \"x\", \"mustFix\": null}]}", "entry_unclear"],
-    ["an entry without mustFix, swallowed by the next", `{"findings": [{"text": "the token leaks"}, ${entry("b")}]}`, "entry_unclear"], ["a must-fix hidden by a broken quote", `{"findings": [{"text": "a "b", "mustFix": true}, ${entry("c")}]}`, "entry_unclear"],
+    ["an entry without mustFix, swallowed by the next", `{"findings": [{"text": "the token leaks"}, ${entry("b")}]}`, "entry_unclear"],
+    ["an entry without mustFix, swallowed by one with other keys", "{\"findings\": [{\"text\": \"the token leaks\", \"severity\": \"critical\"}, {\"note\": \"b\", \"mustFix\": false}]}", "entry_unclear"],
+    ["the same, ended by a word that is not a string", "{\"findings\": [{\"text\": \"the token leaks\", \"blocking\": true}, {\"note\": \"b\", \"mustFix\": false}]}", "entry_unclear"],
+    ["a bare sentence between two entries", "{\"findings\": [{\"text\": \"a\"}, \"the token leaks\", {\"note\": \"b\", \"mustFix\": false}]}", "entry_unclear"],
+    ["the other key order, swallowing an entry with other keys", "{\"findings\": [{\"mustFix\": false, \"text\": \"a\"} {\"note\": \"the token leaks\"}]}", "entry_unclear"],
+    ["an entry that never closed, before one with other keys", "{\"findings\": [{\"text\": \"the token leaks\", {\"note\": \"b\", \"mustFix\": false}]}", "entry_unclear"],
+    ["the same with no comma", "{\"findings\": [{\"text\": \"the token leaks\"\n{\"note\": \"b\", \"mustFix\": false}]}", "entry_unclear"],
+    ["the same closed by a bracket", "{\"findings\": [{\"text\": \"the token leaks\"], [\"note\", \"b\", \"mustFix\": false}]}", "entry_unclear"],
+    ["the other key order, never closed", "{\"findings\": [{\"mustFix\": false, \"text\": \"a\", {\"note\": \"the token leaks\"}]}", "entry_unclear"],
+    ["a must-fix hidden by a broken quote", `{"findings": [{"text": "a "b", "mustFix": true}, ${entry("c")}]}`, "entry_unclear"],
     ["another spelling", "{\"findings\": [{\"text\": \"x\", \"must_fix\": true, \"mustFix\": false}]}", "entry_unclear"], ["words that say it", `{"findings": [${entry("this must be fixed first")} x]}`, "entry_unclear"],
     ["an escaped key", "{\"findings\": [{\"text\": \"x\", \"must\\u0046ix\": true, \"mustFix\": false}]}", "entry_unclear"],
   ])("never: %s", (_name, text, why) => { expect(grownStopWhyOf(text)).toBe(why); });
@@ -161,6 +170,20 @@ describe("an answer that could not be read, over the passes", () => {
     const notes = await world({ model: UNRATED }).round((input) => (input.purpose === "code_review" ? SHOWN : CLEAN));
     expect(notes.result).toMatchObject({ completed: false, failure: "malformed", mustFix: 0 });
     expect(notes.result.askAgain).toBeUndefined();
+  });
+  it("an answer that may not be asked again stays so when the next pass reads it from its mark", async () => {
+    const w = world();
+    expect((await w.round((input) => (input.purpose === "code_review" ? "The token leaks." : CLEAN))).result.askAgain).toBeUndefined();
+    const again = (await w.round(() => CLEAN)).result;
+    expect(again).toMatchObject({ completed: false, failure: "malformed" });
+    expect(again.askAgain).toBeUndefined();
+    expect(w.seen()).toEqual(["code_review:format", "security_review:format"]);
+  });
+  it("settling a round leaves the mark of a format call that never ended, so that review stays plain", async () => {
+    const w = world();
+    await w.marks.put("security_review", { state: "format_open" });
+    await w.marks.settle();
+    expect(await w.marks.get("security_review")).toEqual({ state: "format_open" });
   });
   it("one answer that may not be asked again holds the round, whatever the other says", async () => {
     const { result } = await world().round((input) => (input.purpose === "code_review" ? BROKEN : "The token leaks."));
