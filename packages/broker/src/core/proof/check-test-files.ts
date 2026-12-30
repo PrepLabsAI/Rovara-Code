@@ -134,6 +134,9 @@ export function testFilesOfCheck<File extends ChangedTest>(scope: CheckScope, ch
   return there.filter((file) => namedByOthers.has(file) || (!namedByDoubted.has(file) && !leavesOut(file.path)));
 }
 
+/** The checks KNOWN to have run at least one of these files: their own report has its tests, or their command names it. Never a whole suite or a command nothing is known of, though they may have run them all (`testFilesOfCheck`). */
+export const checksRunningSomeOf = (scope: CheckScope, files: readonly ChangedTest[]): string[] => [...scope.checks.keys()].filter((checkId) => { const run = runOfCheck(scope, checkId, files); return run.runs === "files" && run.files.length > 0; });
+
 /** A review's answer as it is kept: `scoped` when the reviewer was shown the files of the check alone. The mark is part of the kept answer, so an older broker that writes a new answer over it takes the mark away with the old one. */
 export type KeptReviewOutcome = TestReviewOutcome & { scoped?: true };
 

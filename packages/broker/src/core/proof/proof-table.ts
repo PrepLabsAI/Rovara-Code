@@ -8,7 +8,7 @@
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { argWordsOf, insideRepository, namesTestFile, normalFolder, runsPartOfSuite, underFolder } from "./check-command.js";
-import { answersThatCount, checkScopeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
+import { answersThatCount, checkScopeOf, checksRunningSomeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
 import { noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
@@ -80,6 +80,8 @@ export interface ProofEvidence {
    * proof: `notProvenReason` is absent. A mock and unconfirmed scripted replies are never set aside so.
    */
   doubtSetAside?: true;
+  /** Owner 2026-12-30: a passing old check whose own review failed for this requirement to keep, on a row the change's own reviewed tests prove (`standsAsideForOwnTests`). It passed; it is never `proven` nor credited. */
+  reviewSetAside?: true;
   /**
    * A check that failed the same way on the unchanged code (`not_checked`, never `failed`): it gives no verdict on this change, so a requirement it covers is "not proven (already failing before this change)", not failed. Not part of the task page's
    * view (its `state` is `not_checked`).
@@ -268,6 +270,8 @@ export interface ProofTableInput {
   checksWithNoTests?: readonly string[] | undefined;
   /** The checks the plan check doubted, for any requirement (`TestRequirementInput.doubtedChecks`). */
   doubtedChecks?: readonly string[] | undefined;
+  /** The checks known to have run some of the change's own test files (`TestRequirementInput.checksWithOwnTests`). */
+  checksWithOwnTests?: readonly string[] | undefined;
   /**
    * FALSE PROVEN 1213: the change's files, the host's COMPLETE list (repository and path). A process requirement is shown by the project's whole-suite run only when the change edits no file that sets up how that suite runs (`SUITE_SETUP_FILE`):
    * otherwise the run may be of the change's own script, not the project's suite. Absent (the list is not known or not complete): it is never shown by the run.
@@ -614,6 +618,13 @@ function mappedReplyStatuses(proof: TestProof | undefined, provenance: ProofProv
 
 /** CLEAN-PROOF-2: the check's proof note as an evidence member, made inert (a package name's `@scope` never pings anyone). */
 const noteOfResult = (result: Pick<ProofCheckResult, "proofNote"> | undefined): { note?: string } => (result?.proofNote === undefined ? {} : { note: inertEvidenceText(result.proofNote, 160) });
+
+/** A check's state as evidence of a row: `proven` for a pass that proves it. On a row the rule has proven, a pass whose own review failed is one that stands aside for the change's own tests (`reviewSetAside`): never the proof. */
+function checkStateFields(state: ProofEvidenceState, proves: boolean, ruleProved: boolean, review: TestReviewOutcome | undefined): Pick<ProofEvidence, "state" | "reviewSetAside"> {
+  if (state !== "passed") return { state };
+  if (ruleProved && review?.ran === true && !testReviewPasses(review.verdict)) return { state, reviewSetAside: true };
+  return { state: proves ? "proven" : state };
+}
 
 /** A passing check the plan check doubted, for this requirement, that no person trusted and the reviewer did not answer (D3; P3 typed doubts, `doubtHoldsFor`). */
 const isDoubtedPass = (state: ProofEvidenceState, doubtHolds: (checkId: string) => boolean, checkId: string): boolean => state === "passed" && doubtHolds(checkId);
@@ -1527,6 +1538,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     ...(input.checkTestFiles === undefined ? {} : { checkTestFiles: input.checkTestFiles }),
     ...(input.checksWithNoTests === undefined ? {} : { checksWithNoTests: input.checksWithNoTests }),
     doubtedChecks: input.doubtedChecks,
+    checksWithOwnTests: input.checksWithOwnTests,
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
     ...(input.noPictures === true ? { noPictures: true } : {}),
@@ -1721,6 +1733,7 @@ function withCheckScope(input: ProofTableInput): ProofTableInput {
     // With no test text at all there is nothing a check's own files could be told from.
     ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
     doubtedChecks: [...scope.doubted],
+    checksWithOwnTests: checksRunningSomeOf(scope, files),
   };
 }
 
@@ -1916,7 +1929,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
         kind: "check",
         label: evidenceLabelOf({ madeByRovara, docsFake, doubtedPass, replies, label }),
         ...docsField,
-        state: state === "passed" && proving.has(checkId) && reason === undefined ? "proven" : state,
+        ...checkStateFields(state, proving.has(checkId) && reason === undefined, ownProven(claim.id), reviews?.[testReviewKeyForRequirement(checkId, claim.id)]),
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
         ...noteOfResult(resultOf.get(checkId)),

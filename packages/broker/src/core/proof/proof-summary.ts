@@ -202,8 +202,8 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 }
 
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
-  // A doubted check set aside for a separate proof (`doubtSetAside`) is not credited with it: the row's note says it passed and does not count, and the checks list still shows it.
-  return row.evidence.filter((item: ProofEvidence) => (item.state === "proven" || item.state === "passed") && item.doubtSetAside !== true).map((item) => ({
+  // A doubted check set aside for a separate proof (`doubtSetAside`) is not credited with it: the row's note says it passed and does not count, and the checks list still shows it. Nor is an old check whose own review failed (`reviewSetAside`).
+  return row.evidence.filter((item: ProofEvidence) => (item.state === "proven" || item.state === "passed") && item.doubtSetAside !== true && item.reviewSetAside !== true).map((item) => ({
     kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" || (row.ruleVerdict?.kind === "change" && item.label === PLACEMENT_EVIDENCE_LABEL) ? ("file" as const) : ("check" as const),
     // The evidence label is the check's own; its proof note (CLEAN-PROOF-2) rides on the check (`reason` in the checks list) until the one notes[] model (PROOF-NOTES-CONTRACT-1213) carries it on the requirement too.
     label: clean(item.label, NAME_MAX), link,
