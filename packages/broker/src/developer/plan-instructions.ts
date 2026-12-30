@@ -455,6 +455,17 @@ export function withoutNewRequirementKindsText(prompt: string): string {
     .replace(RUN_INCLUSION_FINDING_LINES, (_line, ids: string) => `- ${runInclusionLineWithoutNewKinds(ids)}`);
 }
 
+/**
+ * Owner 2026-12-30 (live task W5): the plan check doubted that a check shows an item of the plan's "Not changing" list, had no id to name it by, and its point then took the proof of every requirement the check carries. Its own paragraph, so
+ * the delivery can take it out for a worker whose answer tool refuses the id (`withoutDoubtNotChangingText`). Exported so the wording stays pinned by a test.
+ */
+export const DOUBT_NOT_CHANGING_RULE = "The items of the plan's \"Not changing\" list (notChanging) have ids too: nc1 is the first, nc2 the second, and so on. When a point with doubt \"cannot_prove\" is about one of them, list its id in claimIds the same way. Write one point for each thing you doubt, and name in it every claim or item it is about: a point about a check that names none, or names one the check does not prove, takes away the check's proof of everything.";
+
+/** A plan check's prompt as a worker that does not list `task.planCheckNotChanging.v1` gets it: without the ids of the "Not changing" items (its answer tool would refuse them, and the plan would go unchecked). */
+export const withoutDoubtNotChangingText = (prompt: string): string => prompt.replace(`\n\n${DOUBT_NOT_CHANGING_RULE}`, "");
+/** Whether a prompt tells the plan check it may name the "Not changing" items. */
+export const asksForDoubtNotChanging = (prompt: string): boolean => prompt.includes(DOUBT_NOT_CHANGING_RULE);
+
 /** Whether a planning prompt asks for the run-inclusion and placement kinds, or a revision prompt has a finding line that asks for one. */
 export const asksForNewRequirementKinds = (prompt: string): boolean => prompt.includes(NEW_REQUIREMENT_KINDS_GUIDANCE) || NEW_KIND_FINDING_LINE.test(prompt);
 

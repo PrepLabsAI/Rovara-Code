@@ -14,7 +14,7 @@ import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, rea
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { kindLetsRowCount, reviewedKindsOf } from "../proof/row-kind.js";
-import { TEST_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
+import { TEST_REVIEW_DOUBTS_FORMAT, TEST_REVIEW_FORMAT, type ReplyFormat } from "./review-reply-schemas.js";
 import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
 import { shapeOf, unreadableAskOf, type UnreadableNote } from "./unreadable-ask.js";
@@ -84,6 +84,8 @@ export interface ReviewedRequirement {
   plannedKind?: RequirementKind | undefined;
   /** P3 (owner D1): the plan check's `cannot_prove` doubt about this check for this requirement, its own words (redacted, one line). The reviewer must answer it (`doubt`); only a pass lifts it, for this requirement only. */
   doubt?: string | undefined;
+  /** Owner 2026-12-30: in place of `doubt`, when the plan check made two or more points about this check for this requirement: each one's own words, in order. The reviewer answers each by its number; the requirement's doubt is lifted only when every one is answered with a pass. */
+  doubts?: readonly string[] | undefined;
 }
 
 export interface TestReviewInput {
@@ -489,6 +491,10 @@ export const KIND_AND_DOUBT_RULES = [
   "5. doubt: when a requirement has planCheckDoubt, a second model doubted before the build that this test can show THIS requirement, for the reason given. Answer doubt with pass true only if the test diff shows the doubt does not hold for this requirement (the test does create and check what the requirement asks, despite the reason); otherwise pass false with why. Leave doubt out for a requirement without planCheckDoubt.",
 ] as const;
 
+/** Said only when a requirement of the call is shown several plan-check doubts (`planCheckDoubts`). */
+export const SEVERAL_DOUBTS_RULE = "   doubts: when a requirement has planCheckDoubts, there are several such doubts of this test for THIS requirement, each with a number n. Judge each one on its own as in 5, and answer every one in doubts, a list with one entry for each: {\"n\": the doubt's number, \"pass\": boolean, \"reason\": string}. Never leave one out and never answer several in one entry: a doubt with no answer of its own still stands. Leave doubts out for a requirement without planCheckDoubts.";
+const showsSeveralDoubts = (requirements: readonly ReviewedRequirement[]): boolean => requirements.some((requirement) => requirement.doubts !== undefined);
+
 /** OP-ALLREPOS 1226: said only of a change in several repositories: which file is which. It states how the files are named, nothing about how a requirement is judged. */
 const SEVERAL_REPOSITORIES_RULE = "The change is in several repositories. Each file of the test diff is headed with its repository in square brackets (--- [repository] path), and each file in testFiles, readFiles and keptTestFiles names its repository: the same path in two repositories is two different files, each with its own text.";
 
@@ -496,7 +502,8 @@ const SEVERAL_REPOSITORIES_RULE = "The change is in several repositories. Each f
 export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "testDiff" | "otherTestDiff" | "results"> & { providedServices?: readonly string[] | undefined; context?: ReviewContext | undefined; keptTestFiles?: readonly ReviewContextFile[] | undefined; severalRepositories?: true | undefined }, boundary: string = randomUUID()): string {
   // The requirements are the plan's words, which can quote what a person pasted into the task: redacted like every other text Rovara sends on, then escaped. Each is sent whole.
   const requirements = input.requirements.map((requirement) => ({ id: requirement.id, text: escapedForPrompt(redactText(requirement.text)), ...(requirement.keepsBehaviour === true ? { keepsBehaviour: true, ...(requirement.plannedToFailOnOld === true ? { plannedToFailOnOld: true } : {}) } : {}),
-    ...(requirement.plannedKind === undefined ? {} : { plannedKind: requirement.plannedKind }), ...(requirement.doubt === undefined ? {} : { planCheckDoubt: escapedForPrompt(redactText(requirement.doubt)) }) }));
+    ...(requirement.plannedKind === undefined ? {} : { plannedKind: requirement.plannedKind }), ...(requirement.doubt === undefined ? {} : { planCheckDoubt: escapedForPrompt(redactText(requirement.doubt)) }),
+    ...(requirement.doubts === undefined ? {} : { planCheckDoubts: requirement.doubts.map((text, index) => ({ n: index + 1, text: escapedForPrompt(redactText(text)) })) }) }));
   // Files read from the repository are redacted and escaped like the requirements: they may hold what a person committed.
   const asShown = (files: ReadonlyArray<{ repository?: string | undefined; path: string; text: string }>) => files.map((file) => ({ ...(file.repository === undefined ? {} : { repository: escapedForPrompt(file.repository) }), path: escapedForPrompt(file.path), text: escapedForPrompt(redactText(file.text)) }));
   const testFiles = asShown(input.context?.testFiles ?? []);
@@ -527,6 +534,7 @@ export function testReviewPrompt(input: Pick<TestReviewInput, "requirements" | "
     "   - results.changedTests without results.linkedTests: the requirement is not tied to a test by name, so decide which of the listed tests (ids Rovara measured), if any, really test it; fail this question if none of them does.",
     "3. real: is it a real test, not rigged to pass (no always-true asserts, no mocking the thing under test, no skipped branches)?",
     ...KIND_AND_DOUBT_RULES,
+    ...(showsSeveralDoubts(input.requirements) ? [SEVERAL_DOUBTS_RULE] : []),
     ...(testFiles.length === 0 && readFiles.length === 0 ? [] : ["testFiles, when present, holds the whole text of each changed test file as it is in the change, the lines the diff does not show included: the test is what the diff adds or changes, read in that file. readFiles, when present, holds files those tests import or read (source, fixtures, seed data), for context only: use them to know what data and code the test runs against (an order's quantities in the seed data, an existing table of cases), never as a test themselves. A condition's line is still copied from the test diff, never from testFiles outside the diff or from readFiles."]),
     ...(keptTests.length === 0 ? [] : [KEPT_TESTS_RULE]),
     ...other.rules,
@@ -600,7 +608,7 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
   let text: string;
   const trace: SchemaTrace = { schemaSent: false, format: "plain" };
   try {
-    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true, ...(input.formatOff === true ? {} : { format: TEST_REVIEW_FORMAT }), trace }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
+    text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true, ...(input.formatOff === true ? {} : { format: showsSeveralDoubts(requirements) ? TEST_REVIEW_DOUBTS_FORMAT : TEST_REVIEW_FORMAT }), trace }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again; but one the pass cut short for its own end (`cutByPassEnd`) is asked again by the next pass. Anything that failed before a request went out is an outage, asked again.
     if (error instanceof TierReviewAnswerCut) return cutOutcomesOf(error.text, requirements, input);
@@ -634,7 +642,7 @@ export function withUnreadableReasked(answers: TestReviewAnswers, text: string, 
  * keep as keep: `kindLetsRowCount`). The ONE reading, used for a complete entry of a cut answer here and by the tests that hold it to the whole reply.
  */
 export function reviewCountsFor(requirement: ReviewedRequirement, outcome: TestReviewOutcome | undefined): boolean {
-  if (outcome?.ran !== true || !testReviewPasses(outcome.verdict) || (requirement.doubt !== undefined && outcome.verdict.doubt?.pass !== true)) return false;
+  if (outcome?.ran !== true || !testReviewPasses(outcome.verdict) || ((requirement.doubt ?? requirement.doubts) !== undefined && outcome.verdict.doubt?.pass !== true)) return false;
   return kindLetsRowCount({ id: requirement.id, kind: requirement.plannedKind }, reviewedKindsOf(Object.fromEntries([[testReviewKeyForRequirement("check", requirement.id), outcome]])));
 }
 
@@ -672,10 +680,28 @@ export function outcomesOfReply(reply: unknown, requirements: readonly ReviewedR
   return Object.fromEntries(requirements.map((requirement): [string, TestReviewOutcome] => {
     const given = byId.get(requirement.id);
     if (given === undefined || given.length !== 1) return [requirement.id, { ran: false, failure: NOT_ANSWERED }];
-    const { id: _id, doubt, ...answer } = given[0] as Record<string, unknown>; void _id;
-    // An answer to a doubt the requirement was not shown is not kept (only the doubt Rovara showed can be answered).
-    return [requirement.id, outcomeOfReply(requirement.doubt === undefined || doubt === undefined ? answer : { ...answer, doubt }, testDiff, requirement.text, codeHasStartup, providedServices, requirement.keepsBehaviour === true && requirement.shownByKeptTests === true ? keptTestFiles : undefined)];
+    const { id: _id, ...said } = given[0] as Record<string, unknown>; void _id;
+    return [requirement.id, outcomeOfReply(withShownDoubt(said, requirement), testDiff, requirement.text, codeHasStartup, providedServices, requirement.keepsBehaviour === true && requirement.shownByKeptTests === true ? keptTestFiles : undefined)];
   }));
+}
+
+/** The answer with what it says of the doubts the requirement WAS shown, and nothing else: an answer to a doubt it was not shown is not kept. Several doubts are kept as one answer (`doubtOfSeveral`), the shape the record has. */
+function withShownDoubt(said: Record<string, unknown>, requirement: ReviewedRequirement): Record<string, unknown> {
+  const { doubt, ...answer } = said;
+  if (requirement.doubts !== undefined) { const { doubts, ...rest } = answer; return { ...rest, doubt: doubtOfSeveral(doubts, requirement.doubts.length) }; }
+  return requirement.doubt === undefined || doubt === undefined ? answer : { ...answer, doubt };
+}
+
+/** Several doubts' answers as one: a pass only when each of the `count` doubts has exactly one answer and that answer passes. A doubt with no answer, two, or one that does not read still stands. */
+function doubtOfSeveral(said: unknown, count: number): { pass: boolean; reason: string } {
+  const read = (n: number): { pass: boolean; reason: string } => {
+    const own = (Array.isArray(said) ? said as unknown[] : []).filter((entry) => entry !== null && typeof entry === "object" && (entry as { n?: unknown }).n === n);
+    const { pass, reason } = (own[0] ?? {}) as { pass?: unknown; reason?: unknown };
+    if (own.length !== 1 || typeof pass !== "boolean" || typeof reason !== "string") return { pass: false, reason: `Doubt ${String(n)} of ${String(count)} was not answered.` };
+    return { pass, reason: oneLineReason(reason) || (pass ? "" : `Doubt ${String(n)} of ${String(count)} still stands.`) };
+  };
+  const answers = Array.from({ length: count }, (_, index) => read(index + 1));
+  return answers.find((answer) => !answer.pass) ?? { pass: true, reason: oneLineReason(answers.map((answer) => answer.reason).join(" ")) };
 }
 
 /**

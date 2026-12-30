@@ -1,5 +1,5 @@
-import { PAGE_MEASURES_FEATURE, PAGE_MEASURE_CONTAINERS_FEATURE, PAGE_MEASURE_GAPS_FEATURE, SIGNED_IN_MEASURES_FEATURE, GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, REQUIREMENT_KINDS_FEATURE, REQUIREMENT_KINDS_V2_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
-import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForProvesTests, asksForRequirementKinds, asksForNewRequirementKinds, asksForSignedInChecks, asksForSignUpSetup, asksForPageMeasures, asksForPageMeasureContainers, asksForPageMeasureGaps, asksForSignedInMeasures, withoutPageMeasuresText, withoutPageMeasureContainersText, withoutPageMeasureGapsText, withoutSignedInMeasuresText, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutProvesTestsText, withoutRequirementKindsText, withoutNewRequirementKindsText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
+import { PAGE_MEASURES_FEATURE, PAGE_MEASURE_CONTAINERS_FEATURE, PAGE_MEASURE_GAPS_FEATURE, SIGNED_IN_MEASURES_FEATURE, GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, REQUIREMENT_KINDS_FEATURE, REQUIREMENT_KINDS_V2_FEATURE, PLAN_CHECK_NOT_CHANGING_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
+import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForProvesTests, asksForRequirementKinds, asksForNewRequirementKinds, asksForDoubtNotChanging, withoutDoubtNotChangingText, asksForSignedInChecks, asksForSignUpSetup, asksForPageMeasures, asksForPageMeasureContainers, asksForPageMeasureGaps, asksForSignedInMeasures, withoutPageMeasuresText, withoutPageMeasureContainersText, withoutPageMeasureGapsText, withoutSignedInMeasuresText, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutProvesTestsText, withoutRequirementKindsText, withoutNewRequirementKindsText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
 import type { Ec2OutboxRecord } from "./lambda.js";
 import { withoutReviewBrowserEvidence, withoutReviewPicturesWhenLarge } from "./ec2-review-browser-evidence.js";
 import { MACHINE_GONE_WORDS, type MachineToCheck, type MachineVerifier } from "./machine-check.js";
@@ -474,7 +474,7 @@ async function forWorkerFeatures(
     }));
   }
   // Rung 3: the signed-in checks guidance goes only to a worker that has a real signed-in runner (`task.signedInRunner.v1`); any other would keep every signed-in row "Couldn't check".
-  const unsigned = withoutNewRequirementKinds(withoutRequirementKinds(withoutProvesTests(withoutSignUpSetup(withoutSignedInChecks(withoutSignedInMeasures(withoutPageMeasureGaps(withoutPageMeasureContainers(withoutPageMeasures(planned, features), features), features), features), features), features), features), features), features);
+  const unsigned = withoutDoubtNotChanging(withoutNewRequirementKinds(withoutRequirementKinds(withoutProvesTests(withoutSignUpSetup(withoutSignedInChecks(withoutSignedInMeasures(withoutPageMeasureGaps(withoutPageMeasureContainers(withoutPageMeasures(planned, features), features), features), features), features), features), features), features), features), features);
   const qualified = withoutPlanQuality(unsigned, features);
   if (qualified !== unsigned) {
     console.log(JSON.stringify({
@@ -620,6 +620,12 @@ function withoutRequirementKinds(invocation: WorkerInvocation, features: readonl
 function withoutNewRequirementKinds(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
   if (invocation.kind !== "task" || !asksForNewRequirementKinds(invocation.payload.prompt) || features.includes(REQUIREMENT_KINDS_V2_FEATURE)) return invocation;
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutNewRequirementKindsText(invocation.payload.prompt) } };
+}
+
+/** A plan check's prompt without the ids of the "Not changing" items, for a worker that does not list "task.planCheckNotChanging.v1": its answer tool would refuse them. */
+function withoutDoubtNotChanging(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
+  if (invocation.kind !== "task" || !asksForDoubtNotChanging(invocation.payload.prompt) || features.includes(PLAN_CHECK_NOT_CHANGING_FEATURE)) return invocation;
+  return { ...invocation, payload: { ...invocation.payload, prompt: withoutDoubtNotChangingText(invocation.payload.prompt) } };
 }
 
 /** A planning prompt without the plan quality guidance, for a worker that does not list the plan-quality feature: it would reject a plan that carried the members the guidance names. */

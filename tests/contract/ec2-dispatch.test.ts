@@ -5,7 +5,7 @@ import { PLAN_DRY_RUN_FEATURE, WorkerInvocationSchema, planQualityFinding, agent
 import { createDispatcherHandler, workerPingFeatures } from "../../packages/broker/src/aws/dispatcher.js";
 import { guardTaskDispatch as coreGuardTaskDispatch } from "../../packages/broker/src/aws/task-dispatch-access.js";
 import { machineFallbackMessage, createEc2Delivery, type Ec2Delivery, type Ec2DeliveryDependencies } from "../../packages/broker/src/aws/ec2-delivery.js";
-import { MEASURE_CONTAINER_RULE, PAGE_MEASURE_CONTAINERS_GUIDANCE, PROVES_TESTS_GUIDANCE, REQUIREMENT_KIND_GUIDANCE, planDocumentInstructions, withoutPageMeasureContainersText, withoutPageMeasureGapsText, withoutProvesTestsText, withoutRequirementKindsText } from "../../packages/broker/src/aws/broker-shared.js";
+import { DOUBT_NOT_CHANGING_RULE, MEASURE_CONTAINER_RULE, PAGE_MEASURE_CONTAINERS_GUIDANCE, PROVES_TESTS_GUIDANCE, REQUIREMENT_KIND_GUIDANCE, planDocumentInstructions, withoutPageMeasureContainersText, withoutPageMeasureGapsText, withoutProvesTestsText, withoutRequirementKindsText } from "../../packages/broker/src/aws/broker-shared.js";
 import { planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
 import type { DurableOutboxRecord, Ec2OutboxRecord } from "../../packages/broker/src/aws/lambda.js";
 import { planRevisionPrompt } from "../../packages/broker/src/developer/plan-self-check.js";
@@ -436,7 +436,7 @@ describe("ec2-ebs delivery", () => {
     // LOC: the container locator is offered (to the planner and to the plan check) only to a worker that lists task.browserEvidenceMeasureContainers.v1: an older one's strict plan parser would refuse a plan that carried one.
     it("offers the container locator to a planning run and a plan check only on a worker that lists task.browserEvidenceMeasureContainers.v1", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
-      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.provesTests.v1", "task.requirementKinds.v1", "task.requirementKinds.v2", "task.browserEvidenceMeasures.v1"];
+      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.provesTests.v1", "task.requirementKinds.v1", "task.requirementKinds.v2", "task.planCheckNotChanging.v1", "task.browserEvidenceMeasures.v1"];
       const asking = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true, pageMeasures: true });
       expect(asking).toContain(PAGE_MEASURE_CONTAINERS_GUIDANCE);
       const critique = planCritiquePrompt({ plan: "Plan: measure the Method section." });
@@ -455,10 +455,27 @@ describe("ec2-ebs delivery", () => {
       log.mockRestore();
     });
 
+    // Owner 2026-12-30: the plan check may name an item of "Not changing" (nc1) only where the worker's answer tool takes it; an older one's would refuse the whole answer and the plan would go unchecked.
+    it("tells the plan check of the ids of the \"Not changing\" items only on a worker that lists task.planCheckNotChanging.v1", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.browserEvidenceMeasures.v1", "task.browserEvidenceMeasureContainers.v1", "task.browserEvidenceMeasureGaps.v1"];
+      const prompt = planCritiquePrompt({ plan: "Plan: split the module." });
+      expect(prompt).toContain(DOUBT_NOT_CHANGING_RULE);
+      const record = taskRecord({ workflowMode: "PLAN", planFormat: "structured", prompt });
+      const older = delivery({ workerFeatures: async () => base });
+      expect(await older.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(older.post).prompt).toBe(prompt.replace(`${DOUBT_NOT_CHANGING_RULE}\n\n`, ""));
+      expect(postedPayload(older.post).prompt).not.toContain("nc1");
+      const capable = delivery({ workerFeatures: async () => [...base, "task.planCheckNotChanging.v1"] });
+      expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(capable.post).prompt).toBe(prompt);
+      log.mockRestore();
+    });
+
     // GAP: the distance measure likewise: the planner and the plan check hear of it together, and only for a worker that lists task.browserEvidenceMeasureGaps.v1.
     it("offers the distance measure to a planning run and a plan check only on a worker that lists task.browserEvidenceMeasureGaps.v1", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
-      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.provesTests.v1", "task.requirementKinds.v1", "task.requirementKinds.v2", "task.browserEvidenceMeasures.v1", "task.browserEvidenceMeasureContainers.v1"];
+      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.provesTests.v1", "task.requirementKinds.v1", "task.requirementKinds.v2", "task.planCheckNotChanging.v1", "task.browserEvidenceMeasures.v1", "task.browserEvidenceMeasureContainers.v1"];
       const asking = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true, pageMeasures: true });
       for (const prompt of [`Planning phase only.\n\n${asking}\n\nRequest:\nat least 16 px between the panels`, planCritiquePrompt({ plan: "Plan: measure the space." })]) {
         expect(prompt).toContain("gapAtLeast");

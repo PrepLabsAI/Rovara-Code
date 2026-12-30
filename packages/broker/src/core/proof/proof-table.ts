@@ -15,7 +15,7 @@ import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/cont
 import { screenRuleApplies } from "./api-requirement.js";
 import { textReviewedMark } from "./text-review-mark.js";
 import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
-import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, PLACEMENT_PATHS_MAX, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
+import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, PLACEMENT_PATHS_MAX, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isNotChangingReference, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -654,30 +654,34 @@ const doubtsOfInput = (input: Pick<ProofTableInput, "doubts" | "doubtedCheckIds"
   return [...scoped, ...(input.doubtedCheckIds ?? []).filter((checkId) => !known.has(checkId)).map((checkId) => ({ checkId, text: "" }))];
 };
 
+type DoubtPlan = Pick<PlanDocument, "claims" | "checks"> & Partial<Pick<PlanDocument, "notChanging">>;
+
 /**
  * A scoped doubt read against the plan (P3 review): only the claims it names that the check carries (`checks.proves`), or that are above or below one it carries, scope it. A doubt left naming none of them (a claim id the plan does not
- * have, or one the check does not carry: the plan check named the wrong claim) is a doubt of the WHOLE check, the safe default, never a doubt of nothing.
+ * have, or one the check does not carry: the plan check named the wrong claim) is a doubt of the WHOLE check, the safe default, never a doubt of nothing. One point of the plan check (`point`, owner 2026-12-30) is so as soon as ONE of the
+ * requirements it names is not there. An item of "Not changing" (`nc1`) is one the check carries when its `proves` lists it: such a doubt holds that item only (`notChangingCounts`).
  */
-export function doubtInPlan(plan: Pick<PlanDocument, "claims" | "checks">, doubt: UntrustedDoubt): UntrustedDoubt {
+export function doubtInPlan(plan: DoubtPlan, doubt: UntrustedDoubt): UntrustedDoubt {
   if (doubt.claimIds === undefined) return doubt;
   const carried = plan.checks?.proves?.[doubt.checkId] ?? [];
+  const items = plan.notChanging?.length ?? 0;
   const related = (named: string, claimId: string): boolean => (claimPathOf(plan.claims, claimId) ?? []).some((entry) => entry.id === named) || (claimPathOf(plan.claims, named) ?? []).some((entry) => entry.id === claimId);
-  const kept = doubt.claimIds.filter((named) => carried.some((claimId) => related(named, claimId)));
+  const kept = doubt.claimIds.filter((named) => (isNotChangingReference(named, items) ? carried.includes(named) : carried.some((claimId) => related(named, claimId))));
   const { claimIds: _named, ...whole } = doubt;
   void _named;
-  return kept.length === 0 ? whole : { ...doubt, claimIds: kept };
+  return kept.length === 0 || (doubt.point === true && kept.length < doubt.claimIds.length) ? whole : { ...doubt, claimIds: kept };
 }
 
 /**
- * The plan-check doubt the reviewer of `checkId` for `claimId` is shown (P3, owner D1): the text of the first scoped (`cannot_prove`) doubt of that check that reaches the claim. Undefined when none does, or the only doubt is a whole-check
- * one (the reviewer cannot answer those; a person's trust does).
+ * The plan-check doubts the reviewer of `checkId` for `claimId` is shown (P3, owner D1; every one of them, owner 2026-12-30): the text of each scoped (`cannot_prove`) doubt of that check that reaches the claim, the same ones the table holds
+ * the row for. None when none does, or the only doubt is a whole-check one (the reviewer cannot answer those; a person's trust does).
  */
-export function doubtTextFor(plan: Pick<PlanDocument, "claims" | "checks">, doubts: readonly UntrustedDoubt[], checkId: string, claimId: string): string | undefined {
+export function doubtTextsFor(plan: DoubtPlan, doubts: readonly UntrustedDoubt[], checkId: string, claimId: string): string[] {
   const path = claimPathOf(plan.claims, claimId);
-  if (path === undefined) return undefined;
+  if (path === undefined) return [];
   const claim = path[path.length - 1]!;
   const row = { claimId, ancestors: path.slice(0, -1).map((entry) => entry.id), covered: new Set(flatClaims(claim.children ?? []).map((child) => child.id)) };
-  return doubts.map((doubt) => doubtInPlan(plan, doubt)).find((doubt) => doubt.checkId === checkId && doubt.claimIds !== undefined && doubtReaches(doubt, row))?.text;
+  return doubts.map((doubt) => doubtInPlan(plan, doubt)).filter((doubt) => doubt.checkId === checkId && doubt.claimIds !== undefined && doubtReaches(doubt, row)).map((doubt) => doubt.text);
 }
 
 /** The claims from the top of the plan down to `claimId` (the claim last); undefined when the plan has no such claim. */
@@ -2026,16 +2030,20 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
 
 /**
  * How many of the plan's "Not changing" items a check proves (`nc1`, `nc2`, ... count the entries from 1): checked (every check that covers it passed), or failed (one that covers it failed). The table's rows are the plan's claims only, so these are counted
- * beside them and the description says both. Undefined when the plan lists none.
+ * beside them and the description says both. Undefined when the plan lists none. A pass of a check no person trusted does not count for an item a point of the plan check doubts it shows (`doubts`: naming the item, or the whole check); a doubt
+ * stored before points were kept apart changes nothing here, as before.
  */
-export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkResults">): NotChangingCounts | undefined {
+export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkResults" | "doubts">): NotChangingCounts | undefined {
   const total = input.plan.notChanging?.length ?? 0;
   if (total === 0) return undefined;
   const proves = input.plan.checks?.proves ?? {};
+  const doubts = (input.doubts ?? []).map((doubt) => doubtInPlan(input.plan, doubt));
+  const doubted = (checkId: string, id: string): boolean => doubts.some((doubt) => doubt.checkId === checkId && (doubt.claimIds === undefined ? doubt.point === true : doubt.claimIds.includes(id)));
   const stateOf = (checkId: string): CheckState => checkStateOfResult(input.checkResults.find((entry) => entry.checkId === checkId));
   const counts: NotChangingCounts = { total, checked: 0, failed: 0 };
   for (let index = 1; index <= total; index += 1) {
-    const states = Object.keys(proves).filter((checkId) => proves[checkId]!.includes(`nc${String(index)}`)).map(stateOf);
+    const id = `nc${String(index)}`;
+    const states = Object.keys(proves).filter((checkId) => proves[checkId]!.includes(id)).flatMap((checkId) => { const state = stateOf(checkId); return state === "passed" && doubted(checkId, id) ? [] : [state]; });
     if (states.includes("failed")) counts.failed += 1;
     // Checked only when every check that covers it passed: one that did not run leaves the item unclaimed, as a claim with such a check is "partly tested".
     else if (states.includes("passed") && !states.includes("not_checked")) counts.checked += 1;

@@ -2,7 +2,7 @@
 // Where a step's result contract has a zod schema in packages/contracts, the tool's schema IS that schema (so it cannot drift); where the contract is a hand-written reader (the plan check's block, a
 // spec walk's rows), the schema here lists exactly the fields that reader takes, and the reader still runs on every accepted answer.
 import {
-  INTENT_BLOCK_INFO_STRING, IntentAssessmentSchema, PLAN_CRITIC_POINTS_MAX, PLAN_CRITIQUE_INFO_STRING, PLAN_CRITIQUE_POINT_MAX_CHARS, SPEC_VERDICTS, WorkflowReviewFindingSchema,
+  INTENT_BLOCK_INFO_STRING, IntentAssessmentSchema, PLAIN_DOUBTED_ID, PLAN_CRITIC_POINTS_MAX, PLAN_CRITIQUE_INFO_STRING, PLAN_CRITIQUE_POINT_MAX_CHARS, SPEC_VERDICTS, WorkflowReviewFindingSchema,
   parseWorkflowReviewerResponse, readIntentBlock, readPlanCritique, reviewJsonShape, type WorkflowEarlierFinding,
 } from "@agentx/contracts";
 import { z } from "zod";
@@ -97,7 +97,7 @@ export function planCritiqueAnswerSpec(): AnswerChannelSpec {
       checkId: z.string().regex(PLAIN_CHECK_ID).optional(),
       // P3 (owner D1): what a point about a check doubts: cannot_prove (with claimIds: only those claims lose that check's proof), convention (placement or style: a note, never a doubt of proof), broken (it will not run).
       doubt: z.enum(["cannot_prove", "convention", "broken"]).optional(),
-      claimIds: z.array(z.string().regex(PLAIN_CLAIM_ID)).max(32).optional(),
+      claimIds: z.array(z.string().regex(PLAIN_DOUBTED_ID)).max(32).optional(),
     }).strict()).max(PLAN_CRITIC_POINTS_MAX * 2),
   }).strict();
   return {

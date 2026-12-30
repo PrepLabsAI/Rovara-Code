@@ -25,21 +25,29 @@ const KIND = { type: "string", enum: [...REQUIREMENT_KINDS] };
 const LINE = { type: ["string", "null"] };
 const list = (items: unknown) => ({ type: "array", items });
 
+/** One requirement's answer; `more` is what a review that shows several plan-check doubts of one requirement adds after `doubt`. */
+const testAnswer = (more: Record<string, unknown> = {}) => closed({
+  id: { type: "string" },
+  checks: ANSWER,
+  failsForRightReason: ANSWER,
+  real: ANSWER,
+  kind: KIND,
+  doubt: ANSWER,
+  ...more,
+  conditions: list(closed({ condition: { type: "string" }, line: LINE }, ["condition", "line"])),
+  members: list(closed({ member: { type: "string" }, line: LINE, masked: { type: "boolean" } }, ["member", "line", "masked"])),
+}, ["id", "checks", "failsForRightReason", "real", "conditions", "members"]);
+
 /** The test review's reply: `{"answers": [{id, checks, failsForRightReason, real, kind, doubt?, conditions, members}]}`. `kind` and `doubt` are optional because the reader reads an answer without them (no kind: the stricter rule; no doubt: it holds). */
 export const TEST_REVIEW_FORMAT: ReplyFormat = deepFreeze({
   type: "json_schema" as const,
-  schema: closed({
-    answers: list(closed({
-      id: { type: "string" },
-      checks: ANSWER,
-      failsForRightReason: ANSWER,
-      real: ANSWER,
-      kind: KIND,
-      doubt: ANSWER,
-      conditions: list(closed({ condition: { type: "string" }, line: LINE }, ["condition", "line"])),
-      members: list(closed({ member: { type: "string" }, line: LINE, masked: { type: "boolean" } }, ["member", "line", "masked"])),
-    }, ["id", "checks", "failsForRightReason", "real", "conditions", "members"])),
-  }, ["answers"]),
+  schema: closed({ answers: list(testAnswer()) }, ["answers"]),
+});
+
+/** Owner 2026-12-30: the reply when a requirement of the call is shown several plan-check doubts: the same, and `doubts: [{n, pass, reason}]`, one answer for each. Its own constant, sent only then, so every other call's bytes stay as they were. */
+export const TEST_REVIEW_DOUBTS_FORMAT: ReplyFormat = deepFreeze({
+  type: "json_schema" as const,
+  schema: closed({ answers: list(testAnswer({ doubts: list(closed({ n: { type: "integer" }, pass: { type: "boolean" }, reason: { type: "string" } }, ["n", "pass", "reason"])) })) }, ["answers"]),
 });
 
 /** The kind review's reply: `{"answers": [{id, kind, says?}]}`; `says` only for a file-text row. */
