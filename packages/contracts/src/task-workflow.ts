@@ -936,9 +936,9 @@ export type PlanCheckDoubtType = (typeof PLAN_CHECK_DOUBT_TYPES)[number];
 
 /**
  * One untrusted doubt as the proof reads it: the check, and the claims it is about (undefined: every claim the check carries). `point`: it is one point of the plan check, read whole again (`doubt-points.ts`, broker), so EVERY requirement it
- * names must be one its check proves, else it is about the whole check. In memory only.
+ * names must be one its check proves, else it is about the whole check. `broken`: the point is typed exactly so (it will not run), and the check planned is the one the task runs: the check's own run can answer it (`ranItsTests`). In memory only.
  */
-export interface UntrustedDoubt { checkId: string; claimIds?: readonly string[] | undefined; text: string; point?: true | undefined }
+export interface UntrustedDoubt { checkId: string; claimIds?: readonly string[] | undefined; text: string; point?: true | undefined; broken?: true | undefined }
 
 /** Every id appears once and is one of the allowed ids. */
 const uniqueWithin = (ids: readonly string[], allowed: readonly string[]): boolean => new Set(ids).size === ids.length && ids.every((id) => allowed.includes(id));

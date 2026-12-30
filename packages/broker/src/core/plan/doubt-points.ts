@@ -6,7 +6,7 @@
 // WHO READS WHAT  A reader of before this (a rollback, an older worker) sees ids no requirement has: a doubt with one scoped point reads exactly as it did (the unknown id is left out), any other as a doubt of the whole check. A doubt stored
 // before this has no `point:` entry and reads as it always did (`untrustedDoubtsOf`), joined or not.
 // WHEN IN DOUBT  A record whose points cannot be found again, are not about that check, or do not read as the record says, is a doubt of the whole check.
-import { redactText, untrustedDoubtsOf, type PlanCritique, type UntrustedDoubt, type WorkflowCheckPolicy, type WorkflowDoubtedCheck, type WorkflowSnapshot } from "@agentx/contracts";
+import { redactText, untrustedDoubtsOf, type PlanCritique, type PlanDocument, type UntrustedDoubt, type WorkflowCheckPolicy, type WorkflowDoubtedCheck, type WorkflowSnapshot } from "@agentx/contracts";
 
 export type Point = PlanCritique["points"][number];
 /** A point of the plan check with its place in the critique. */
@@ -76,18 +76,24 @@ function pointsOf(entry: WorkflowDoubtedCheck, workflow: DoubtedWorkflow): Place
   return own && wordsOf(points) === entry.text ? points : "lost";
 }
 
+/** Whether the task runs this check as the plan has it: the same program and arguments, in the same folder. */
+function runsAsPlanned(checkId: string, workflow: DoubtedWorkflow, plan: Pick<PlanDocument, "checks"> | undefined): boolean {
+  const [run, planned] = [workflow.checkPolicy?.proposed, plan?.checks?.proposed].map((checks) => checks?.find((check) => check.id === checkId)?.command);
+  return run !== undefined && planned !== undefined && JSON.stringify([run.cwd, run.executable, run.args]) === JSON.stringify([planned.cwd, planned.executable, planned.args]);
+}
+
 type DoubtedWorkflow = Partial<Pick<WorkflowSnapshot, "critique">> & { checkPolicy?: WorkflowCheckPolicy | undefined };
 
 /**
  * The doubts no person trusted, as the proof reads them: one for each point of the plan check, with that point's own requirements (none named: every requirement the check carries) and its full text. `point` marks them: every requirement such
- * a doubt names must be one the check proves, else it is a doubt of the whole check (`doubtInPlan`).
+ * a doubt names must be one the check proves, else it is a doubt of the whole check (`doubtInPlan`). `plan`: the approved plan, for a point typed `broken` (`broken`, owner 2026-12-30); without it none is marked, and it waits for a person.
  */
-export function untrustedPointDoubtsOf(workflow: DoubtedWorkflow): UntrustedDoubt[] {
+export function untrustedPointDoubtsOf(workflow: DoubtedWorkflow, plan?: Pick<PlanDocument, "checks">): UntrustedDoubt[] {
   const entries = new Map((workflow.checkPolicy?.doubted ?? []).map((entry) => [entry.checkId, entry]));
   return untrustedDoubtsOf(workflow.checkPolicy).flatMap((stored): UntrustedDoubt[] => {
     const points = pointsOf(entries.get(stored.checkId)!, workflow);
     if (points === undefined) return [stored];
     if (points === "lost") return [{ checkId: stored.checkId, text: stored.text, point: true }];
-    return points.map(({ point }) => { const named = namedBy(point); return { checkId: stored.checkId, text: oneLineCut(point.text, TEXT_MAX), point: true, ...(named === undefined ? {} : { claimIds: named }) }; });
+    return points.map(({ point }) => { const named = namedBy(point); return { checkId: stored.checkId, text: oneLineCut(point.text, TEXT_MAX), point: true, ...(named === undefined ? {} : { claimIds: named }), ...(point.doubt === "broken" && runsAsPlanned(stored.checkId, workflow, plan) ? { broken: true } : {}) }; });
   });
 }

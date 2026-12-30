@@ -9,7 +9,7 @@
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { argWordsOf, insideRepository, namesTestFile, normalFolder, runsPartOfSuite, underFolder } from "./check-command.js";
 import { answersThatCount, checkScopeOf, checksRunningSomeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
-import { noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
+import { brokenAnswered, noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { screenRuleApplies } from "./api-requirement.js";
@@ -1822,9 +1822,9 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
   // P3 (owner D3): what the independent reviewers read each requirement's kind as (test reviews and the kind review): a confirmed tag decides the row's rule, a disputed one keeps the strict rule.
   const reviews = input.testRules?.reviews;
   const reviewed = reviewedKindsOf(reviews);
-  // P3 (owner D1): a doubt holds back check C's pass on this row when it reaches the row (`doubtReaches`) and, for a doubt that names claims, the reviewer of C for this requirement did not answer it.
+  // P3 (owner D1): a doubt holds back check C's pass on this row when it reaches the row (`doubtReaches`) and, for a doubt that names claims, the reviewer of C for this requirement did not answer it; one typed `broken` is answered by C's own run (`brokenAnswered`).
   const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
-    doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
+    doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined ? doubtAnsweredBy(reviews, checkId, claimId) : brokenAnswered(input, proof, doubt, { claimId, ancestors, covered })));
   const settledDoubts: SettledDoubts = { held: new Map(), aside: new Map() };
   const tableWithout = tablesWithout(input, settles && proofHidesNothing(input, proof));
   const boundInput: ProofTableInput = { ...input, testProof: proof };
