@@ -66,7 +66,8 @@ export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly s
   { name: "tests-unit-folders", directories: ["tests/unit/context-sources", "tests/unit/contracts", "tests/unit/cx-a", "tests/unit/intake", "tests/unit/knowledge", "tests/unit/knowledge-wiring", "tests/unit/lessons", "tests/unit/lessons-by-area", "tests/unit/proof", "tests/unit/support", "tests/unit/task-log"] },
   { name: "tests-integration", directories: ["tests/integration"] },
   { name: "tests-support", directories: ["tests/support"] },
-  { name: "broker", directories: ["packages/broker"] },
+  // 2026-12-30: broker ran out of the 4 GB heap on CI at its present size (it had passed the day before with the same sources), so it gets a bigger heap like the shards above.
+  { name: "broker", directories: ["packages/broker"], heapMb: 6144 },
   { name: "cli", directories: ["packages/cli"] },
   { name: "worker", directories: ["packages/worker"] },
   { name: "verifier", directories: ["packages/verifier"] },
