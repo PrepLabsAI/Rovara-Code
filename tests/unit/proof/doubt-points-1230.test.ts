@@ -48,8 +48,27 @@ describe("W5, end to end: the real asker and the real table", () => {
     // A person's trust answers it: the good check is then undoubted, and the old one stands aside (rule 1).
     expect(provenOf((await askedIn({ ...W5, points: [ABOUT_ONE, NAMES_NOTHING], trusted: ["proposed-2"] }, reviewer)).task)).toEqual(all);
   });
-  it("beside the old check that fails its review, a good check with any doubt left to a reviewer still frees nothing for requirement 1", async () => {
-    expect(provenOf((await askedIn({ ...W5, points: [ABOUT_ONE, ABOUT_ITEM] }, reviewer)).task)).toEqual({ ...all, 1: false });
+  it("beside the old check that fails its review, a good check with a doubt about requirement 1 frees nothing for it, also when the reviewer has answered that doubt", async () => {
+    const asked = await askedIn({ ...W5, points: [ABOUT_ONE, ABOUT_ITEM] }, reviewer);
+    expect(asked.task.reviews[keyOf("proposed-2", "1")]).toMatchObject({ ran: true, verdict: { doubt: { pass: true } } });
+    expect(provenOf(asked.task)).toEqual({ ...all, 1: false });
+  });
+  it("beside it, a good check doubted only about an item of Not changing, or about another requirement, does free requirement 1", async () => {
+    expect(provenOf((await askedIn({ ...W5, points: [ABOUT_ITEM] }, reviewer)).task)).toEqual(all);
+    expect(provenOf((await askedIn({ ...W5, points: [ABOUT_ITEM, point({ claimIds: ["4"] })] }, reviewer)).task)).toEqual(all);
+    // A doubt of another check is no doubt of this one.
+    const third = { id: "proposed-3", command: { executable: "vitest", args: ["run", "test/rounding.test.js"] }, proves: ["4"] };
+    expect(provenOf((await askedIn({ ...W5, checks: [...W5.checks, third], points: [ABOUT_ITEM, { ...NAMES_NOTHING, checkId: "proposed-3" }] }, reviewer)).task)[1]).toBe(true);
+    const silent = await askedIn({ ...W5, points: [point({ claimIds: ["4"] })] }, (shown, oldTests) => { const { doubt: _doubt, ...answer } = reviewer(shown, oldTests); void _doubt; return answer; });
+    expect(provenOf(silent.task)).toEqual({ ...all, 4: false });
+  });
+  it("a doubt about a part of requirement 1, or about what it is a part of, is about requirement 1", () => {
+    const parts: PlanClaim[] = [{ id: "1", kind: "keep", text: "Pricing gives the same amounts as before.", children: [{ id: "1.1", kind: "keep", text: "An order of one item costs the same." }, { id: "1.2", kind: "keep", text: "An order of two items costs the same." }] }];
+    const firstPart = (claimIds: string[]) => provenOf({
+      ...W5, claims: parts, checks: [{ ...W5.checks[0]!, proves: ["1.1"] }, { ...W5.checks[1]!, proves: ["1", "1.1", "1.2"] }], points: [point({ claimIds })],
+      reviews: { ...Object.fromEntries(["1", "1.1", "1.2"].map((id) => [keyOf("proposed-2", id), reviewOf(true, { doubt: true })])), [keyOf("proposed-1", "1.1")]: reviewOf(false) },
+    })["1.1"];
+    expect([firstPart(["1.2"]), firstPart(["1.1"]), firstPart(["1"])]).toEqual([true, false, false]);
   });
   it("the same two points, the second naming the item of Not changing it is about: requirement 1 waits for its own answer only, 2 to 4 are Proven", async () => {
     const task: RuleTask = { ...W5, checks: [W5.checks[1]!], points: [ABOUT_ONE, ABOUT_ITEM] };

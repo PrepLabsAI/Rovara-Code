@@ -342,6 +342,8 @@ export interface TestRequirementInput {
   checksWithNoTests?: readonly string[] | undefined;
   /** The checks the plan check doubted: none of them has tests that let another check's missing review go (`checksToReview`), and none is let go itself. */
   doubtedChecks?: readonly string[] | undefined;
+  /** For a doubted check, the requirements its doubts are about, ANSWERED ones too (a doubt that names none is about them all). A doubted check that is not here is doubted for every requirement. */
+  doubtedFor?: Readonly<Record<string, readonly string[]>> | undefined;
   /** The checks KNOWN to have run at least one of the change's own test files (`changedTestsRunBy`, by their own report or by what their command names). A whole suite, or a check nothing is known of, is not here. */
   checksWithOwnTests?: readonly string[] | undefined;
   /** Those of them KNOWN to have run at least one test of the change itself (`checksRunningNewTests`): not only a helper the change touched, or an old case picked out of a changed file. */
@@ -786,7 +788,8 @@ function measuredOldTestsOnly(checkId: string, input: TestRequirementInput): boo
 
 /**
  * Owner 2026-12-30, requirements to KEEP only: the checks whose FAILED review does not count, because they ran none of the change's own tests and another check that did run them passed its review for this requirement. A narrow old check
- * (two existing cases) often covers a requirement in part; a review that says so is no word against the change's own characterization tests. Both checks must be undoubted, and the one standing aside is only let go on measurements: old tests
+ * (two existing cases) often covers a requirement in part; a review that says so is no word against the change's own characterization tests. The one that passed must have no doubt about THIS requirement, answered or not (a doubt that names only
+ * others is not about it); the one standing aside must have none at all, and the one standing aside is only let go on measurements: old tests
  * alone, all still passing (`measuredOldTestsOnly`), and compared for weakened tests (`weakening` has an entry for it). `measuredVerdict` still reads it as every check: a failed run, a regression or a weakened test blocks as before. A review
  * still owed, or one that could not run, counts as before.
  */
@@ -797,7 +800,8 @@ function standsAsideForOwnTests(claim: TestRequirementInput["claims"][number], c
   const undoubted = checkIds.filter((checkId) => input.doubtedChecks?.includes(checkId) !== true);
   const ranOwn = (checkId: string): boolean => input.checksWithOwnTests?.includes(checkId) === true;
   // A command that names a changed test file, or its folder, may still have run old tests alone (`-t "old case"`, a folder where only a fixture or a helper is new): it must be known to have run a test of the change.
-  if (!undoubted.some((checkId) => input.checksWithNewTests?.includes(checkId) === true && !measuredOldTestsOnly(checkId, input) && outcomeOf(claim, checkId, input) === true)) return new Set();
+  const doubtedHere = (checkId: string): boolean => !undoubted.includes(checkId) && input.doubtedFor?.[checkId]?.includes(claim.claimId) !== false;
+  if (!checkIds.some((checkId) => !doubtedHere(checkId) && input.checksWithNewTests?.includes(checkId) === true && !measuredOldTestsOnly(checkId, input) && outcomeOf(claim, checkId, input) === true)) return new Set();
   return new Set(undoubted.filter((checkId) => outcomeOf(claim, checkId, input) === false && !ranOwn(checkId) && measuredOldTestsOnly(checkId, input) && input.weakening.some((entry) => entry.checkId === checkId)));
 }
 

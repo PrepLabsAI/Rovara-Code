@@ -270,6 +270,8 @@ export interface ProofTableInput {
   checksWithNoTests?: readonly string[] | undefined;
   /** The checks the plan check doubted, for any requirement (`TestRequirementInput.doubtedChecks`). */
   doubtedChecks?: readonly string[] | undefined;
+  /** The requirements the doubts of each are about, answered or not (`TestRequirementInput.doubtedFor`). */
+  doubtedFor?: Readonly<Record<string, readonly string[]>> | undefined;
   /** The checks known to have run some of the change's own test files (`TestRequirementInput.checksWithOwnTests`). */
   checksWithOwnTests?: readonly string[] | undefined;
   /** Those of them known to have run a test of the change (`TestRequirementInput.checksWithNewTests`). */
@@ -672,6 +674,17 @@ export function doubtInPlan(plan: DoubtPlan, doubt: UntrustedDoubt): UntrustedDo
   const { claimIds: _named, ...whole } = doubt;
   void _named;
   return kept.length === 0 || (doubt.point === true && kept.length < doubt.claimIds.length) ? whole : { ...doubt, claimIds: kept };
+}
+
+/** The requirements these doubts reach, whether a reviewer has answered them or not: the ones they name with those above and below them, or every one. */
+function claimsDoubted(plan: DoubtPlan, doubts: readonly UntrustedDoubt[]): string[] {
+  const inPlan = doubts.map((doubt) => doubtInPlan(plan, doubt));
+  const reached = (claims: readonly PlanClaim[], ancestors: readonly string[]): string[] => claims.flatMap((claim) => {
+    const parts = claim.children ?? [];
+    const row = { claimId: claim.id, ancestors, covered: new Set(flatClaims(parts).map((part) => part.id)) };
+    return [...(inPlan.some((doubt) => doubtReaches(doubt, row)) ? [claim.id] : []), ...reached(parts, [...ancestors, claim.id])];
+  });
+  return reached(plan.claims, []);
 }
 
 /**
@@ -1543,7 +1556,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     changedSources: rules.changedSources,
     ...(input.checkTestFiles === undefined ? {} : { checkTestFiles: input.checkTestFiles }),
     ...(input.checksWithNoTests === undefined ? {} : { checksWithNoTests: input.checksWithNoTests }),
-    doubtedChecks: input.doubtedChecks,
+    doubtedChecks: input.doubtedChecks, doubtedFor: input.doubtedFor,
     checksWithOwnTests: input.checksWithOwnTests, checksWithNewTests: input.checksWithNewTests,
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
@@ -1751,7 +1764,8 @@ function moreTestsPassOf(input: ProofTableInput): Map<string, boolean> {
 function withCheckScope(input: ProofTableInput): ProofTableInput {
   const rules = input.testRules;
   if (rules === undefined) return input;
-  const scope = checkScopeOf({ ...input, doubtedCheckIds: doubtsOfInput(input).map((doubt) => doubt.checkId) });
+  const doubts = doubtsOfInput(input);
+  const scope = checkScopeOf({ ...input, doubtedCheckIds: doubts.map((doubt) => doubt.checkId) });
   const repositoryOf = new Map((input.changedTestFiles ?? []).map((file) => [file.path, file.repository]));
   const sources = rules.testSources.map((file) => ({ repository: repositoryOf.get(file.path), path: file.path, text: file.source }));
   const files = [...sources, ...(input.changedTestFiles ?? []).filter((file) => !rules.testSources.some((source) => source.path === file.path)).map((file) => ({ repository: file.repository, path: file.path }))];
@@ -1761,7 +1775,7 @@ function withCheckScope(input: ProofTableInput): ProofTableInput {
     checkTestFiles: Object.fromEntries(ranBy.flatMap(([checkId, own]) => (own === undefined ? [] : [[checkId, own]]))),
     // With no test text at all there is nothing a check's own files could be told from.
     ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
-    doubtedChecks: [...scope.doubted],
+    doubtedChecks: [...scope.doubted], doubtedFor: Object.fromEntries([...scope.doubted].map((checkId) => [checkId, claimsDoubted(input.plan, doubts.filter((doubt) => doubt.checkId === checkId))])),
     checksWithOwnTests: checksRunningSomeOf(scope, files), checksWithNewTests: checksRunningNewTests(scope, files, (file) => isAddedFile(file.path, input.changeFileStates), moreTestsPassOf(input)),
   };
 }

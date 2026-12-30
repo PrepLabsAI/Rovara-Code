@@ -80,8 +80,19 @@ describe("only beside an undoubted check that ran the change's own tests and pas
   it("a check whose report shows none of the change's tests is not one that ran them, whatever its command names", () => {
     expect(provenOf(withOwn({ items: [{ test: "test/pricing.test.js::gold", verdict: "does_not_prove", reason: "passed_on_old" }] }))[1]).toBe(false);
   });
-  it("a doubt on the other check blocks also where it names another requirement only: any doubt keeps the old answer", () => {
-    expect(provenOf({ ...W5, doubted: [{ checkId: "proposed-2", label: "check proposed-2", text: "Not real.", type: "cannot_prove", claimIds: ["4"] }] })).toEqual({ ...held, 4: false });
+  it("a doubt on the other check that names only other requirements does not count against it for this one (owner 2026-12-30, rule 2); one that names this one, or nothing, does", () => {
+    const doubted = (over: Record<string, unknown>) => provenOf({ ...W5, doubted: [{ checkId: "proposed-2", label: "check proposed-2", text: "Not real.", ...over }] });
+    expect(doubted({ type: "cannot_prove", claimIds: ["4"] })).toEqual({ ...all, 4: false });
+    expect(doubted({ type: "cannot_prove", claimIds: ["1"] })).toEqual(held);
+    expect(doubted({ type: "cannot_prove", claimIds: ["4", "1"] })).toEqual({ ...held, 4: false });
+    // Named wrongly, the doubt is about everything the check proves.
+    expect(doubted({ type: "cannot_prove", claimIds: ["9"] })[1]).toBe(false);
+    expect(doubted({ type: "broken" })[1]).toBe(false);
+  });
+  it("the check that stands aside must have no doubt at all, also not about another requirement", () => {
+    const task: RuleTask = { ...withOld({ proves: ["1", "4"] }), reviews: { ...W5.reviews, [keyOf("proposed-1", "4")]: reviewOf(true) } };
+    expect(provenOf(task)[1]).toBe(true);
+    expect(provenOf({ ...task, doubted: [{ checkId: "proposed-1", label: "check proposed-1", text: "Not real.", type: "cannot_prove", claimIds: ["4"] }] })[1]).toBe(false);
   });
 });
 
@@ -111,6 +122,9 @@ describe("the rule itself, on the old check's own doubt", () => {
   it("a doubted check never stands aside here, and an input that does not say who ran the change's tests changes nothing", () => {
     expect(reason({})).toBe("test_unchanged_passes_both");
     expect(reason({ doubtedChecks: ["proposed-1"] })).toBe("review_failed");
+    expect(reason({ doubtedChecks: ["proposed-1"], doubtedFor: { "proposed-1": [] } })).toBe("review_failed");
+    // The better check: a doubt that does not say what it is about is about everything.
+    expect([undefined, {}, { "proposed-2": ["1"] }, { "proposed-2": ["4"] }].map((doubtedFor) => reason({ doubtedChecks: ["proposed-2"], doubtedFor }))).toEqual(["review_failed", "review_failed", "review_failed", "test_unchanged_passes_both"]);
     expect(reason({ checksWithNewTests: undefined })).toBe("review_failed");
   });
   it("a check measured to have run old tests alone is never the better one, whatever else says it ran new ones", () => {

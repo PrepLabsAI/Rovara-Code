@@ -63,6 +63,13 @@ describe("only the same check's own run on the new code answers it", () => {
     expect(untrustedPointDoubtsOf(workflow, { checks: { ...proof.plan!.checks!, proposed: [] } })[0]!.broken).toBeUndefined();
     expect(untrustedPointDoubtsOf(workflow)[0]!.broken).toBeUndefined();
   });
+  it("answered, it is still a doubt about everything the check proves: an old check that failed its review does not stand aside for it (rule 1)", () => {
+    const keep: PlanClaim[] = [{ id: "1", kind: "keep", text: "The list of all orders stays as it is." }];
+    const old: RuleCheck = { id: "proposed-2", command: { executable: "vitest", args: ["run", "test/orders.test.js"] }, proves: ["1"], control: oldTestsOnly(2) };
+    const own: RuleCheck = { id: "proposed-1", command: CHECK.command, proves: ["1"], testsRan: 28 };
+    const task = (oldPasses: boolean, points: Point[]): RuleTask => ({ ...R2, claims: keep, checks: [own, old], points, reviews: { [keyOf("proposed-1", "1")]: reviewOf(true), [keyOf("proposed-2", "1")]: reviewOf(oldPasses) } });
+    expect([provenOf(task(true, [BROKEN])), provenOf(task(false, [])), provenOf(task(false, [BROKEN]))]).toEqual([{ 1: true }, { 1: true }, { 1: false }]);
+  });
   it("another check that ran the same tests and passed does not answer it", () => {
     const silent: RuleCheck = (({ testsRan: _ran, ...rest }) => { void _ran; return rest; })(CHECK);
     const other: RuleCheck = { ...CHECK, id: "proposed-2", proves: ["1"] };
