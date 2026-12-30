@@ -3,7 +3,7 @@ import { INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt } from "@agentx/contracts";
 import { e2eAgentRoutePolicyLimits } from "../../packages/broker/src/e2e/model-route-registry.js";
 import { requestWorkflowE2EBaselineRound, readWorkflowE2EBaselineRecord } from "../../packages/broker/src/core/e2e/baseline.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { E2E_MODEL_ROUTE_DEFAULT_BUDGETS, canonicalJson, change, companyScoped, createWorkflowSnapshot, when, type WorkflowSnapshot, type TransactItem } from "@agentx/contracts";
+import { E2E_MODEL_ROUTE_DEFAULT_BUDGETS, canonicalJson, change, plannedLinksOf, plannedTestsIn, companyScoped, createWorkflowSnapshot, when, type WorkflowSnapshot, type TransactItem } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createDocumentObjectStorage } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
 import { createApplicationRounds, prepareApplicationAdmission, type ApplicationStepInput, type ApplicationRoundsDeps, readApplicationCandidateSource } from "../../packages/broker/src/core/e2e/application-rounds.js";
@@ -38,9 +38,10 @@ describe("managed core application admission", () => {
     const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Check", workflow: true, workflowPath: "QUICK" });
     const task = (await readTask(h.deps, started.task.taskId))!;
     const objects = createDocumentObjectStorage(h.store, { companyId: COMPANY });
-    const bytes = Buffer.from(canonicalJson(planDocument({ e2e: fixture.intent })));
+    const bytes = Buffer.from(canonicalJson(planDocument({ e2e: fixture.intent, claims: [{ id: "1", text: "The page opens." }], provesTests: { "1": ["tests/app.test.ts::the page opens"] } })));
     const artifact = { id: "feature-plan", type: "plan" as const, version: 1, format: "structured" as const, sha256: sha(bytes), producer: "planner", createdAt: new Date(h.clock.now).toISOString(), objectKey: "plans/approved.json" };
     await objects.put(artifact.objectKey, bytes, { contentType: "application/json", metadata: {}, retention: "e2e" });
+    h.deps.artifacts = { get: async (objectKey) => (objectKey === artifact.objectKey ? bytes : undefined) };
     const inputs = { ...fixture.input, registeredRuntimes: [...fixture.input.registeredRuntimes] };
     const evaluated = evaluateApplicationPlanApproval({ ...inputs, taskId: task.taskId, artifact, accounts: { entries: fixture.input.accountEntries, mode: "approve", pinned: [] } });
     if (!evaluated.ok) throw new Error(evaluated.reason);
@@ -76,6 +77,8 @@ describe("managed core application admission", () => {
       } });
     expect(await rounds.runRow({ taskId: task.taskId, workflowRevision: workflow.revision })).toBe(moved ? "STALE" : "STARTED");
     expect(accepted?.extra).toContainEqual(creatorCheck);
+    // The worker orders the kept tests by the names the plan gives them, in this round as in every other.
+    expect(plannedLinksOf(plannedTestsIn(accepted?.prompt))).toEqual(["tests/app.test.ts::the page opens"]);
     expect(accepted?.workflowE2EAdmission).toMatchObject({ kind: "application", taskId: task.taskId });
     const operations = await workspaceOperations(h.deps, task.workspaceId);
     const admitted = operations.filter((operation) => operation.workflowMode === "CHECKS");

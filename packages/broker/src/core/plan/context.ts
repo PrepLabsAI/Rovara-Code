@@ -38,7 +38,7 @@ export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "co
   }
 }
 
-const VERIFIED_TEST_COMMAND_MAX = 200;
+export const VERIFIED_TEST_COMMAND_MAX = 200;
 const VERIFIED_TEST_COMMANDS_MAX = 5;
 const QUOTE_BREAKING = /[`<>]/u;
 const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim().slice(0, VERIFIED_TEST_COMMAND_MAX);

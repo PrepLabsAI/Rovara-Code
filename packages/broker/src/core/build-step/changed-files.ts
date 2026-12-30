@@ -240,7 +240,7 @@ async function alreadyVerified(deps: TaskFlowDeps, task: TaskRecord, input: { wo
   // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept; Lane R: by the review pass, when this is the merge job.
   await owedReviewsOfVerified(deps, task, { workflow, candidate, kept, location, beforeRequest, pass }, look);
   // P6 (C9): a requirement the settled review said the test does not check starts the builder's one strengthening round (never more than once a task; `test-strengthening.ts`).
-  if ((await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest })).started) look.drop();
+  if ((await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest, proof: async () => (await look.inputs()).proof, files: keptReadOf(kept) })).started) look.drop();
   // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
   await retryDescriptions(deps, task, { workflow, candidate, kept: await followProofInTexts(deps, task, { workflow, candidate, kept, location, pass, look }), location, beforeRequest, look });
   return "already";
@@ -338,7 +338,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   if (reviewed === "reviewed") inputs = { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof, { verified: justVerified }) };
   await writeTextsAndSettle(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, candidate, inputs, hosts, read: { files: verifiedRow.files as ChangedFilesRead["files"], complete }, location, beforeRequest });
   // P6 (C9): the description now says what the review found; the requirements it said the tests do not check start the one strengthening round.
-  await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest });
+  await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest, proof: async () => inputs.proof, files: { files: verifiedRow.files as ChangedFilesRead["files"], complete } });
   return "verified";
 }
 

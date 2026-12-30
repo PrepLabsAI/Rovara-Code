@@ -52,6 +52,8 @@ export interface NewTestsComparisonDependencies {
    * proven. Absent: not asked (a comparison on the sandbox reads as before).
    */
   hiddenEnvironment?: () => Promise<boolean>;
+  /** The plan's links to its tests, for the order the kept tests are written in (`RunTestProofOptions.plannedTests`). */
+  plannedTests?: readonly string[] | undefined;
   /** Tests supply a fake. */
   runProof?: typeof runTestProof;
 }
@@ -80,7 +82,7 @@ async function cleanComparison(dependencies: NewTestsComparisonDependencies, inp
     return undefined;
   }
   const outcome = await cleanBuildProof({ makeRound: clean.makeRound, plan: input.plan, entries: input.entries, ...facts, rootPath: dependencies.rootPath,
-    signal: input.signal, budgetMs: input.budgetMs, capMs: clean.capMs, minBudgetMs: clean.minBudgetMs, ...(dependencies.runProof === undefined ? {} : { runProof: dependencies.runProof }) });
+    signal: input.signal, budgetMs: input.budgetMs, capMs: clean.capMs, minBudgetMs: clean.minBudgetMs, plannedTests: dependencies.plannedTests, ...(dependencies.runProof === undefined ? {} : { runProof: dependencies.runProof }) });
   if (outcome.kind === "proof") {
     sayCleanProof(clean, outcome);
     return { kind: "compared", proof: outcome.proof, cleanReports: outcome.reports };

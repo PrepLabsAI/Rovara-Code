@@ -7,13 +7,14 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // (`planCritiqueOutcome`).
 import { createHash } from "node:crypto";
 import {
-  WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, readPlanCritique, gatedPlanCheck, redactText,
+  OPERATION_PROMPT_MAX_BYTES, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, readPlanCritique, gatedPlanCheck, redactText,
   retryPlanCritique, submitPlanCritique, workflowIsDesignReviewing, workflowRequestId, when, WorkflowTransitionError,
   isBudgetStop, type ModelIdentifier, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { PLAN_REVISION_REQUEST, critiqueModelOf, planCriticBlock, planCritiquePrompt } from "../../rovara-code/critic.js";
+import type { PlanCheckSetupFacts } from "../../rovara-code/setup-facts.js";
 import { answersBlock, understandingBlock } from "../../rovara-code/understand.js";
 import { recordCatch } from "../decisions/change-tier.js";
 import { closeEndedCheck, closeUnstartedCheck } from "../design-review/check-ends.js";
@@ -29,6 +30,7 @@ import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
 import { retriesPlanCheck } from "./check-retry.js";
 import { earlierPlans, localAwsOfTask, structuredPlanContextOf, structuredPlanDispatch } from "./context.js";
+import { planCheckSetupFacts } from "./setup-facts.js";
 
 /** The file the critic's answer is saved as. */
 export const PLAN_CRITIQUE_ARTIFACT_NAME = "plan-critique.md";
@@ -52,6 +54,17 @@ async function isDesignReviewRow(deps: TaskFlowDeps, row: RowRef): Promise<boole
 /** The design review's step for the row, or a stale answer where the install has no design review. */
 async function startDesignReviewRow(deps: TaskFlowDeps, row: RowRef, kind: "CRITIQUE" | "CRITIC_REPLAN"): Promise<StepStart> {
   return deps.designReview === undefined ? settled(deps, row, "STALE") : deps.designReview.runRow(deps, { ...row, kind });
+}
+
+/** The plan check's prompt with what Rovara recorded about setup; without it when the two do not fit in one step (the facts never cost a check that fits without them). */
+export function planCheckPromptOf(told: Omit<Parameters<typeof planCritiquePrompt>[0], "setup">, setup: PlanCheckSetupFacts, onDropped?: (sizes: { promptBytes: number; factsBytes: number; limitBytes: number }) => void): string {
+  const full = planCritiquePrompt({ ...told, setup });
+  const promptBytes = Buffer.byteLength(full, "utf8");
+  if (promptBytes <= OPERATION_PROMPT_MAX_BYTES) return full;
+  const without = planCritiquePrompt(told);
+  const factsBytes = promptBytes - Buffer.byteLength(without, "utf8");
+  if (factsBytes > 0) onDropped?.({ promptBytes, factsBytes, limitBytes: OPERATION_PROMPT_MAX_BYTES });
+  return without;
 }
 
 /**
@@ -80,8 +93,10 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
   const next: WorkflowSnapshot = { ...workflow, revision: workflow.revision + 1, state: "RUNNING", updatedAt: now };
   const request = task.requestText === undefined ? undefined : Array.from(redactText(task.requestText)).slice(0, PLAN_CHECK_REQUEST_MAX_CHARS).join("");
   const base = baseOf(task, workflow);
+  const told = { plan: loaded.markdown, request, answers: answersBlock(workflow.intent), understood: understandingBlock(workflow.intent), checks: workflow.checkPolicy?.proposed ?? [], localAws: await localAwsOfTask(deps, task) };
+  const prompt = planCheckPromptOf(told, await planCheckSetupFacts(deps, task, workspace), (sizes) => log(deps, { event: "plan_check.setup_facts_dropped", taskId: task.taskId, ...sizes }));
   const accepted = await acceptStep(deps, {
-    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request, answers: answersBlock(workflow.intent), understood: understandingBlock(workflow.intent), checks: workflow.checkPolicy?.proposed ?? [], localAws: await localAwsOfTask(deps, task) }),
+    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt,
     workflowMode: "PLAN_CRITIQUE", programStepId: step.id, conversationId, workflow: { current: workflow, next },
     // The check's conversation is its own record, written with the step.
     extra: [{ kind: "put", item: { ...(await workspaceKeys(deps, workspace.id)).conversationKey(conversationId), entityType: "CONVERSATION", id: conversationId, workspaceId: workspace.id, createdAt: now, updatedAt: now }, condition: when.absent() }],
@@ -215,7 +230,7 @@ export async function recordCritiqued(
       return;
     }
     const text = await criticAnswerOf(deps, operation).catch(() => undefined);
-    const read = text === undefined ? undefined : readPlanCritique(text);
+    const read = text === undefined ? undefined : readPlanCritique(text, workflow.checkPolicy?.proposed);
     if (read === undefined || !read.ok) { await move(await closeEndedCheck(deps.store, workflow, operation, now)); return; }
     // The model the install's rule chose for the check (kept on the operation), else the install's one model, which also wrote the plan.
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };

@@ -112,6 +112,11 @@ function installPlanOf(lines: readonly string[], cwd: string, guard?: string): {
   };
 }
 
+/** The words of a row whose install runs behind the checkout guard; the row keeps no other mark of it (`runsBehindGuard`). */
+const ONLY_IF_SAME = "it runs only if the checkout's lockfiles and manifests are the same as at that read";
+/** Whether a stored row's install lines run only when the checkout's lockfiles and manifests are the ones Rovara last read. */
+export const runsBehindGuard = (row: Pick<DetectedInstallRow, "why">): boolean => row.why?.endsWith(ONLY_IF_SAME) === true;
+
 /** The plain words a row carries for why a repository got no install step, or why its steps came from an earlier read. Fixed words, never repository text. */
 export const DETECTED_INSTALL_WORDS = {
   nothingToInstall: "the repository has no install file Rovara knows (a lockfile or a package manifest)",
@@ -123,8 +128,8 @@ export const DETECTED_INSTALL_WORDS = {
   noHost: "the repository's code host is not connected",
   partial: "Rovara could only read part of the repository",
   lastRead: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}) of the same lockfile`,
-  lastReadHere: (commit: string) => `from Rovara's last read of the repository (${commit.slice(0, 7)}), taken when the task started; it runs only if the checkout's lockfiles and manifests are the same as at that read`,
-  lastReadCheckout: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}); it runs only if the checkout's lockfiles and manifests are the same as at that read`,
+  lastReadHere: (commit: string) => `from Rovara's last read of the repository (${commit.slice(0, 7)}), taken when the task started; ${ONLY_IF_SAME}`,
+  lastReadCheckout: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}); ${ONLY_IF_SAME}`,
 } as const;
 
 type InstallLine = ScanRepo["install"][number];

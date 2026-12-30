@@ -26,6 +26,7 @@ import {
   startWorkflowUnderstand,
   submitWorkflowArtifact,
   when,
+  withoutOnlyKeep,
   workflowRequestId,
   type DesignReviewBinding,
   type DocumentKey,
@@ -371,6 +372,12 @@ async function tellNotesSeen(deps: TaskFlowDeps, taskId: string, notes: NotesFor
   }
 }
 
+/** The payload of a step that is given people's messages: they may ask for more than the plan, so its plan never says the run writes tests of behaviour to keep alone. */
+function payloadBesideNotes(payload: StepInput["payload"]): Pick<StepInput, "payload"> {
+  const plan = payload?.["workflowApprovedPlan"] as { markdown?: JsonValue } | undefined;
+  return typeof plan?.markdown !== "string" ? {} : { payload: { ...payload, workflowApprovedPlan: { ...plan, markdown: withoutOnlyKeep(plan.markdown) } } };
+}
+
 /**
  * `acceptStep` for a step that reads the people's messages (understanding, planning, coding): the notes no step has been given are put after the prompt, and the task's mark moves past them in the step's own
  * transaction. A note saved between the read and the commit fails that transaction on the note count, and the step is then read again with it (up to three times); any other refusal is `acceptStep`'s.
@@ -381,7 +388,7 @@ export async function acceptStepWithNotes(deps: TaskFlowDeps, input: StepInput):
   let task = input.task;
   for (let attempt = 1; ; attempt += 1) {
     const notes = await stepNotes(deps.store, task, input.requestId, { nowMs: (deps.now?.() ?? new Date()).getTime() });
-    const accepted = await acceptStep(deps, { ...input, task, prompt: `${input.prompt}${notes.suffix}`, notes });
+    const accepted = await acceptStep(deps, { ...input, task, prompt: `${input.prompt}${notes.suffix}`, ...(notes.suffix === "" ? {} : payloadBesideNotes(input.payload)), notes });
     if (accepted.result === "STARTED") await tellNotesSeen(deps, task.taskId, notes);
     if (accepted.result !== "STALE" || attempt >= 3) return accepted;
     const fresh = await readTask(deps, task.taskId);

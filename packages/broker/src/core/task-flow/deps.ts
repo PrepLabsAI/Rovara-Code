@@ -698,8 +698,9 @@ export interface TaskFlowDeps {
   /**
    * OP 1228: whether a review on this model is sent a reply format. A format's first use can take about 90 seconds to compile, longer than the publication's function lives, so the publication leaves such a model's reviews to the
    * review pass (`publish.ts` `judgeRiskAtOnce`). Absent: no model is sent one.
+   * OP 1229: with `now`, whether one would be sent at this moment: no while the model's format is paused or the model cannot be named, so the caller gives the plain call the time a plain call has.
    */
-  tierReviewTakesFormat?: (model: ModelSelection | undefined) => Promise<boolean>;
+  tierReviewTakesFormat?: (model: ModelSelection | undefined, options?: { now?: true }) => Promise<boolean>;
 }
 
 export const DEFAULT_DISPATCH_QUEUE = "task-dispatch";

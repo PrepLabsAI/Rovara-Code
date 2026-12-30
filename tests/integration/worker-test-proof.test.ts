@@ -51,10 +51,10 @@ async function workspace(files: Record<string, string>): Promise<string> {
   return rootPath;
 }
 
-async function checksRun(rootPath: string, extra: { stopBeforeReading?: Parameters<typeof runTaskInvocation>[1]["stopBeforeReading"]; modelHelperRound?: ModelHelperRoundSource; runProjectCommand?: ProjectCommand[]; fixedOutput?: string; e2e?: boolean; testProofOriginalCode?: Parameters<typeof runTaskInvocation>[1]["testProofOriginalCode"] } = {}) {
+async function checksRun(rootPath: string, extra: { prompt?: string; stopBeforeReading?: Parameters<typeof runTaskInvocation>[1]["stopBeforeReading"]; modelHelperRound?: ModelHelperRoundSource; runProjectCommand?: ProjectCommand[]; fixedOutput?: string; e2e?: boolean; testProofOriginalCode?: Parameters<typeof runTaskInvocation>[1]["testProofOriginalCode"] } = {}) {
   const invocation: Extract<WorkerInvocation, { kind: "task" }> = {
     protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64),
-    payload: { conversationId: randomUUID(), prompt: "check it", readiness: [check], workflowMode: "CHECKS", ...(extra.e2e !== true ? {} : { workflowE2EAdmission: {
+    payload: { conversationId: randomUUID(), prompt: extra.prompt ?? "check it", readiness: [check], workflowMode: "CHECKS", ...(extra.e2e !== true ? {} : { workflowE2EAdmission: {
       schemaVersion: 1, taskId: randomUUID(), workflowRevision: 1, candidateDigest: "a".repeat(64), roundId: randomUUID(), groupRunIds: [randomUUID()],
       admissionRef: { key: `workflow-e2e-admissions/sha256/${"b".repeat(64)}.json`, sha256: "b".repeat(64), byteLength: 10 },
     } }) },
@@ -95,6 +95,15 @@ describe("TESTPROOF in the CHECKS run", () => {
     // Three runs of the check: on the candidate, on the original code with the new test kept, and (P3) the control, the original code as it was (its own tests pass, so the failure is the new test's); the workspace is the candidate again.
     expect(run.calls).toHaveLength(3);
     expect(await readFile(join(rootPath, "app/src/bug.ts"), "utf8")).toBe("export const value = 2;\n");
+  });
+
+  // Kills: a checks run that orders the kept tests without the plan's names (review 1229, item 2).
+  it("reads the plan's test names under its words, for the order of the kept tests", async () => {
+    const files = { "src/bug.ts": "export const value = 2;\n", "src/bug.test.ts": 'import { value } from "./bug.js";\nexpect(value).toBe(2);\n' };
+    await checksRun(await workspace(files), { prompt: "Run the checks.\n## Tests named for each requirement\n- Requirement 1: `a.test.ts::x`\n- Requirement 2 (keep): `b.test.ts::y`\n" });
+    expect(vi.mocked(testProofModule.runTestProof).mock.lastCall?.[0].plannedTests).toEqual(["b.test.ts::y", "a.test.ts::x"]);
+    await checksRun(await workspace(files));
+    expect(vi.mocked(testProofModule.runTestProof).mock.lastCall?.[0].plannedTests).toEqual([]);
   });
 
   it("makes no second run and no failure of the CHECKS result when no test changed", async () => {

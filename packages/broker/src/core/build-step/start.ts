@@ -8,12 +8,13 @@ import { testChangeAsking } from "./test-change-gate.js";
 import { reviewRequestId } from "./review-origin.js";
 import { createHash } from "node:crypto";
 import {
-  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanQuestion, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
-  WORKFLOW_PLAN_MAX_BYTES, ownerPlanInstructions, type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
+  AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanQuestion, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, withoutOnlyKeep, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
+  type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
 import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
 import { readCiEvidence, ciFixPrompt, ciFixPromptWithoutOutput } from "../ci-fix/ci-fix.js";
-import { readTestStrengthBlock, testStrengthPrompt, testStrengthPromptWithoutNotes } from "./test-strengthening-evidence.js";
+import { readTestStrengthNotes, strengthRulesIn, testStrengthPrompt, testStrengthPromptWithoutNotes } from "./test-strengthening-evidence.js";
+import { carriedPlan, checksPrompt, planOfOtherRound } from "./round-plan.js";
 import { conflictFixPrompt } from "../branch-sync/branch-sync.js";
 import { withTestRule } from "../proof/verification-report.js";
 import { projectE2EBaselineWanted, readWorkflowE2EBaselineRecord, requestWorkflowE2EBaselineRound } from "../e2e/baseline.js";
@@ -28,7 +29,6 @@ import { acceptStep, acceptStepWithNotes, commitWorkflow, readWorkspace, type St
 import { iso, log, newId } from "../task-flow/support.js";
 import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, workflowWithCurrentGraphOperation } from "../work-breakdown/invocation.js";
 import { codeHostForRecord } from "../../plugins/routing.js";
-import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
 import { REVIEW_DISPATCH_PICTURES_MAX_BYTES, reviewContextField, reviewContextFor, reviewContextWithoutPictures } from "./review-context.js";
 import { securityStartFor } from "./security-review-tier.js";
@@ -160,14 +160,20 @@ async function feedbackPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
 }
 
 async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, requestId: string,
-  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined; testNames: { section: string; count: PlannedTestNamesCount } | undefined }> {
-  if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: undefined, testNames: undefined };
+  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = [], ownerWords = ownerRound): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined; testNames: { section: string; count: PlannedTestNamesCount } | undefined }> {
+  if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: await planOfOtherRound(deps, workflow), testNames: undefined };
   const fixPrompt = found2.length === 0 && !ownerRound ? await fixRoundPrompt(deps, task, workflow) : undefined;
-  if (fixPrompt !== undefined) return { prompt: fixPrompt, approvedPlan: undefined, testNames: undefined };
-  const plan = withPlannedTestNames(await approvedCodingPlan(deps.artifacts, workflow));
+  if (fixPrompt !== undefined) {
+    const plan = fixPrompt.approvedPlan;
+    return { prompt: fixPrompt.prompt, approvedPlan: plan === undefined || !ownerWords ? plan : { ...plan, markdown: withoutOnlyKeep(plan.markdown) }, testNames: undefined };
+  }
+  const approvedText = await approvedCodingPlan(deps.artifacts, workflow);
+  // The owner's own words can ask for behaviour the plan does not name: such a round is never said to write tests of behaviour to keep alone.
+  const keep = { ids: approvedText.keepRows?.ids ?? [], only: approvedText.keepRows?.only === true && !ownerWords };
+  const plan = withPlannedTestNames(approvedText, keep);
   logNamesLeftOut(deps, task.taskId, plan.testNamesLeftOut);
   // The plan as structured data for the worker's conversation compaction: the worker never reads it back out of the prompt, which can hold a teammate's words.
-  const approvedPlan: WorkflowApprovedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
+  const approvedPlan = carriedPlan(workflow, approvedText, keep);
   // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
   const approved = !planApprovalSkipped(workflow, plan.sha256);
   // No selected check: the coder finds and runs the repository's own tests, which AgentX reruns (never finished quietly unverified).
@@ -191,16 +197,32 @@ function fittedPrompt(deps: TaskFlowDeps, taskId: string, prompt: string, testNa
 }
 
 /** The first run of a fix round's own prompt (no send-back problems, not an owner's round), by its source; undefined for a source with none (the plan's prompt is used). */
-async function fixRoundPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<string | undefined> {
+async function fixRoundPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined } | undefined> {
+  if (workflow.fixSource === "tests") return await testsRoundPrompt(deps, task, workflow);
+  const prompt = await ciOrConflictPrompt(deps, task, workflow);
+  return prompt === undefined ? undefined : { prompt, approvedPlan: await planOfOtherRound(deps, workflow) };
+}
+
+/**
+ * P6 (C9): the one round that strengthens a test the independent review said does not check its requirement. It is told what the review said, kept when the round started; the coder has the plan in its conversation. The plan
+ * goes along as its own field, the requirements that keep behaviour marked: the worker then does not ask their tests to fail on the original code (an older worker is told nothing new; the prompt says it).
+ */
+async function testsRoundPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined }> {
+  const kept = await readTestStrengthNotes(deps.store, task.taskId, deps.companyId);
+  const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
+  const ids = kept?.keepIds ?? plan?.keepRows?.ids ?? [];
+  const problems = workflow.fixProblems ?? [];
+  const prompt = kept === undefined ? testStrengthPromptWithoutNotes({ problems, notes: NO_PUBLISH_NOTE, keep: ids }) : testStrengthPrompt({ block: kept.block, notes: NO_PUBLISH_NOTE });
+  if (plan === undefined) return { prompt, approvedPlan: undefined };
+  const only = ids.length === 0 ? false : kept === undefined ? problems.length > 0 && problems.every((problem) => ids.some((id) => problem.startsWith(`${id}: `))) : strengthRulesIn(kept.block) === "keep";
+  return { prompt, approvedPlan: carriedPlan(workflow, plan, { ids, only }) };
+}
+
+async function ciOrConflictPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<string | undefined> {
   if (workflow.fixSource === "ci") {
     // The first run of a fix for failing CI is told what CI said, kept when the round started; the coder has the plan in its conversation.
     const block = await readCiEvidence(deps.store, task.taskId, deps.companyId, workflow.revision);
     return block === undefined ? ciFixPromptWithoutOutput({ names: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : ciFixPrompt({ block, notes: NO_PUBLISH_NOTE });
-  }
-  if (workflow.fixSource === "tests") {
-    // P6 (C9): the one round that strengthens a test the independent review said does not check its requirement. It is told what the review said, kept when the round started; the coder has the plan in its conversation.
-    const block = await readTestStrengthBlock(deps.store, task.taskId, deps.companyId);
-    return block === undefined ? testStrengthPromptWithoutNotes({ problems: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : testStrengthPrompt({ block, notes: NO_PUBLISH_NOTE });
   }
   // The workspace is in the state the conflicting merge left; the run is told which files.
   return workflow.fixSource === "conflict" ? conflictFixPrompt({ paths: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : undefined;
@@ -275,7 +297,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   const ownerRound = await ownerStartedRound(deps, task.taskId, workflow);
   // The project's verified test commands, read from its profile (the planner's own source, `projectTestCommands`): the coder runs tests the way Get ready proved they run.
   const verifiedTests = await projectTestCommands(deps, task);
-  const { prompt: implementation, approvedPlan, testNames } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound, verifiedTests);
+  const { prompt: implementation, approvedPlan, testNames } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound, verifiedTests, ownerRound || manual !== undefined);
   const prompt = fittedPrompt(deps, task.taskId, `${withOwnerInstructions(implementation, manual)}${verifiedTestsNote(verifiedTests)}${unfinishedSetupNote(setupFailureOf(task))}`, testNames);
   const startFrom = fixStartHead(workflow);
   const readiness = selectedCheckCommands(workflow).readiness;
@@ -422,7 +444,7 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
   const generalFakes = generalFakesLeftTo(await generalFakesOf(deps, task, workflow), testPlan?.plan);
   const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...promptChecksMember(promptChecks), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...browser.payload, ...(generalFakes === undefined ? {} : { generalFakes }), ...baseOf(task, workflow) });
   const accepted = await acceptStep(deps, {
-    ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual), workflowMode: "CHECKS",
+    ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: await checksPrompt(deps, workflow, withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual)), workflowMode: "CHECKS",
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], payload,
     requires: ["task.workflowMode", ...(readiness.length === 0 ? [] : ["task.readiness"]), ...(payload["workflowBase"] === undefined ? [] : ["task.workflowBase"]), ...browser.requires, ...(testPlan === undefined ? [] : testPlan.requires), ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE])],
     // A run the broker asked for an eval may ask for its trusted eval plan (DEC 253c `eval-plan`); no other run's capability names it.

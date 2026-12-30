@@ -3,7 +3,7 @@
 // too proves nothing: the builder is told, in words that name the test, and has ONE extra turn (extension.ts). Whatever it still shows after that turn is recorded on
 // the check report (`newTests`) and the task goes on. This file is only the reading of the comparison: which tests did not prove the change, what the builder is
 // told, and what the report records. It runs nothing and imports no language or tool.
-import { redactText, type CheckEntry, type CheckReport, type CommandRun, type TestProof, type TestProofItem } from "@agentx/contracts";
+import { redactText, testMatchesLink, type PlannedTests, type CheckEntry, type CheckReport, type CommandRun, type TestProof, type TestProofItem } from "@agentx/contracts";
 import type { CheckPlan } from "./checks.js";
 
 export type NewTestsComparison =
@@ -41,6 +41,19 @@ export function unprovenTests(proof: TestProof): TestProofItem[] {
 }
 
 /**
+ * The tests that pass on both codes, by what the builder is asked about them. `kept`: tests of a requirement that KEEPS behaviour: passing on both is what they are for, so they are never asked to fail on the old code. A test is one
+ * when the plan names it for such a requirement and for no other, or when this run writes tests for no other kind. `asked`: every other one, as before (a test the plan does not name, and a check with no per-test report, too).
+ */
+export function testsAskedToFail(proof: TestProof, planned?: PlannedTests): { asked: TestProofItem[]; kept: TestProofItem[] } {
+  const unproven = unprovenTests(proof);
+  // A link to a whole file names no test: a new test of new behaviour can be in that file too, so such a link alone never excuses one (`itself`).
+  const named = (item: TestProofItem, keep: boolean, itself = false): boolean => item.test !== undefined && (planned?.requirements ?? []).some((entry) => entry.keep === keep
+    && entry.tests.some((link) => testMatchesLink(item.test!, link) && !(itself && testMatchesLink(`${item.test!.split("::")[0]!}::\0`, link))));
+  const isKept = (item: TestProofItem): boolean => !named(item, false) && (planned?.onlyKeep === true || named(item, true, true));
+  return { asked: unproven.filter((item) => !isKept(item)), kept: unproven.filter(isKept) };
+}
+
+/**
  * What the report records about a comparison that ran: `proved` when something fails on the old code and passes now and nothing passes on both, `did_not_prove` when any
  * test passes on both, `not_checked` when the old code's run could not tell (a load failure, a timeout, a stop). Nothing when no comparison was made.
  */
@@ -54,9 +67,10 @@ export function newTestsRecord(proof: TestProof, extraTurn: "not_needed" | "give
   return { outcome: proved ? "proved" : "not_checked", extraTurn, unproven: [] };
 }
 
-/** What the builder reads before its one extra turn: each test that passes on the old code too, by name, and what to do about it. */
-export function newTestsFeedback(proof: TestProof): string {
-  const unproven = unprovenTests(proof);
+/** What the builder reads before its one extra turn: each test that passes on the old code too, by name, and what to do about it. With requirements that keep behaviour in the plan, it says that the rule is not for their tests. */
+export function newTestsFeedback(proof: TestProof, planned?: PlannedTests): string {
+  const unproven = testsAskedToFail(proof, planned).asked;
+  const keeps = (planned?.requirements ?? []).filter((entry) => entry.keep).map((entry) => oneLine(entry.id));
   const shown = unproven.slice(0, NEW_TESTS_NAMED_MAX);
   const lines = [
     "Rovara ran the tests you added or changed against the code as it was before your change, and some of them do not prove the change.",
@@ -66,6 +80,7 @@ export function newTestsFeedback(proof: TestProof): string {
     ...(unproven.length > shown.length ? [`- And ${String(unproven.length - shown.length)} more.`] : []),
     "",
     "A test that proves a change fails on the old code and passes on the new. You have one more turn. Make each of these tests check the new behaviour so that it fails without your change, run the checks, and then finish.",
+    ...(keeps.length === 0 ? [] : [`This is for the tests of new behaviour only. ${keeps.length === 1 ? `Requirement ${keeps[0]!} keeps` : `Requirements ${keeps.join(", ")} keep`} behaviour as it was: a test for ${keeps.length === 1 ? "it" : "one of them"} must pass on the old code and on the new, so if a test named above is one, leave it as it is and say so in your final message.`]),
     "If a test that fails first is not possible for this change, say why in your final message. Never delete a test or weaken it to make this go away, and do not change the behaviour you were asked for. Rovara does not give another turn after this one.",
     "End your final message with the Rovara result line, as before.",
   ];
@@ -75,6 +90,11 @@ export function newTestsFeedback(proof: TestProof): string {
 /** The line on the task's timeline when the builder is given its one extra turn. */
 export function newTestsTurnLine(count: number): string {
   return `New tests did not prove the change: ${String(count)} still pass${count === 1 ? "es" : ""} on the code as it was before. Rovara asked the builder for one more turn.`;
+}
+
+/** The line on the task's timeline when every test that passes on both codes is for a requirement that keeps behaviour. */
+export function keptTestsLine(count: number): string {
+  return `${String(count)} new ${count === 1 ? "test passes" : "tests pass"} on the code as it was before and on the new code, as ${count === 1 ? "a test" : "tests"} of behaviour that stays the same should. Rovara did not ask the builder to change ${count === 1 ? "it" : "them"}.`;
 }
 
 /** The line on the task's timeline when the tests still do not prove the change after that turn. Words match the pull request's. */

@@ -277,6 +277,8 @@ export * from "./test-proof.js";
 export * from "./test-review-verdict.js";
 export * from "./vision-review.js";
 export * from "./test-requirement-proof.js";
+export * from "./kept-test-order.js";
+export * from "./planned-test-names.js";
 export * from "./scenario-proof.js";
 export * from "./proof-notes.js";
 export * from "./requirement-proof-rule.js";

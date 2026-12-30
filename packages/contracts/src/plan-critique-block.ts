@@ -44,8 +44,33 @@ function doubtOf(doubt: unknown, claimIds: unknown): { doubt?: PlanCheckDoubtTyp
   return { doubt: doubt as PlanCheckDoubtType, ...(ids.length === 0 ? {} : { claimIds: ids }) };
 }
 
-function oneLine(value: string): string {
-  const flat = redactText(value).replace(BIDI_CONTROLS, "").replace(CONTROL_CHARACTERS, " ").replace(/\s+/gu, " ").trim();
+const flatten = (value: string): string => value.replace(BIDI_CONTROLS, "").replace(CONTROL_CHARACTERS, " ").replace(/\s+/gu, " ").trim();
+const withoutDotSlash = (text: string): string => text.replace(/^\.\//u, "");
+
+/** A proposed check as the plan has it: what `readPlanCritique` needs to tell the check's own label and program from a password pair. */
+export interface CritiquedCheck { id: string; label: string; command: { executable: string; args: readonly string[] } }
+
+/**
+ * r19a (12-29): `Check Existing tests still pass: './.venv/bin/pytest' does not exist` was stored as `'[REDACTED]' does not exist`: a label that ends in "pass", its colon and a quoted value read as a password pair. The label is Rovara's own
+ * frame, not a key, so its colon becomes a dash and the WHOLE sentence is then redacted as ever (the later redactions of the stored text keep it too). Only when all of this holds, else the text is left as it was:
+ *   - the text is already one plain line, so nothing but that one colon changes (joining lines here could turn a hidden value into prose);
+ *   - the point names a check of the plan by id, and begins with exactly that check's label, as the check was given it;
+ *   - the quoted value after the colon is that check's own program, alone or with its first arguments, as they read once redacted. So the one value this can bring into view is never one that is hidden in the check itself.
+ */
+function labelApart(value: string, check: CritiquedCheck | undefined): string {
+  if (check === undefined || value !== flatten(value)) return value;
+  const label = flatten(redactText(check.label)).slice(0, 80).trim();
+  const lead = label === "" ? undefined : [`Check ${label}: `, `Check "${label}": `].find((frame) => value.startsWith(frame));
+  if (lead === undefined) return value;
+  const rest = value.slice(lead.length);
+  const named = /^(["'`])([^"'`\\]+)\1/u.exec(rest)?.[2];
+  const command = withoutDotSlash(flatten(redactText([check.command.executable, ...check.command.args].join(" "))));
+  // A quoted command that holds the marker loses its closing quote when it is redacted again, which hides the rest of the line: that text is left as it was.
+  return named !== undefined && !named.includes("[REDACTED]") && `${command} `.startsWith(`${withoutDotSlash(named)} `) ? `${lead.slice(0, -2)} - ${rest}` : value;
+}
+
+function oneLine(value: string, check?: CritiquedCheck): string {
+  const flat = flatten(redactText(labelApart(value, check)));
   const characters = Array.from(flat);
   return characters.length > PLAN_CRITIQUE_POINT_MAX_CHARS ? `${characters.slice(0, PLAN_CRITIQUE_POINT_MAX_CHARS - 1).join("")}…` : flat;
 }
@@ -53,9 +78,9 @@ function oneLine(value: string): string {
 /**
  * The critic's verdict and points from the last `rovara-plan-critique` block of its answer. A missing, unclosed or unreadable block, or a verdict that is neither `ok` nor
  * `revise`, is an `error` in words the critic can fix. A point that is not an object, has no text or has an unknown severity is left out; an id or claim id that is not plain
- * is replaced (the id) or left out (the claim id). The points are cut to `PLAN_CRITIC_POINTS_MAX`, blocking ones first, so a long list of notes never hides the one that matters.
+ * is replaced (the id) or left out (the claim id). `checks` are the plan's proposed checks, when the reader has them (`labelApart`). The points are cut to `PLAN_CRITIC_POINTS_MAX`, blocking ones first, so a long list of notes never hides the one that matters.
  */
-export function readPlanCritique(answer: string): ReadPlanCritique {
+export function readPlanCritique(answer: string, checks: readonly CritiquedCheck[] = []): ReadPlanCritique {
   const block = lastFencedBlock(answer, PLAN_CRITIQUE_INFO_STRING);
   if (block === undefined) return { ok: false, error: `Your answer has no ${PLAN_CRITIQUE_INFO_STRING} block. End it with a fenced block whose info string is ${PLAN_CRITIQUE_INFO_STRING}.` };
   if (block === null) return { ok: false, error: `Your ${PLAN_CRITIQUE_INFO_STRING} block is not closed. End it with a line holding only three backticks.` };
@@ -73,7 +98,7 @@ export function readPlanCritique(answer: string): ReadPlanCritique {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
     const { id, severity, text, claimId, checkId, doubt, claimIds } = entry as Record<string, unknown>;
     if ((severity !== "blocking" && severity !== "note") || typeof text !== "string") continue;
-    const clean = oneLine(text);
+    const clean = oneLine(text, checks.find((check) => check.id === checkId));
     if (clean === "") continue;
     kept.push({
       id: typeof id === "string" && PLAIN_ID.test(id) ? id : `p${index + 1}`, severity, text: clean,

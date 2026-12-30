@@ -1,11 +1,12 @@
 // Lane L10, the build step: the approved coding plan, read back and checked against the digest the approval recorded (Cloud's `approvedCodingPlan`). The structured plan reader is the
 // public `loadWorkflowDocument` (it takes a read function, so it needs no object store of its own): a structured plan is given as its Markdown copy, a Markdown plan as it was saved.
-import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type LedgerRow, type ExpectedTestChange, type PlanDocument, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type LedgerRow, type ExpectedTestChange, type KeepRows, type PlanDocument, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { tidyFilePaths } from "../decisions/plan-facts.js";
 import { pageChecksDigestOf, pageMeasuresDigestOf, signedInChecksDigestOf, signedInMeasuresDigestOf } from "../proof/page-checks-digest.js";
+import { keepRowsOf } from "../proof/keep-rows.js";
 import { planPageMeasuresOf, planSignedInMeasuresOf } from "../proof/proof-table.js";
 import { completeLedger, plannedChecksOf } from "../proof/proof-ledger.js";
 import type { ProofContext } from "../proof/proof-section.js";
@@ -25,6 +26,8 @@ export interface ApprovedPlan {
   plannedFiles?: string[];
   /** The plan's links from a requirement to its own tests (`provesTests`; a structured plan only): the coder is told these names (`withPlannedTestNames`). */
   provesTests?: Record<string, string[]>;
+  /** The plan's requirements that keep behaviour, by the plan alone (`keep-rows.ts`; a structured plan that has some). */
+  keepRows?: KeepRows;
   /** The owner's own request as the plan records it (its first "why" entry), for judging a test change when no plan was approved. A structured plan only. */
   request?: string;
   /**
@@ -48,6 +51,12 @@ function namedTestsOf(loaded: NonNullable<Awaited<ReturnType<typeof loadWorkflow
   return loaded.format === "structured" && loaded.plan.provesTests !== undefined ? { provesTests: loaded.plan.provesTests } : {};
 }
 
+/** The plan's requirements that keep behaviour, when it has some. */
+function keepRowsIn(loaded: NonNullable<Awaited<ReturnType<typeof loadWorkflowDocument>>>): Pick<ApprovedPlan, "keepRows"> {
+  const keepRows = loaded.format === "structured" ? keepRowsOf({ plan: loaded.plan }) : undefined;
+  return keepRows === undefined || keepRows.ids.length === 0 ? {} : { keepRows };
+}
+
 /** The owner-approved coding plan. WORKSPACE_NOT_READY when it is missing or no longer matches its digest: coding never starts from a plan nobody approved. */
 export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts" | "decisions">): Promise<ApprovedPlan> {
   const plan = workflow.artifacts.filter((artifact) => artifact.type === "plan").at(-1);
@@ -63,7 +72,7 @@ export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, 
     ...(loaded.format === "structured" && approval !== undefined ? { structured: loaded.plan } : {}),
     ...(loaded.format === "structured" && (loaded.plan.expectedTestChanges?.length ?? 0) > 0 ? { expectedTestChanges: loaded.plan.expectedTestChanges! } : {}),
     ...(loaded.format === "structured" && tidyFilePaths(loaded.plan.filesChanged ?? []).length > 0 ? { plannedFiles: tidyFilePaths(loaded.plan.filesChanged ?? []) } : {}),
-    ...namedTestsOf(loaded),
+    ...namedTestsOf(loaded), ...keepRowsIn(loaded),
     ...(loaded.format === "structured" && approval !== undefined && loaded.plan.setupChanges !== undefined && loaded.plan.setupChanges.length > 0 ? { setupChanges: loaded.plan.setupChanges } : {}),
   };
 }
