@@ -461,10 +461,11 @@ describe("ec2-ebs delivery", () => {
       const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.browserEvidenceMeasures.v1", "task.browserEvidenceMeasureContainers.v1", "task.browserEvidenceMeasureGaps.v1"];
       const prompt = planCritiquePrompt({ plan: "Plan: split the module." });
       expect(prompt).toContain(DOUBT_NOT_CHANGING_RULE);
+      expect(prompt).toContain('"claimIds":["<with cannot_prove: every claim id, or Not changing id such as nc1, the check cannot show>"]');
       const record = taskRecord({ workflowMode: "PLAN", planFormat: "structured", prompt });
       const older = delivery({ workerFeatures: async () => base });
       expect(await older.deliver(record, record.invocation)).toBe("DELIVERED");
-      expect(postedPayload(older.post).prompt).toBe(prompt.replace(`${DOUBT_NOT_CHANGING_RULE}\n\n`, ""));
+      expect(postedPayload(older.post).prompt).toBe(prompt.replace(`${DOUBT_NOT_CHANGING_RULE}\n\n`, "").replace("every claim id, or Not changing id such as nc1, the check cannot show", "every claim id the check cannot show"));
       expect(postedPayload(older.post).prompt).not.toContain("nc1");
       const capable = delivery({ workerFeatures: async () => [...base, "task.planCheckNotChanging.v1"] });
       expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");

@@ -49,15 +49,28 @@ export function isMadeOfPoint(entry: Pick<WorkflowDoubtedCheck, "claimIds">, ind
   return references.length === 0 ? undefined : references.includes(`point:${String(index)}`);
 }
 
+/** The fewest characters of a point worth showing: with less room for each, the first ones are shown and the rest are counted. */
+const POINT_WORDS_MIN = 60;
+
 /**
- * The words a record of these points holds, for the people who read it: a person who ticks the check as trusted answers EVERY point, so all of them are said where they fit; else the first one that is about the whole check (only a person can
- * answer that one), else the first. The proof never reads them where the points can be found again.
+ * The words of these points in at most `max` characters, for the people who read them: a person who ticks the check as trusted answers EVERY point, so each is said, whole where they all fit and else cut to its share; where even that is too
+ * little room, as many as fit and how many more there are. The proof never reads them where the points can be found again.
  */
-function wordsOf(points: readonly PlacedPoint[]): string {
-  const texts = points.map(({ point }) => oneLineCut(point.text, TEXT_MAX)).filter((text) => text !== "");
-  const joined = texts.reduce((all, text) => (all.includes(text) ? all : `${all} ${text}`.trim()), "");
-  const whole = points.filter(({ point }) => namedBy(point) === undefined).map(({ point }) => oneLineCut(point.text, TEXT_MAX)).find((text) => text !== "");
-  return joined.length <= TEXT_MAX ? joined : whole ?? texts[0] ?? "";
+function wordsOf(points: readonly PlacedPoint[], max = TEXT_MAX): string {
+  const texts = points.map(({ point }) => oneLineCut(point.text, TEXT_MAX)).filter((text) => text !== "").reduce<string[]>((all, text) => (all.some((said) => said.includes(text)) ? all : [...all, text]), []);
+  const whole = texts.join(" ");
+  if (whole.length <= max) return whole;
+  const rest = (shown: number): string => (shown === texts.length ? "" : ` And ${String(texts.length - shown)} more.`);
+  const share = (shown: number): number => Math.floor((max - rest(shown).length - (shown - 1)) / shown);
+  const most = texts.findLastIndex((_, index) => share(index + 1) >= POINT_WORDS_MIN) + 1;
+  const shown = Math.max(1, most);
+  return `${texts.slice(0, shown).map((text) => oneLineCut(text, share(shown))).join(" ")}${rest(shown)}`;
+}
+
+/** What a stored doubt says, in at most `max` characters, with every point it is made of (`wordsOf`); its own words where those are not known. */
+export function doubtWords(entry: WorkflowDoubtedCheck, workflow: DoubtedWorkflow, max: number): string {
+  const points = pointsOf(entry, workflow);
+  return points === undefined || points === "lost" ? entry.text : wordsOf(points, max);
 }
 
 /** The stored doubt of one check from the points about it; undefined when no point says anything. */

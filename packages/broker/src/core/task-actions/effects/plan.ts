@@ -6,6 +6,7 @@ import { listDigestOf } from "../../task-flow/overrides.js";
 import { PLAN_BLOCKED_WORDS, currentDocumentType, planBlockingProblems, waitingDocumentDigest } from "../../decisions/workflow-subject.js";
 import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PlanFacts, PressContext, Performed } from "../types.js";
+import { doubtWords } from "../../plan/doubt-points.js";
 import { inert, listOf, textOf } from "./values.js";
 import { taskIsOpen } from "./moves.js";
 import { APPROVAL_REASON_MAX, BLOCKER_REASON_MAX, typedApprovalReason } from "../../design-review/approval.js";
@@ -136,12 +137,14 @@ const pickManyField = (input: ApprovalInput): InputField => ({ kind: "pick-many"
 
 /** D3: the checks the plan check doubted, as a tick list. A ticked check counts as proof; an unticked one still runs, and is shown as doubted. Absent when the plan check doubted none. */
 export const TRUST_CHECKS_FIELD = "trust_checks";
+/** The most characters of one doubted check's line: its fixed words always read in full, and the points share what is left (a tick answers every one of them, so none may be missing). */
+const DOUBT_WORDS_MAX = 400;
 function doubtedChecks(task: TaskRecord): ApprovalInput | undefined {
   const policy = task.workflow?.checkPolicy;
   const doubted = policy?.doubted ?? [];
   if (policy === undefined || doubted.length === 0 || currentDocumentType(task.workflow!) !== "plan") return undefined;
   return { id: TRUST_CHECKS_FIELD, kind: "pick_many", label: "Checks the plan check doubted: trust any of these so they count as proof", required: false, max: doubted.length,
-    options: doubted.map((entry) => ({ value: entry.checkId, label: inert(doubtedCheckSentence(entry, false), 400) || "A check the plan check doubted", selected: false })) };
+    options: doubted.map((entry) => ({ value: entry.checkId, label: inert(doubtedCheckSentence({ label: entry.label, text: doubtWords(entry, task.workflow!, DOUBT_WORDS_MAX - doubtedCheckSentence({ label: entry.label, text: "" }, false).length) }, false, DOUBT_WORDS_MAX), DOUBT_WORDS_MAX) || "A check the plan check doubted", selected: false })) };
 }
 
 /** The words of the question a plan that leaves parts out puts to the person (the Slack box and any surface that draws the registry's form). */
