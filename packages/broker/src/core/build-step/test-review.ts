@@ -687,8 +687,9 @@ export function outcomesOfReply(reply: unknown, requirements: readonly ReviewedR
 
 /** The answer with what it says of the doubts the requirement WAS shown, and nothing else: an answer to a doubt it was not shown is not kept. Several doubts are kept as one answer (`doubtOfSeveral`), the shape the record has. */
 function withShownDoubt(said: Record<string, unknown>, requirement: ReviewedRequirement): Record<string, unknown> {
-  const { doubt, ...answer } = said;
-  if (requirement.doubts !== undefined) { const { doubts, ...rest } = answer; return { ...rest, doubt: doubtOfSeveral(doubts, requirement.doubts.length) }; }
+  // `doubts` has room in every entry of a call that shows several to one requirement, so a reviewer may send an empty list with the others: it is dropped there, never a reason not to read their three answers.
+  const { doubt, doubts, ...answer } = said;
+  if (requirement.doubts !== undefined) return { ...answer, doubt: doubtOfSeveral(doubts, requirement.doubts.length) };
   return requirement.doubt === undefined || doubt === undefined ? answer : { ...answer, doubt };
 }
 

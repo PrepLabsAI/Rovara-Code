@@ -43,14 +43,21 @@ function namedBy(point: Point): string[] | undefined {
   return named.length === 0 ? undefined : named;
 }
 
+/** Whether a stored doubt is made of the critique's point at this place; undefined when it does not say (stored before this). */
+export function isMadeOfPoint(entry: Pick<WorkflowDoubtedCheck, "claimIds">, index: number): boolean | undefined {
+  const references = (entry.claimIds ?? []).filter((id) => POINT_REFERENCE.test(id));
+  return references.length === 0 ? undefined : references.includes(`point:${String(index)}`);
+}
+
 /**
- * The words a record of these points holds, for the people who read it (the plan card finds the point by them, so they are what they were before): every point's when each names its requirements and they fit, else the first one's. The proof
- * never reads them where the points can be found again.
+ * The words a record of these points holds, for the people who read it: a person who ticks the check as trusted answers EVERY point, so all of them are said where they fit; else the first one that is about the whole check (only a person can
+ * answer that one), else the first. The proof never reads them where the points can be found again.
  */
 function wordsOf(points: readonly PlacedPoint[]): string {
   const texts = points.map(({ point }) => oneLineCut(point.text, TEXT_MAX)).filter((text) => text !== "");
   const joined = texts.reduce((all, text) => (all.includes(text) ? all : `${all} ${text}`.trim()), "");
-  return points.every(({ point }) => namedBy(point) !== undefined) && joined.length <= TEXT_MAX ? joined : texts[0] ?? "";
+  const whole = points.filter(({ point }) => namedBy(point) === undefined).map(({ point }) => oneLineCut(point.text, TEXT_MAX)).find((text) => text !== "");
+  return joined.length <= TEXT_MAX ? joined : whole ?? texts[0] ?? "";
 }
 
 /** The stored doubt of one check from the points about it; undefined when no point says anything. */

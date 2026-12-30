@@ -105,13 +105,16 @@ describe("the rule itself, on the old check's own doubt", () => {
     checkResults: [{ checkId: "proposed-1", status: "PASS" }, { checkId: "proposed-2", status: "PASS" }],
     proofItems: ["proposed-1", "proposed-2"].map((checkId) => ({ checkId, verdict: "does_not_prove", reason: "passed_on_old", granularity: "check" })),
     weakening: [{ checkId: "proposed-1", skippedBefore: 0, skippedAfter: 0, absentOnNewCount: 0 }], changedTests: [{ path: NEW_FILE, source: "" }], changedSources: [], reviews: W5.reviews,
-    controlRuns: [{ checkId: "proposed-1", ...oldTestsOnly(2) }] as never, checksWithOwnTests: ["proposed-2"], doubtedChecks: [],
+    controlRuns: [{ checkId: "proposed-1", ...oldTestsOnly(2) }] as never, checksWithOwnTests: ["proposed-2"], checksWithNewTests: ["proposed-2"], doubtedChecks: [],
   };
   const reason = (over: Partial<TestRequirementInput>) => testRequirementProofOf({ ...base, ...over })[0]!.reason;
   it("a doubted check never stands aside here, and an input that does not say who ran the change's tests changes nothing", () => {
     expect(reason({})).toBe("test_unchanged_passes_both");
     expect(reason({ doubtedChecks: ["proposed-1"] })).toBe("review_failed");
-    expect(reason({ checksWithOwnTests: undefined })).toBe("review_failed");
+    expect(reason({ checksWithNewTests: undefined })).toBe("review_failed");
+  });
+  it("a check measured to have run old tests alone is never the better one, whatever else says it ran new ones", () => {
+    expect(reason({ controlRuns: [...base.controlRuns!, { checkId: "proposed-2", ...oldTestsOnly(3) }] as never })).toBe("review_failed");
   });
   it("the row keeps saying the old check failed its review until the other check's review has passed", () => {
     expect(reason({ reviews: { [keyOf("proposed-1", "1")]: reviewOf(false) } })).toBe("review_failed");

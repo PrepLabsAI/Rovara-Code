@@ -8,7 +8,7 @@
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { argWordsOf, insideRepository, namesTestFile, normalFolder, runsPartOfSuite, underFolder } from "./check-command.js";
-import { answersThatCount, checkScopeOf, checksRunningSomeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
+import { answersThatCount, checkScopeOf, checksRunningNewTests, checksRunningSomeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
 import { brokenAnswered, noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
@@ -272,6 +272,8 @@ export interface ProofTableInput {
   doubtedChecks?: readonly string[] | undefined;
   /** The checks known to have run some of the change's own test files (`TestRequirementInput.checksWithOwnTests`). */
   checksWithOwnTests?: readonly string[] | undefined;
+  /** Those of them known to have run a test of the change (`TestRequirementInput.checksWithNewTests`). */
+  checksWithNewTests?: readonly string[] | undefined;
   /**
    * FALSE PROVEN 1213: the change's files, the host's COMPLETE list (repository and path). A process requirement is shown by the project's whole-suite run only when the change edits no file that sets up how that suite runs (`SUITE_SETUP_FILE`):
    * otherwise the run may be of the change's own script, not the project's suite. Absent (the list is not known or not complete): it is never shown by the run.
@@ -1542,7 +1544,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     ...(input.checkTestFiles === undefined ? {} : { checkTestFiles: input.checkTestFiles }),
     ...(input.checksWithNoTests === undefined ? {} : { checksWithNoTests: input.checksWithNoTests }),
     doubtedChecks: input.doubtedChecks,
-    checksWithOwnTests: input.checksWithOwnTests,
+    checksWithOwnTests: input.checksWithOwnTests, checksWithNewTests: input.checksWithNewTests,
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
     ...(input.noPictures === true ? { noPictures: true } : {}),
@@ -1722,6 +1724,29 @@ function keptBeforeOf(proof: TestProof | undefined, recorded: readonly string[] 
   return new Set([...passedBefore, ...controlKeptChecksOf(runs)]);
 }
 
+/** Whether the change added this file, from the complete list only; a path that several repositories have must be new in each. */
+const isAddedFile = (path: string, states: ProofTableInput["changeFileStates"]): boolean => {
+  const found = (states ?? []).filter((state) => state.path === path);
+  return found.length > 0 && found.every((state) => state.state === "added");
+};
+/**
+ * The checks whose two runs were both read, and whether they MEASURED a test of the change: the check's own command passed on the old code with its old tests, none of them fails now, no fewer are skipped, and more tests pass now than did.
+ * Every such run of a check must say so. A run that could not be read, or of another command, says nothing.
+ */
+function moreTestsPassOf(input: ProofTableInput): Map<string, boolean> {
+  const bound = boundTestProof(input.testProof, input.candidateDigest);
+  const proof = bound !== undefined && proofMatchesRecorded(bound, input.recordedCheckIds) ? bound : undefined;
+  const idOf = (checkId: string): string | undefined => checkIdOfProofItem(checkId, input.recordedCheckIds);
+  const unskipped = new Set((proof?.weakening ?? []).filter((entry) => entry.skippedAfter < entry.skippedBefore).flatMap((entry) => idOf(entry.checkId) ?? []));
+  const found = new Map<string, boolean>();
+  for (const run of proof?.controlRuns ?? []) {
+    const checkId = idOf(run.checkId);
+    if (checkId === undefined || run.tests !== "read" || run.command !== "check") continue;
+    found.set(checkId, found.get(checkId) !== false && run.after === "passed" && run.controlFailedCount === 0 && run.regressedCount === 0 && !unskipped.has(checkId) && run.headPassedCount > run.controlPassedCount);
+  }
+  return found;
+}
+
 /** The input with the reviews that count for the check they are kept under, and the changed test files each check ran. Decided once, from the whole plan, before any table is built. */
 function withCheckScope(input: ProofTableInput): ProofTableInput {
   const rules = input.testRules;
@@ -1737,7 +1762,7 @@ function withCheckScope(input: ProofTableInput): ProofTableInput {
     // With no test text at all there is nothing a check's own files could be told from.
     ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
     doubtedChecks: [...scope.doubted],
-    checksWithOwnTests: checksRunningSomeOf(scope, files),
+    checksWithOwnTests: checksRunningSomeOf(scope, files), checksWithNewTests: checksRunningNewTests(scope, files, (file) => isAddedFile(file.path, input.changeFileStates), moreTestsPassOf(input)),
   };
 }
 

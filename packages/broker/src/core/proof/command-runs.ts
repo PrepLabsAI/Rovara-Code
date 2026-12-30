@@ -195,3 +195,25 @@ export function suiteLeavesOut(suite: Command, doubted: readonly Command[]): (pa
   const others = doubted.flatMap((command) => languageOf(command) ?? []);
   return (path) => own !== undefined && !own.test(path) && others.some((files) => files.test(path));
 }
+
+/** The names the runners of each language collect as test files; a helper beside them (`test/helpers/build.js`) has none of these. */
+const TEST_FILE_NAME = /(?:[._-](?:test|spec)s?\.[^./]+|^test[_-][^/]*\.\w+|(?:Tests?|TestCase|Spec)\.(?:java|kts?|scala|groovy|php|cs|fs|vb|swift))$/u;
+/** Text that declares a test that runs (not a skipped one), in the forms the languages use. */
+const DECLARES_TEST = [
+  /(?:^|[^\w.$])(?:test|it|specify|scenario)(?:\.(?!skip|todo)\w+)*\s*[(`"']/mu, /\b(?:def|func|fun|function)\s+(?:test|Test|Example|Fuzz)\w*/u, /#\[(?:\w+::)*test\b/u, /@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest)\b/u, /\[(?:Fact|Theory|Test|TestMethod|TestCase)\b/u,
+];
+export const declaresTest = (text: string | undefined): boolean => DECLARES_TEST.some((form) => form.test(text ?? ""));
+
+/** The selectors whose value `commandRuns` has itself found in a changed file (`cargo test --test x`, `go test -run A`, `--tests demo.CalcTest`): the words of the command without them. */
+const withoutPlacedSelectors = (words: readonly string[]): string[] => words.filter((word, at) => !/^(?:--test|-run|--tests|-Dtest)(?:=|$)/u.test(word) && !(/^(?:-run|--tests)$/u.test(words[at - 1] ?? "") || (words[at - 1] === "--test" && hasRunner(words, /^cargo$/u))));
+
+/**
+ * Of the files a command runs, those it is KNOWN to run a test of when it passes: the file declares a test and has a name its runner collects, and the command is one plain line that picks no tests by name (a name that is in no file runs
+ * nothing, and passes). Anything else may have run none of them.
+ */
+export function filesSurelyRun<File extends RunFile>(command: Command, isSuite: boolean, files: readonly File[]): File[] {
+  const run = commandRuns(command, isSuite, files);
+  const { words, plain } = readCommand(command);
+  if (run.runs !== "files" || !plain || selects(withoutPlacedSelectors(words))) return [];
+  return run.files.filter((file) => TEST_FILE_NAME.test(baseOf(file.path)) && declaresTest(file.text));
+}

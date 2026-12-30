@@ -41,6 +41,8 @@ export interface RuleTask {
   reviews: Readonly<Record<string, TestReviewOutcome>>;
   /** The change's test files, by path, with the text it added. */
   tests: Readonly<Record<string, string>>;
+  /** Those of them that were there before the change. */
+  edited?: readonly string[];
   doubted?: Policy["doubted"];
   trusted?: string[];
   /** The plan check's points, as it wrote them: recorded as the broker records them (`doubtedChecksOf`), unless `doubted` says how they were. */
@@ -87,7 +89,7 @@ export function ruleWorldOf(task: RuleTask): { workflow: WorkflowSnapshot; proof
     },
     testRules: { reviews: asKeptNow({ ...task.reviews }), testSources: testSourcesOf(patched) },
   } as unknown as ProofContext;
-  const files: Files = { files: [{ repository: "app", path: "src/pricing.js", added: 6, removed: 1 }, ...patched.map(({ path }) => ({ repository: "app", path, added: 1, removed: 0 }))], complete: true };
+  const files: Files = { files: [{ repository: "app", path: "src/pricing.js", added: 6, removed: 1 }, ...patched.map(({ path }) => ({ repository: "app", path, added: 1, removed: 0, ...(task.edited?.includes(path) === true ? {} : { fileAdded: true as const }) }))], complete: true };
   return { workflow, proof, files };
 }
 export const ruleRowsOf = (task: RuleTask): ProofRow[] => { const { workflow, proof, files } = ruleWorldOf(task); return proofParts(workflow, proof, files)!.table.rows; };

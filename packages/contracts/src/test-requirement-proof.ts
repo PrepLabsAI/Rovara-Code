@@ -344,6 +344,8 @@ export interface TestRequirementInput {
   doubtedChecks?: readonly string[] | undefined;
   /** The checks KNOWN to have run at least one of the change's own test files (`changedTestsRunBy`, by their own report or by what their command names). A whole suite, or a check nothing is known of, is not here. */
   checksWithOwnTests?: readonly string[] | undefined;
+  /** Those of them KNOWN to have run at least one test of the change itself (`checksRunningNewTests`): not only a helper the change touched, or an old case picked out of a changed file. */
+  checksWithNewTests?: readonly string[] | undefined;
 }
 
 /** One control run under the plan's check id: the parts of `TestProofControlRun` the keep reading uses. */
@@ -794,7 +796,8 @@ function standsAsideForOwnTests(claim: TestRequirementInput["claims"][number], c
   if (!keepsOf(claim) || disputed) return new Set();
   const undoubted = checkIds.filter((checkId) => input.doubtedChecks?.includes(checkId) !== true);
   const ranOwn = (checkId: string): boolean => input.checksWithOwnTests?.includes(checkId) === true;
-  if (!undoubted.some((checkId) => ranOwn(checkId) && outcomeOf(claim, checkId, input) === true)) return new Set();
+  // A command that names a changed test file, or its folder, may still have run old tests alone (`-t "old case"`, a folder where only a fixture or a helper is new): it must be known to have run a test of the change.
+  if (!undoubted.some((checkId) => input.checksWithNewTests?.includes(checkId) === true && !measuredOldTestsOnly(checkId, input) && outcomeOf(claim, checkId, input) === true)) return new Set();
   return new Set(undoubted.filter((checkId) => outcomeOf(claim, checkId, input) === false && !ranOwn(checkId) && measuredOldTestsOnly(checkId, input) && input.weakening.some((entry) => entry.checkId === checkId)));
 }
 

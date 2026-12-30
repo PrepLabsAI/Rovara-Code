@@ -163,8 +163,12 @@ describe("the reviewer is shown every point that is about a requirement, and ans
     const prompt = (requirements: ReviewedRequirement[]) => testReviewPrompt({ requirements, testDiff: "", results: { original: { reason: "passed_on_old" } } as never }, "B");
     expect(prompt([requirement])).toContain(SEVERAL_DOUBTS_RULE);
     for (const alone of [plain, { ...plain, doubt: "a" }]) expect(prompt([alone])).not.toMatch(/planCheckDoubts/u);
-    // Answers to several doubts nobody showed do not read, as any other member nobody asked for.
-    expect(outcomesOfReply({ answers: [{ id: "1", ...PASSES, doubts: [yes(1)] }] }, [plain], "")["1"]).toEqual({ ran: false, failure: "malformed" });
+    // Answers to several doubts nobody showed are not kept; the three answers beside them are (the format has room for them in every entry of the call).
+    for (const doubts of [[], [yes(1)]]) for (const alone of [plain, { ...plain, doubt: "a" }]) {
+      const read = outcomesOfReply({ answers: [{ id: "1", ...PASSES, doubts }] }, [alone], "")["1"]!;
+      expect(read).toMatchObject({ ran: true, verdict: { checks: { pass: true } } });
+      expect(read.ran && read.verdict.doubt).toBeUndefined();
+    }
   });
   it("one point is asked in the format and words it always was", async () => {
     const asked = await askedIn({ ...both, points: [ABOUT_ONE] }, answersAll);
@@ -178,7 +182,7 @@ describe("what is stored, and who reads it", () => {
   it("the record is the one the strict schema has always taken; a reader of before this reads one scoped point as it did, and any other record as a doubt of the whole check", () => {
     for (const points of [[ABOUT_ONE], [ABOUT_ONE, ABOUT_ITEM], [NAMES_NOTHING], [point({ doubt: "broken" })]]) for (const entry of storedOf(points)) expect(WorkflowDoubtedCheckSchema.safeParse(entry).success).toBe(true);
     expect(untrustedDoubtsOf({ doubted: storedOf([ABOUT_ONE, ABOUT_ITEM]) })).toEqual([{ checkId: "proposed-2", text: `${ABOUT_ONE.text} ${ABOUT_ITEM.text}` }]);
-    expect(untrustedDoubtsOf({ doubted: storedOf([ABOUT_ONE, NAMES_NOTHING]) })).toEqual([{ checkId: "proposed-2", text: ABOUT_ONE.text }]);
+    expect(untrustedDoubtsOf({ doubted: storedOf([ABOUT_ONE, NAMES_NOTHING]) })).toEqual([{ checkId: "proposed-2", text: `${ABOUT_ONE.text} ${NAMES_NOTHING.text}` }]);
     expect(untrustedDoubtsOf({ doubted: storedOf([ABOUT_ONE]) })[0]!.claimIds).toEqual(["1", "point:0"]);
   });
   it("a joined doubt stored before this reads as it did, though its critique is there to be read", () => {
