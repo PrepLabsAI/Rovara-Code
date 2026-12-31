@@ -3,7 +3,7 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { type LedgerRow, DEFAULT_PAGE_MEASURE_POLICY, type PageMeasureRun, type PageMeasureReviewVerdict, type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, untrustedDoubtsOf, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, type SignedInMeasureUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
+import { type LedgerRow, DEFAULT_PAGE_MEASURE_POLICY, type PageMeasureRun, type PageMeasureReviewVerdict, type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, type SignedInMeasureUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import { couldntRunReasonsOf } from "./proof-ledger.js";
 import { inertLine } from "./inert-text.js";
@@ -16,6 +16,7 @@ import type { EvidencePack, VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, runPackOf, type ProofEvidenceContext } from "./evidence-lines.js";
 import type { KeptTestServices } from "./kept-test-services.js";
+import { untrustedPointDoubtsOf } from "../plan/doubt-points.js";
 import { allAlreadyFailing, signedInInputOf, signedInMeasureInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, checkIdOfProofItem, readinessIdsMatch, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf, placedFieldsOf } from "./proof-table.js";
 
 /**
@@ -385,7 +386,7 @@ function changeFileStatesOf(changedFiles: ChangedFilesRead | undefined): Pick<Pr
 function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined, plan: PlanDocument, designLinks: ProofTableInput["designLinks"]): ProofTable {
   // BV9: the picture check flags rows and may lower a proven one (or hold it while the check is owed), never raises one; every surface reads this one table.
   return withEndedReviews(withReviewsOwed(withVisionReads(buildProofTable({
-    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), doubts: untrustedDoubtsOf(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), doubts: untrustedPointDoubtsOf(workflow, plan), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }, couldntRunReasonsOf(proof?.ledger ?? [])), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...signedInMeasureInputOf(plan, { rows: proof?.signedInMeasureRows, reviews: proof?.signedInMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY }, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
@@ -501,7 +502,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const { proven: provenIds, downgraded, shown: reading } = recordFactsOf(table, claimTexts, pictures, assertionFactsOf(workflow, proof));
   const notTestedItems = notTestedWithout(table, provenIds);
   return {
-    table, claimTexts, pictures, provenIds, downgraded, reading, stale: false, assertionFacts: assertionFactsOf(workflow, proof), notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
+    table, claimTexts, pictures, provenIds, downgraded, reading, stale: false, assertionFacts: assertionFactsOf(workflow, proof), notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow), doubts: untrustedPointDoubtsOf(workflow) }),
     render(level) {
       const { folded, shown } = foldedAndShown(table, level, downgraded);
       const lines: string[] = [...(design === undefined ? [] : [design.line, ""])];

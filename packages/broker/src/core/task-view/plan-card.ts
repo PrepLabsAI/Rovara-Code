@@ -11,6 +11,7 @@ import {
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
+import { isMadeOfPoint } from "../plan/doubt-points.js";
 import { oneLineCut } from "../plan/own-check-points.js";
 import { decidersSentence } from "./view-more.js";
 import { readViewRepairing } from "./plan-card-repair.js";
@@ -180,14 +181,14 @@ export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, inp
 }
 
 /** The check's one-line result from the lines it shows (JOURNEY-CODE): the blocking ones are problems, every other line is a note; a check with only notes has "No blocking problems". The one sentence every surface prints. */
-export function planCheckVerdictOf(lines: ReadonlyArray<{ blocking: boolean }>, doubted = 0): string {
+export function planCheckVerdictOf(lines: ReadonlyArray<{ blocking: boolean }>, doubted = 0, /** How many of the lines say so: two points can be about one doubted check. */ said = doubted): string {
   const blocking = lines.filter((line) => line.blocking).length;
   const notes = lines.length - blocking;
   const count = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
   if (blocking > 0) return `${count(blocking, "blocking problem", "blocking problems")} found${notes === 0 ? "" : `, and ${count(notes, "note", "notes")}`}.`;
   // S2 gap 2 (1213): after the last check a blocking point about one of Rovara's own checks is kept as a note and the check is DOUBTED (`own-check-points.ts`). The one-line result must not say "No blocking problems" over those: the check's
   // own verdict was to revise, so it says how many checks are doubted and what that means.
-  if (doubted > 0) return `${count(doubted, "doubted check", "doubted checks")} (${doubted === 1 ? "it runs" : "they run"}, but ${doubted === 1 ? "counts" : "count"} as proof only if you trust ${doubted === 1 ? "it" : "them"})${notes - doubted > 0 ? `, and ${count(notes - doubted, "other note", "other notes")}` : ""}.`;
+  if (doubted > 0) return `${count(doubted, "doubted check", "doubted checks")} (${doubted === 1 ? "it runs" : "they run"}, but ${doubted === 1 ? "counts" : "count"} as proof only if you trust ${doubted === 1 ? "it" : "them"})${notes - said > 0 ? `, and ${count(notes - said, "other note", "other notes")}` : ""}.`;
   return notes === 0 ? "No problems found." : `No blocking problems, ${count(notes, "note", "notes")}.`;
 }
 
@@ -204,16 +205,18 @@ export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardVie
   const policy = workflow.checkPolicy;
   const doubts = new Map((policy?.doubted ?? []).map((entry) => [entry.text, entry] as const));
   const untrusted = new Set(untrustedDoubtedCheckIds(policy));
-  const marked = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => {
-    const doubt = point.severity === "blocking" ? undefined : doubts.get(oneLineCut(point.text, 500));
+  const marked = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point, index) => {
+    // The record says which points it is made of (`doubt-points.ts`); one stored before that is found by its words.
+    const made = (policy?.doubted ?? []).find((entry) => isMadeOfPoint(entry, index) === true);
+    const doubt = point.severity === "blocking" ? undefined : made === undefined ? doubts.get(oneLineCut(point.text, 500)) : { ...made, text: point.text };
     const trusted = doubt !== undefined && !untrusted.has(doubt.checkId);
     // A doubted check's sentence is framed from its label and point redacted ON THEIR OWN: redacting the framed sentence read `tests pass": Check` as a password pair (beta 1215d W10: "[REDACTED]" in the line, and 205 characters
     // over the line's 200, so the whole card was lost to `planCheck.lines.#.text:too_big`). The cut comes last either way.
     const text = doubt === undefined ? redactText(plainPointOf(point.text, 200, { aboutCheck: point.checkId !== undefined }).text) : doubtedCheckSentence({ label: redactText(doubt.label), text: redactText(doubt.text) }, trusted, 200);
-    return { blocking: point.severity === "blocking", doubted: doubt !== undefined && !trusted, text: plainLine(text, 200) };
+    return { blocking: point.severity === "blocking", doubted: doubt === undefined || trusted ? undefined : doubt.checkId, text: plainLine(text, 200) };
   }).map((line) => (line.text === "" && line.blocking ? { ...line, text: UNSAID_PROBLEM } : line)).filter((line) => line.text !== "");
   const lines = marked.map((line) => ({ text: line.text, blocking: line.blocking }));
-  return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines, marked.filter((line) => line.doubted).length) };
+  return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines, new Set(marked.flatMap((line) => line.doubted ?? [])).size, marked.filter((line) => line.doubted !== undefined).length) };
 }
 
 /**

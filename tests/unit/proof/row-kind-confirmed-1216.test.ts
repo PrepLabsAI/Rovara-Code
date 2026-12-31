@@ -7,7 +7,7 @@ import { PROOF_RULES_VERSION, REQUIREMENT_KINDS, readPlanCritique, readTestRevie
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../../packages/contracts/src/test-review-verdict.js";
 import { proofParts, type ProofContext } from "../../../packages/broker/src/core/proof/proof-section.js";
-import { doubtReaches, doubtTextFor, keepReadingOf, type ProofRow } from "../../../packages/broker/src/core/proof/proof-table.js";
+import { doubtReaches, doubtTextsFor, keepReadingOf, type ProofRow } from "../../../packages/broker/src/core/proof/proof-table.js";
 import { testSourcesOf } from "../../../packages/broker/src/core/build-step/test-review-run.js";
 import { confirmedKindOf, disputedKind, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf } from "../../../packages/broker/src/core/proof/row-kind.js";
 import { doubtedChecksOf } from "../../../packages/broker/src/core/plan/own-check-points.js";
@@ -229,20 +229,23 @@ describe("typed doubts (C4, D1)", () => {
   const wf = () => ({ ...workflow(), checkPolicy: { ...workflow().checkPolicy!, proposed: [SUITE, READER] } }) as WorkflowSnapshot;
   it("doubtedChecksOf: convention is no doubt; cannot_prove keeps its claims; untyped and broken are whole-check", () => {
     expect(doubtedChecksOf(wf(), [point({ doubt: "convention", claimId: "1" })])).toEqual([]);
-    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"] })])[0]).toMatchObject({ type: "cannot_prove", claimIds: ["1.1"] });
-    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimId: "1.2" })])[0]).toMatchObject({ type: "cannot_prove", claimIds: ["1.2"] });
+    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"] })])[0]).toMatchObject({ type: "cannot_prove", claimIds: ["1.1", "point:0"] });
+    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimId: "1.2" })])[0]).toMatchObject({ type: "cannot_prove", claimIds: ["1.2", "point:0"] });
     // Kills: a cannot_prove naming no claim being read as scoped to nothing (it must be the whole check).
-    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove" })])[0]?.claimIds).toBeUndefined();
-    expect(doubtedChecksOf(wf(), [point({})])[0]?.claimIds).toBeUndefined();
+    const whole = (points: Parameters<typeof doubtedChecksOf>[1]) => { const entry = doubtedChecksOf(wf(), points)[0]; expect(entry?.type).toBeUndefined(); return entry?.claimIds; };
+    expect(whole([point({ doubt: "cannot_prove" })])).toEqual(["point:0"]);
+    expect(whole([point({})])).toEqual(["point:0"]);
     expect(doubtedChecksOf(wf(), [point({ doubt: "broken", claimIds: ["1.1"] })])[0]).toMatchObject({ type: "broken" });
-    // Two points join: scoped plus scoped adds up; scoped plus whole is whole.
-    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"] }), point({ id: "p2", doubt: "cannot_prove", claimIds: ["1.2"] })])[0]?.claimIds).toEqual(["1.1", "1.2"]);
-    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"] }), point({ id: "p2" })])[0]?.claimIds).toBeUndefined();
+    // Changed 2026-12-30 (owner, rule 2; were `["1.1", "1.2"]` and undefined): several points are one record that only names them, read apart again by `untrustedPointDoubtsOf` (tests/unit/proof/doubt-points-1230.test.ts); with no type, a reader of before reads the whole check.
+    expect(doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"] }), point({ id: "p2", doubt: "cannot_prove", claimIds: ["1.2"] })])[0]).toMatchObject({ claimIds: ["point:0", "point:1"] });
+    expect(whole([point({ doubt: "cannot_prove", claimIds: ["1.1"] }), point({ id: "p2", doubt: "cannot_prove", claimIds: ["1.2"] })])).toEqual(["point:0", "point:1"]);
+    expect(whole([point({ doubt: "cannot_prove", claimIds: ["1.1"] }), point({ id: "p2" })])).toEqual(["point:0", "point:1"]);
   });
   it("readPlanCritique keeps a known doubt type with plain claim ids, and drops an unknown one", () => {
     const block = (points: unknown) => `\`\`\`rovara-plan-critique\n${JSON.stringify({ verdict: "revise", points })}\n\`\`\``;
     const read = readPlanCritique(block([point({ doubt: "cannot_prove", claimIds: ["1.1", "x y", "1.1"] }), point({ id: "p2", doubt: "maybe" })]));
-    expect(read.ok && read.points[0]).toMatchObject({ doubt: "cannot_prove", claimIds: ["1.1"] });
+    // Changed 2026-12-30 (was `["1.1"]`): a name that does not read is kept as one that names nothing, so the point holds the whole check and never only the ids that could be read.
+    expect(read.ok && read.points[0]).toMatchObject({ doubt: "cannot_prove", claimIds: ["1.1", "unreadable"] });
     expect(read.ok && read.points[1]?.doubt).toBeUndefined();
   });
   it("untrustedDoubtsOf scopes only a typed cannot_prove, and a trusted check has no doubt", () => {
@@ -278,15 +281,15 @@ describe("typed doubts (C4, D1)", () => {
     // Kills: the reviewer lifting a whole-check (untyped) doubt.
     expect(resultOf(rows({ claims, doubted: doubt({}), doubtAnswers: { "1": true, "1.1": true, "1.2": true } }), "1.1")).not.toBe("proven");
   });
-  it("doubtTextFor shows the reviewer only a scoped doubt that reaches the claim", () => {
+  it("doubtTextsFor shows the reviewer only a scoped doubt that reaches the claim", () => {
     const plan = { claims, checks: { proposed: [SUITE, READER], proves: { "proposed-1": ["1"], "proposed-2": ["1"] } } } as unknown as Pick<PlanDocument, "claims" | "checks">;
     const doubts: UntrustedDoubt[] = [{ checkId: "proposed-1", text: "never sets two items", claimIds: ["1.1"] }, { checkId: "proposed-2", text: "whole" }];
-    expect(doubtTextFor(plan, doubts, "proposed-1", "1.1")).toBe("never sets two items");
-    expect(doubtTextFor(plan, doubts, "proposed-1", "1")).toBe("never sets two items");
-    expect(doubtTextFor(plan, doubts, "proposed-1", "1.2")).toBeUndefined();
-    expect(doubtTextFor(plan, doubts, "proposed-2", "1")).toBeUndefined();
+    expect(doubtTextsFor(plan, doubts, "proposed-1", "1.1")).toEqual(["never sets two items"]);
+    expect(doubtTextsFor(plan, doubts, "proposed-1", "1")).toEqual(["never sets two items"]);
+    expect(doubtTextsFor(plan, doubts, "proposed-1", "1.2")).toEqual([]);
+    expect(doubtTextsFor(plan, doubts, "proposed-2", "1")).toEqual([]);
     // Kills (review): a scoped doubt naming a claim the plan does not have, or one the check does not carry, shown as answerable (it is a whole-check doubt: a person's trust lifts it).
-    expect(doubtTextFor(plan, [{ checkId: "proposed-1", text: "t", claimIds: ["7"] }], "proposed-1", "1")).toBeUndefined();
+    expect(doubtTextsFor(plan, [{ checkId: "proposed-1", text: "t", claimIds: ["7"] }], "proposed-1", "1")).toEqual([]);
   });
   // Kills (review): a cannot_prove doubt whose claim ids name nothing the check carries read as a doubt of nothing (every row of the check kept its proof); the safe default is the whole check.
   it("a scoped doubt naming no claim the check carries holds every row of the check", () => {
@@ -301,9 +304,10 @@ describe("typed doubts (C4, D1)", () => {
   // Kills (review): two scoped points about one check joined with only the first point's words, so the reviewer of the second point's claim answered a doubt it was never shown.
   it("doubtedChecksOf: two scoped points keep both points' words, or the join is whole", () => {
     const joined = doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"], text: "Never sets two items." }), point({ id: "p2", doubt: "cannot_prove", claimIds: ["1.2"], text: "Never checks the price." })])[0];
-    expect(joined).toMatchObject({ claimIds: ["1.1", "1.2"], text: "Never sets two items. Never checks the price." });
+    expect(joined).toMatchObject({ claimIds: ["point:0", "point:1"], text: "Never sets two items. Never checks the price." });
     const long = doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"], text: "a".repeat(300) }), point({ id: "p2", doubt: "cannot_prove", claimIds: ["1.2"], text: "b".repeat(300) })])[0];
-    expect(long?.claimIds).toBeUndefined();
+    // Changed 2026-12-30: the record's own words are cut (they are for the people who read it); each point's whole text is read from the critique.
+    expect(long).toMatchObject({ claimIds: ["point:0", "point:1"] });
     expect(long?.type).toBeUndefined();
   });
 });

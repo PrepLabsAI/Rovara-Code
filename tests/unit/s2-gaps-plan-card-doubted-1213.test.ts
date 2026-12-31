@@ -31,7 +31,7 @@ describe("a check the plan check wanted revised is not 'No blocking problems'", 
   it("the one-line result names the doubted check and says it counts as proof only if trusted", () => {
     const check = planCheckOf(afterLastCheck(BLOCKING))!;
     expect(check.verdict).not.toMatch(/No blocking problems/u);
-    expect(check.verdict).toBe("1 doubted check (it runs, but counts as proof only if you trust it), and 2 other notes.");
+    expect(check.verdict).toBe("1 doubted check (it runs, but counts as proof only if you trust it), and 1 other note."); // The second point is about the same check: it is a doubt of it too, not an "other note".
     expect(check.verdict!.length).toBeLessThanOrEqual(120);
   });
 

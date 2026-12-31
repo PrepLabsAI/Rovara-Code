@@ -24,9 +24,10 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { KEPT_TESTS_SHOWN_MAX, keptTestFileOf, keptTestsInOrder, withTextFirst } from "./kept-tests-shown.js";
 import { keepReader, ruleKeepsOf } from "../proof/keep-rows.js";
-import { checkIdOfProofItem, doubtTextFor, planRuleCheckProves } from "../proof/proof-table.js";
+import { checkIdOfProofItem, doubtTextsFor, planRuleCheckProves } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { answersThatCount, checkScopeOf, testFilesOfCheck, type CheckScope, type KeptReviewOutcome } from "../proof/check-test-files.js";
+import { untrustedPointDoubtsOf } from "../plan/doubt-points.js";
 import { withoutChecks } from "../proof/settle-doubts.js";
 import { withKeptTestProof } from "../proof/kept-test-proof.js";
 import { pageMeasureReviewDigestOf, withKeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
@@ -658,7 +659,7 @@ function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: 
   const readings = keepReadings(proof, workflow);
   // P3: the planner's kind tag (the reviewer answers its own reading) and a scoped plan-check doubt about this check for this requirement (the reviewer must answer it).
   const tags = new Map(flatClaims(proof.plan?.claims ?? []).map((claim) => [claim.id, claim.kind]));
-  const doubts = untrustedDoubtsOf(workflow.checkPolicy);
+  const doubts = untrustedPointDoubtsOf(workflow);
   // A check with nothing to show the reviewer is never asked, and nothing is kept for it: the rule reads it without an answer (`checksToReview`).
   const nothing = new Set(parts?.table.nothingToReview);
   const hasTestsToShow = (checkId: string, claimId: string, keeps: boolean): boolean => !nothing.has(checkId) || (keeps && keptTestsOf(proof, workflow, claimId, checkId) !== undefined);
@@ -699,10 +700,11 @@ function addOwedFor(owed: Map<string, OwedReview>, at: { proof: ProofContext; wo
   if (keptTests !== undefined) { addOwed(owed, checkId, { ...requirement, shownByKeptTests: true }, undefined, { keptTests, own: (proof.plan?.provesTests?.[requirement.id] ?? []).length > 0 }); return; }
   addOwed(owed, checkId, requirement, linkedTestsOf(proof, workflow, requirement.id, checkId));
 }
-/** P3: the requirement with the scoped plan-check doubt about this check for it (`doubtTextFor`), when there is one: the reviewer must answer it. */
-const withDoubtOf = (proof: ProofContext, doubts: ReturnType<typeof untrustedDoubtsOf>, checkId: string, requirement: ReviewedRequirement): ReviewedRequirement => {
-  const doubt = proof.plan === undefined ? undefined : doubtTextFor(proof.plan, doubts, checkId, requirement.id);
-  return doubt === undefined ? requirement : { ...requirement, doubt };
+/** P3: the requirement with the scoped plan-check doubts about this check for it (`doubtTextsFor`), when there are any: the reviewer must answer each one. */
+const withDoubtOf = (proof: ProofContext, doubts: ReturnType<typeof untrustedPointDoubtsOf>, checkId: string, requirement: ReviewedRequirement): ReviewedRequirement => {
+  const shown = proof.plan === undefined ? [] : doubtTextsFor(proof.plan, doubts, checkId, requirement.id);
+  const [doubt] = shown;
+  return doubt === undefined ? requirement : { ...requirement, ...(shown.length === 1 ? { doubt } : { doubts: shown }) };
 };
 /** A requirement as the reviewer is shown it, with how the plan reads it. */
 const reviewedRequirementOf = (id: string, text: string, reading: { keeps: boolean; predictionWrong: boolean }, plannedKind?: PlanClaim["kind"]): ReviewedRequirement =>

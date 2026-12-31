@@ -9,7 +9,7 @@ import { TestProofSchema, testMatchesLink, type PlanDocument, type TestReviewOut
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { referencedPathsOf } from "../build-step/test-review-context.js";
 import { insideRepository, normalFolder, underFolder } from "./check-command.js";
-import { commandRuns, foldersOf, joinedPath, namesSourceFile, suiteLeavesOut, type CommandRuns } from "./command-runs.js";
+import { commandRuns, filesSurelyRun, foldersOf, joinedPath, moreCanBeOwn, namesSourceFile, suiteLeavesOut, type CommandRuns } from "./command-runs.js";
 import { checkIdOfProofItem } from "./readiness-ids.js";
 import { KIND_REVIEW_CHECK_ID } from "./row-kind.js";
 
@@ -132,6 +132,38 @@ export function testFilesOfCheck<File extends ChangedTest>(scope: CheckScope, ch
   // Nor did it run a file of another language that a doubted run of that language's tests did (`pytest -q` beside `npm test`).
   const leavesOut = suiteLeavesOut(check.command, others.flatMap((other) => (other.doubted && other.run.runs === "suite" ? [other.command] : [])));
   return there.filter((file) => namedByOthers.has(file) || (!namedByDoubted.has(file) && !leavesOut(file.path)));
+}
+
+/** The checks KNOWN to have run at least one of these files: their own report has its tests, or their command names it. Never a whole suite or a command nothing is known of, though they may have run them all (`testFilesOfCheck`). */
+export const checksRunningSomeOf = (scope: CheckScope, files: readonly ChangedTest[]): string[] => [...scope.checks.keys()].filter((checkId) => { const run = runOfCheck(scope, checkId, files); return run.runs === "files" && run.files.length > 0; });
+
+/** Whether a report's test id is a test of this ADDED file: the id names the file, or (an id that names a package or a class) the file's own text declares a test of that name. The entry a runner writes for a file as a whole is no test. */
+function isTestOfAdded(test: string, cwd: string, file: ChangedTest): boolean {
+  if (filesOfTest(test, cwd, [file]).length === 0) return false;
+  const at = test.indexOf("::");
+  const name = (at < 0 ? test : test.slice(at + 2)).trim();
+  if (name === "" || normalFolder(name).endsWith(file.path.slice(file.path.lastIndexOf("/") + 1))) return false;
+  if (idNamesFile(test)) return true;
+  const own = name.replace(/[([/].*$/su, "").replace(/^.*(?:::|\.)/su, "").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return own !== "" && new RegExp(`\\b(?:def|func?|fun|function|void|Task)\\s+${own}(?![\\w$])|(["'\`])${own}\\1`, "u").test(file.text ?? "");
+}
+
+/**
+ * The checks KNOWN to have run at least one test of the change (owner 2026-12-30): naming a changed file is not enough, it may be a helper, or an old case may have been picked out of it. Known is, for a check that ran some changed source
+ * file: its two runs, both read, show more tests passing on the new code than on the old (`more`), and those can be the change's own (`moreCanBeOwn`); or its report has a test of a file the change ADDED; or, with nothing measured, its
+ * runner says tests passed (`passedSome`) and its command names such files alone (`filesSurelyRun`).
+ */
+export function checksRunningNewTests(scope: CheckScope, files: readonly ChangedTest[], added: (file: ChangedTest) => boolean, more: ReadonlyMap<string, boolean>, passedSome: ReadonlySet<string>): string[] {
+  const sources = files.filter((file) => namesSourceFile(file.path));
+  return checksRunningSomeOf(scope, sources).filter((checkId) => {
+    const { command } = scope.checks.get(checkId)!;
+    const there = inRepositoryOf(command.cwd, sources).filter(added);
+    const tests = scope.tests.get(checkId) ?? [];
+    const run = runOfCheck(scope, checkId, sources);
+    if (more.get(checkId) === true && run.runs === "files" && moreCanBeOwn(command, run.files)) return true;
+    if (tests.some((test) => there.some((file) => isTestOfAdded(test, command.cwd, file)))) return true;
+    return !more.has(checkId) && tests.length === 0 && passedSome.has(checkId) && filesSurelyRun(command, isTestSuiteRun(scope.checks.get(checkId)!), there).length > 0;
+  });
 }
 
 /** A review's answer as it is kept: `scoped` when the reviewer was shown the files of the check alone. The mark is part of the kept answer, so an older broker that writes a new answer over it takes the mark away with the old one. */

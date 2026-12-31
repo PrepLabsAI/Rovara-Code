@@ -35,7 +35,7 @@ describe("the point names the check by id", () => {
 describe("a doubted check runs, shows the doubt, and does not count as proof until a person trusts it", () => {
   it("is recorded on the check policy whatever the rating, with the check's own label", () => {
     const doubted = doubtedChecksOf(workflow(), [doubt]);
-    expect(doubted).toEqual([{ checkId: "proposed-1", label: "README names the packages folder", text: doubt.text, claimId: "1" }]);
+    expect(doubted).toEqual([{ checkId: "proposed-1", label: "README names the packages folder", text: doubt.text, claimId: "1", claimIds: ["point:0"] }]);
     const recorded = withDoubtedChecks(workflow(), doubted);
     expect(recorded.checkPolicy?.doubted).toHaveLength(1);
     expect(untrustedDoubtedCheckIds(recorded.checkPolicy)).toEqual(["proposed-1"]);

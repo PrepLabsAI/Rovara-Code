@@ -4,20 +4,11 @@
 // trusts it at approval. A check is left out only when its own dry run says it is broken (the command could not run on the unchanged code, which the worker tells apart from an environment that cannot run
 // it: only built-in file checks, grep, test and awk are tried at all) or when lint flagged it (both are dropped where the plan is stored, `core/plan/process.ts`); `brokenIds` is the same dry-run fact read again here, and only a check
 // in it is left out and said so, in words that give that reason ("it could not run on the unchanged code").
-import { PLAN_CRITIC_REVISIONS_MAX, redactText, type PlanCritique, type WorkflowDoubtedCheck, type WorkflowSnapshot } from "@agentx/contracts";
+import { PLAN_CRITIC_REVISIONS_MAX, type WorkflowDoubtedCheck, type WorkflowSnapshot } from "@agentx/contracts";
 import { droppedCheckSentence } from "../../developer/plan-self-check.js";
+import { doubtOfPoints, namedCheck, type PlacedPoint, type Point } from "./doubt-points.js";
 
-type Point = PlanCritique["points"][number];
-
-const CHECK_NAMED = /^Check\s+"?([^:"]{1,80}?)"?\s*:/u;
-const sameWords = (text: string): string => text.replace(/\s+/gu, " ").trim().toLowerCase();
-
-/** The proposed check a point names: by its id (`checkId`), else by the label the point begins with (`Check <label>:`, as older critiques wrote it). None for a point that names no check or one the plan does not have. */
-function namedCheck(point: Point, proposed: ReadonlyArray<{ id: string; label: string }>): { id: string; label: string } | undefined {
-  if (point.checkId !== undefined) return proposed.find((check) => check.id === point.checkId);
-  const label = CHECK_NAMED.exec(point.text)?.[1];
-  return label === undefined ? undefined : proposed.find((check) => sameWords(check.label) === sameWords(label));
-}
+export { oneLineCut } from "./doubt-points.js";
 
 /**
  * The points after the LAST plan check, with each blocking point about a proposed check turned into a note that the check was left out, and the ids of the proposed checks that stay selected. Nothing changes before the last check
@@ -52,51 +43,23 @@ export function withKeptChecks(workflow: WorkflowSnapshot, selectedProposedIds: 
   return selectedProposedIds === undefined || workflow.checkPolicy === undefined ? workflow : { ...workflow, checkPolicy: { ...workflow.checkPolicy, selectedProposedIds } };
 }
 
-export const oneLineCut = (value: string, max: number): string => { const flat = Array.from(redactText(value).replace(/\s+/gu, " ").trim()); return flat.length <= max ? flat.join("") : `${flat.slice(0, max - 1).join("")}…`; };
-
 /**
  * The proposed checks the plan check doubted: each has a BLOCKING point that names it (`checkId`), whatever the checking model's rating (a doubt about a check is information, not a block), except a check whose dry run was broken
  * (that one is left out). These checks run; a doubted check does not count as proof for the claims the doubt covers unless a person trusts it at approval.
  * TYPED DOUBTS (Batch P, P3, owner D1; beta E2E C W4): a point the plan check typed `convention` (where the test lives, a style) is about placement, not proof: it stays a note and is never a doubt (one such point took proof
  * from all of a check's requirements, though the independent review passed four of them). A `cannot_prove` point that names claims (`claimIds`, else its `claimId`) is a doubt of those claims only. Every other point (untyped,
- * `broken`, or a `cannot_prove` naming no claim) is a doubt of the whole check, as before: the safe default. Several points about one check join: their claim scopes add up, and one whole-check point makes it whole.
+ * `broken`, or a `cannot_prove` naming no claim) is a doubt of the whole check, as before: the safe default. Several points about one check are one record, each read again on its own (`doubt-points.ts`): `points` are the plan check's own, in the order the critique
+ * keeps them, because the record names them by that order.
  */
 export function doubtedChecksOf(workflow: WorkflowSnapshot, points: readonly Point[], brokenIds: ReadonlySet<string> = new Set()): WorkflowDoubtedCheck[] {
   const proposed = workflow.checkPolicy?.proposed ?? [];
-  const found = new Map<string, WorkflowDoubtedCheck>();
-  for (const point of points) {
+  const found = new Map<string, { check: { id: string; label: string }; points: PlacedPoint[] }>();
+  points.forEach((point, index) => {
     const check = point.severity === "blocking" && point.doubt !== "convention" ? namedCheck(point, proposed) : undefined;
-    if (check === undefined || brokenIds.has(check.id)) continue;
-    const scope = doubtScopeOf(point);
-    const before = found.get(check.id);
-    if (before !== undefined) { found.set(check.id, joinedDoubt(before, scope, oneLineCut(point.text, 500))); continue; }
-    const text = oneLineCut(point.text, 500);
-    if (text === "") continue;
-    found.set(check.id, { checkId: check.id, label: oneLineCut(check.label, 80) || check.id, text, ...(point.claimId === undefined ? {} : { claimId: point.claimId }), ...scope });
-  }
-  return [...found.values()].slice(0, 8);
-}
-
-/** A point's doubt type and claim scope as the record keeps it: `cannot_prove` with the claims it names; anything else (untyped, `broken`, naming no claim) is a doubt of the whole check (no `claimIds`). */
-function doubtScopeOf(point: Point): Pick<WorkflowDoubtedCheck, "type" | "claimIds"> {
-  if (point.doubt === "broken") return { type: "broken" };
-  if (point.doubt !== "cannot_prove") return {};
-  const named = [...new Set([...(point.claimIds ?? []), ...(point.claimId === undefined ? [] : [point.claimId])])].slice(0, 32);
-  return named.length === 0 ? {} : { type: "cannot_prove", claimIds: named };
-}
-
-/**
- * Two doubts of one check joined: both scoped to claims, the union of the claims and both points' words (the reviewer of a claim is shown the doubt's text and must answer it, so the words of every point that scoped a claim are
- * kept); any whole-check doubt makes the join whole (the type and claims are dropped, read as every claim). When both points' words do not fit the record's 500 characters the join is whole too: a claim is never lifted by a review
- * that was not shown the point about it.
- */
-function joinedDoubt(before: WorkflowDoubtedCheck, next: Pick<WorkflowDoubtedCheck, "type" | "claimIds">, nextText: string): WorkflowDoubtedCheck {
-  const { type: _type, claimIds: _claims, ...rest } = before;
-  void _type; void _claims;
-  if (before.type !== "cannot_prove" || next.type !== "cannot_prove") return rest;
-  const text = nextText === "" || before.text.includes(nextText) ? before.text : `${before.text} ${nextText}`;
-  if (nextText === "" || text.length > 500) return rest;
-  return { ...rest, text, type: "cannot_prove", claimIds: [...new Set([...(before.claimIds ?? []), ...(next.claimIds ?? [])])].slice(0, 32) };
+    if (check === undefined || brokenIds.has(check.id)) return;
+    found.set(check.id, { check, points: [...(found.get(check.id)?.points ?? []), { point, index }] });
+  });
+  return [...found.values()].flatMap((entry) => doubtOfPoints(entry.check, entry.points) ?? []).slice(0, 8);
 }
 
 /** The workflow with the doubted checks recorded in its check policy (the field is left out when there are none). A task with no check policy has no checks to doubt. */

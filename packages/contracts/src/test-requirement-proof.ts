@@ -342,16 +342,22 @@ export interface TestRequirementInput {
   checksWithNoTests?: readonly string[] | undefined;
   /** The checks the plan check doubted: none of them has tests that let another check's missing review go (`checksToReview`), and none is let go itself. */
   doubtedChecks?: readonly string[] | undefined;
+  /** For a doubted check, the requirements its doubts are about, ANSWERED ones too (a doubt that names none is about them all). A doubted check that is not here is doubted for every requirement. */
+  doubtedFor?: Readonly<Record<string, readonly string[]>> | undefined;
+  /** The checks KNOWN to have run at least one of the change's own test files (`changedTestsRunBy`, by their own report or by what their command names). A whole suite, or a check nothing is known of, is not here. */
+  checksWithOwnTests?: readonly string[] | undefined;
+  /** Those of them KNOWN to have run at least one test of the change itself (`checksRunningNewTests`): not only a helper the change touched, or an old case picked out of a changed file. */
+  checksWithNewTests?: readonly string[] | undefined;
 }
 
 /** One control run under the plan's check id: the parts of `TestProofControlRun` the keep reading uses. */
-export type TestRequirementControlRun = Pick<TestProofControlRun, "after" | "tests" | "keptPassed" | "controlFailedCount" | "unrelatedFailuresSameOnHead" | "regressedCount"> & { checkId: string };
+export type TestRequirementControlRun = Pick<TestProofControlRun, "after" | "tests" | "keptPassed" | "controlFailedCount" | "unrelatedFailuresSameOnHead" | "regressedCount"> & Partial<Pick<TestProofControlRun, "keptPassedCount" | "headPassedCount">> & { checkId: string };
 
 /** The proof's control runs under the plan's check ids (`planCheckIdOf` maps `readiness:<n>`); a run whose check id does not map is left out (it speaks for no check of the plan). */
 export function testRequirementControlRunsOf(runs: ReadonlyArray<Omit<TestRequirementControlRun, "checkId"> & { checkId: string }> | undefined, planCheckIdOf: (checkId: string) => string | undefined): TestRequirementControlRun[] {
   return (runs ?? []).flatMap((run) => {
     const checkId = planCheckIdOf(run.checkId);
-    return checkId === undefined ? [] : [{ checkId, after: run.after, tests: run.tests, keptPassed: [...run.keptPassed], controlFailedCount: run.controlFailedCount, ...(run.unrelatedFailuresSameOnHead === true ? { unrelatedFailuresSameOnHead: true as const } : {}), ...(run.regressedCount === undefined ? {} : { regressedCount: run.regressedCount }) }];
+    return checkId === undefined ? [] : [{ checkId, after: run.after, tests: run.tests, keptPassed: [...run.keptPassed], controlFailedCount: run.controlFailedCount, ...(run.unrelatedFailuresSameOnHead === true ? { unrelatedFailuresSameOnHead: true as const } : {}), ...(run.regressedCount === undefined ? {} : { regressedCount: run.regressedCount }), ...(run.keptPassedCount === undefined ? {} : { keptPassedCount: run.keptPassedCount }), ...(run.headPassedCount === undefined ? {} : { headPassedCount: run.headPassedCount }) }];
   });
 }
 
@@ -758,9 +764,49 @@ const nothingToReview = (claim: TestRequirementInput["claims"][number], checkId:
 
 /**
  * The checks whose review decides the requirement: every one, less an undoubted check with nothing to review and no answer kept, where another undoubted check has tests of its own to review (the project's suite beside the check that names
- * the new test). It says nothing of those tests, so it does not cancel them; it must still have passed (`measuredVerdict` reads every check). An answer that was kept, whatever it says, and a review still owed always count.
+ * the new test). It says nothing of those tests, so it does not cancel them; it must still have passed (`measuredVerdict` reads every check). An answer that was kept, whatever it says, and a review still owed always count, but for the one
+ * case of a requirement to keep in `standsAsideForOwnTests`.
  */
 function checksToReview(claim: TestRequirementInput["claims"][number], checkIds: readonly string[], input: TestRequirementInput): readonly string[] {
+  const aside = standsAsideForOwnTests(claim, checkIds, input);
+  return checksWithSomethingToReview(claim, checkIds.filter((checkId) => !aside.has(checkId)), input);
+}
+
+const outcomeOf = (claim: TestRequirementInput["claims"][number], checkId: string, input: TestRequirementInput): boolean | undefined => {
+  const review = input.reviews[testReviewKeyForRequirement(checkId, claim.claimId)];
+  return review?.ran === true ? testReviewPasses(review.verdict) : undefined;
+};
+
+/**
+ * Whether every control run of a check MEASURED that it ran only tests the change did not touch, and that all of them still pass: both reports read, the old code's run passed, no test that passed there fails now, and each test that
+ * passes now also passed there in a file the change left alone (`keptPassedCount` equals `headPassedCount`). No control run, or one that does not say, is no.
+ */
+function measuredOldTestsOnly(checkId: string, input: TestRequirementInput): boolean {
+  const runs = (input.controlRuns ?? []).filter((run) => run.checkId === checkId);
+  return runs.length > 0 && runs.every((run) => run.after === "passed" && run.tests === "read" && run.regressedCount === 0 && run.keptPassedCount !== undefined && run.keptPassedCount > 0 && run.keptPassedCount === run.headPassedCount);
+}
+
+/**
+ * Owner 2026-12-30, requirements to KEEP only: the checks whose FAILED review does not count, because they ran none of the change's own tests and another check that did run them passed its review for this requirement. A narrow old check
+ * (two existing cases) often covers a requirement in part; a review that says so is no word against the change's own characterization tests. The one that passed must have no doubt about THIS requirement, answered or not (a doubt that names only
+ * others is not about it); the one standing aside must have none at all, and the one standing aside is only let go on measurements: old tests
+ * alone, all still passing (`measuredOldTestsOnly`), and compared for weakened tests (`weakening` has an entry for it). `measuredVerdict` still reads it as every check: a failed run, a regression or a weakened test blocks as before. A review
+ * still owed, or one that could not run, counts as before.
+ */
+function standsAsideForOwnTests(claim: TestRequirementInput["claims"][number], checkIds: readonly string[], input: TestRequirementInput): ReadonlySet<string> {
+  // A reviewer that read the requirement as something other than one to keep disputes this very reading.
+  const disputed = checkIds.some((checkId) => { const review = input.reviews[testReviewKeyForRequirement(checkId, claim.claimId)]; return review?.ran === true && (review.verdict.kind ?? "keep") !== "keep"; });
+  if (!keepsOf(claim) || disputed) return new Set();
+  const undoubted = checkIds.filter((checkId) => input.doubtedChecks?.includes(checkId) !== true);
+  const ranOwn = (checkId: string): boolean => input.checksWithOwnTests?.includes(checkId) === true;
+  // A command that names a changed test file, or its folder, may still have run old tests alone (`-t "old case"`, a folder where only a fixture or a helper is new): it must be known to have run a test of the change.
+  const doubtedHere = (checkId: string): boolean => !undoubted.includes(checkId) && input.doubtedFor?.[checkId]?.includes(claim.claimId) !== false;
+  if (!checkIds.some((checkId) => !doubtedHere(checkId) && input.checksWithNewTests?.includes(checkId) === true && !measuredOldTestsOnly(checkId, input) && outcomeOf(claim, checkId, input) === true)) return new Set();
+  return new Set(undoubted.filter((checkId) => outcomeOf(claim, checkId, input) === false && !ranOwn(checkId) && measuredOldTestsOnly(checkId, input) && input.weakening.some((entry) => entry.checkId === checkId)));
+}
+
+/** The checks left once those with nothing to review are taken out (see `checksToReview`). */
+function checksWithSomethingToReview(claim: TestRequirementInput["claims"][number], checkIds: readonly string[], input: TestRequirementInput): readonly string[] {
   const undoubted = checkIds.filter((checkId) => input.doubtedChecks?.includes(checkId) !== true);
   if (undoubted.every((checkId) => nothingToReview(claim, checkId, input))) return checkIds;
   return checkIds.filter((checkId) => !undoubted.includes(checkId) || !nothingToReview(claim, checkId, input) || input.reviews[testReviewKeyForRequirement(checkId, claim.claimId)] !== undefined);

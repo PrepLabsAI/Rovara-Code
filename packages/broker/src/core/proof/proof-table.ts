@@ -8,14 +8,14 @@
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { argWordsOf, insideRepository, namesTestFile, normalFolder, runsPartOfSuite, underFolder } from "./check-command.js";
-import { answersThatCount, checkScopeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
-import { noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
+import { answersThatCount, checkScopeOf, checksRunningNewTests, checksRunningSomeOf, testFilesOfCheck, type KeptReviewOutcome } from "./check-test-files.js";
+import { brokenAnswered, noteReviewedProof, proofHidesNothing, settleDoubts, withoutChecks, type ReviewedTable, type RowPass, type SettledDoubts } from "./settle-doubts.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { screenRuleApplies } from "./api-requirement.js";
 import { textReviewedMark } from "./text-review-mark.js";
 import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
-import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, PLACEMENT_PATHS_MAX, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
+import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, PLACEMENT_PATHS_MAX, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isNotChangingReference, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -80,6 +80,8 @@ export interface ProofEvidence {
    * proof: `notProvenReason` is absent. A mock and unconfirmed scripted replies are never set aside so.
    */
   doubtSetAside?: true;
+  /** Owner 2026-12-30: a passing old check whose own review failed for this requirement to keep, on a row the change's own reviewed tests prove (`standsAsideForOwnTests`). It passed; it is never `proven` nor credited. */
+  reviewSetAside?: true;
   /**
    * A check that failed the same way on the unchanged code (`not_checked`, never `failed`): it gives no verdict on this change, so a requirement it covers is "not proven (already failing before this change)", not failed. Not part of the task page's
    * view (its `state` is `not_checked`).
@@ -268,6 +270,12 @@ export interface ProofTableInput {
   checksWithNoTests?: readonly string[] | undefined;
   /** The checks the plan check doubted, for any requirement (`TestRequirementInput.doubtedChecks`). */
   doubtedChecks?: readonly string[] | undefined;
+  /** The requirements the doubts of each are about, answered or not (`TestRequirementInput.doubtedFor`). */
+  doubtedFor?: Readonly<Record<string, readonly string[]>> | undefined;
+  /** The checks known to have run some of the change's own test files (`TestRequirementInput.checksWithOwnTests`). */
+  checksWithOwnTests?: readonly string[] | undefined;
+  /** Those of them known to have run a test of the change (`TestRequirementInput.checksWithNewTests`). */
+  checksWithNewTests?: readonly string[] | undefined;
   /**
    * FALSE PROVEN 1213: the change's files, the host's COMPLETE list (repository and path). A process requirement is shown by the project's whole-suite run only when the change edits no file that sets up how that suite runs (`SUITE_SETUP_FILE`):
    * otherwise the run may be of the change's own script, not the project's suite. Absent (the list is not known or not complete): it is never shown by the run.
@@ -615,6 +623,13 @@ function mappedReplyStatuses(proof: TestProof | undefined, provenance: ProofProv
 /** CLEAN-PROOF-2: the check's proof note as an evidence member, made inert (a package name's `@scope` never pings anyone). */
 const noteOfResult = (result: Pick<ProofCheckResult, "proofNote"> | undefined): { note?: string } => (result?.proofNote === undefined ? {} : { note: inertEvidenceText(result.proofNote, 160) });
 
+/** A check's state as evidence of a row: `proven` for a pass that proves it. On a row the rule has proven, a pass whose own review failed is one that stands aside for the change's own tests (`reviewSetAside`): never the proof. */
+function checkStateFields(state: ProofEvidenceState, proves: boolean, ruleProved: boolean, review: TestReviewOutcome | undefined): Pick<ProofEvidence, "state" | "reviewSetAside"> {
+  if (state !== "passed") return { state };
+  if (ruleProved && review?.ran === true && !testReviewPasses(review.verdict)) return { state, reviewSetAside: true };
+  return { state: proves ? "proven" : state };
+}
+
 /** A passing check the plan check doubted, for this requirement, that no person trusted and the reviewer did not answer (D3; P3 typed doubts, `doubtHoldsFor`). */
 const isDoubtedPass = (state: ProofEvidenceState, doubtHolds: (checkId: string) => boolean, checkId: string): boolean => state === "passed" && doubtHolds(checkId);
 
@@ -643,30 +658,45 @@ const doubtsOfInput = (input: Pick<ProofTableInput, "doubts" | "doubtedCheckIds"
   return [...scoped, ...(input.doubtedCheckIds ?? []).filter((checkId) => !known.has(checkId)).map((checkId) => ({ checkId, text: "" }))];
 };
 
+type DoubtPlan = Pick<PlanDocument, "claims" | "checks"> & Partial<Pick<PlanDocument, "notChanging">>;
+
 /**
  * A scoped doubt read against the plan (P3 review): only the claims it names that the check carries (`checks.proves`), or that are above or below one it carries, scope it. A doubt left naming none of them (a claim id the plan does not
- * have, or one the check does not carry: the plan check named the wrong claim) is a doubt of the WHOLE check, the safe default, never a doubt of nothing.
+ * have, or one the check does not carry: the plan check named the wrong claim) is a doubt of the WHOLE check, the safe default, never a doubt of nothing. One point of the plan check (`point`, owner 2026-12-30) is so as soon as ONE of the
+ * requirements it names is not there. An item of "Not changing" (`nc1`) is one the check carries when its `proves` lists it: such a doubt holds that item only (`notChangingCounts`).
  */
-export function doubtInPlan(plan: Pick<PlanDocument, "claims" | "checks">, doubt: UntrustedDoubt): UntrustedDoubt {
+export function doubtInPlan(plan: DoubtPlan, doubt: UntrustedDoubt): UntrustedDoubt {
   if (doubt.claimIds === undefined) return doubt;
   const carried = plan.checks?.proves?.[doubt.checkId] ?? [];
+  const items = plan.notChanging?.length ?? 0;
   const related = (named: string, claimId: string): boolean => (claimPathOf(plan.claims, claimId) ?? []).some((entry) => entry.id === named) || (claimPathOf(plan.claims, named) ?? []).some((entry) => entry.id === claimId);
-  const kept = doubt.claimIds.filter((named) => carried.some((claimId) => related(named, claimId)));
+  const kept = doubt.claimIds.filter((named) => (isNotChangingReference(named, items) ? carried.includes(named) : carried.some((claimId) => related(named, claimId))));
   const { claimIds: _named, ...whole } = doubt;
   void _named;
-  return kept.length === 0 ? whole : { ...doubt, claimIds: kept };
+  return kept.length === 0 || (doubt.point === true && kept.length < doubt.claimIds.length) ? whole : { ...doubt, claimIds: kept };
+}
+
+/** The requirements these doubts reach, whether a reviewer has answered them or not: the ones they name with those above and below them, or every one. */
+function claimsDoubted(plan: DoubtPlan, doubts: readonly UntrustedDoubt[]): string[] {
+  const inPlan = doubts.map((doubt) => doubtInPlan(plan, doubt));
+  const reached = (claims: readonly PlanClaim[], ancestors: readonly string[]): string[] => claims.flatMap((claim) => {
+    const parts = claim.children ?? [];
+    const row = { claimId: claim.id, ancestors, covered: new Set(flatClaims(parts).map((part) => part.id)) };
+    return [...(inPlan.some((doubt) => doubtReaches(doubt, row)) ? [claim.id] : []), ...reached(parts, [...ancestors, claim.id])];
+  });
+  return reached(plan.claims, []);
 }
 
 /**
- * The plan-check doubt the reviewer of `checkId` for `claimId` is shown (P3, owner D1): the text of the first scoped (`cannot_prove`) doubt of that check that reaches the claim. Undefined when none does, or the only doubt is a whole-check
- * one (the reviewer cannot answer those; a person's trust does).
+ * The plan-check doubts the reviewer of `checkId` for `claimId` is shown (P3, owner D1; every one of them, owner 2026-12-30): the text of each scoped (`cannot_prove`) doubt of that check that reaches the claim, the same ones the table holds
+ * the row for. None when none does, or the only doubt is a whole-check one (the reviewer cannot answer those; a person's trust does).
  */
-export function doubtTextFor(plan: Pick<PlanDocument, "claims" | "checks">, doubts: readonly UntrustedDoubt[], checkId: string, claimId: string): string | undefined {
+export function doubtTextsFor(plan: DoubtPlan, doubts: readonly UntrustedDoubt[], checkId: string, claimId: string): string[] {
   const path = claimPathOf(plan.claims, claimId);
-  if (path === undefined) return undefined;
+  if (path === undefined) return [];
   const claim = path[path.length - 1]!;
   const row = { claimId, ancestors: path.slice(0, -1).map((entry) => entry.id), covered: new Set(flatClaims(claim.children ?? []).map((child) => child.id)) };
-  return doubts.map((doubt) => doubtInPlan(plan, doubt)).find((doubt) => doubt.checkId === checkId && doubt.claimIds !== undefined && doubtReaches(doubt, row))?.text;
+  return doubts.map((doubt) => doubtInPlan(plan, doubt)).filter((doubt) => doubt.checkId === checkId && doubt.claimIds !== undefined && doubtReaches(doubt, row)).map((doubt) => doubt.text);
 }
 
 /** The claims from the top of the plan down to `claimId` (the claim last); undefined when the plan has no such claim. */
@@ -1526,7 +1556,8 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     changedSources: rules.changedSources,
     ...(input.checkTestFiles === undefined ? {} : { checkTestFiles: input.checkTestFiles }),
     ...(input.checksWithNoTests === undefined ? {} : { checksWithNoTests: input.checksWithNoTests }),
-    doubtedChecks: input.doubtedChecks,
+    doubtedChecks: input.doubtedChecks, doubtedFor: input.doubtedFor,
+    checksWithOwnTests: input.checksWithOwnTests, checksWithNewTests: input.checksWithNewTests,
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
     ...(input.noPictures === true ? { noPictures: true } : {}),
@@ -1706,11 +1737,37 @@ function keptBeforeOf(proof: TestProof | undefined, recorded: readonly string[] 
   return new Set([...passedBefore, ...controlKeptChecksOf(runs)]);
 }
 
+/** Whether the change added this file, from the complete list only; a path that several repositories have must be new in each. */
+const isAddedFile = (path: string, states: ProofTableInput["changeFileStates"]): boolean => {
+  const found = (states ?? []).filter((state) => state.path === path);
+  return found.length > 0 && found.every((state) => state.state === "added");
+};
+/**
+ * The checks whose two runs were both read, and whether they MEASURED a test of the change: the check's own command passed on the old code with its old tests, none of them fails now, no fewer are skipped, and more tests pass now than did.
+ * Every such run of a check must say so. A run that could not be read, or of another command, says nothing. It is no measurement of the change's tests where the skips were not compared, or where the change edits a file that sets up which
+ * tests run (a wider `include`): the tests that are more may then be old ones.
+ */
+function moreTestsPassOf(input: ProofTableInput): Map<string, boolean> {
+  const bound = boundTestProof(input.testProof, input.candidateDigest);
+  const proof = bound !== undefined && proofMatchesRecorded(bound, input.recordedCheckIds) ? bound : undefined;
+  const idOf = (checkId: string): string | undefined => checkIdOfProofItem(checkId, input.recordedCheckIds);
+  const skips = new Map((proof?.weakening ?? []).flatMap((entry) => { const checkId = idOf(entry.checkId); return checkId === undefined ? [] : [[checkId, entry.skippedAfter >= entry.skippedBefore] as const]; }));
+  const setUpChanged = input.changeFileList?.some(({ path }) => SUITE_SETUP_FILE.test(path) || SUITE_HELPER_FILE.test(path) || isTestConfigPath(path)) !== false;
+  const found = new Map<string, boolean>();
+  for (const run of proof?.controlRuns ?? []) {
+    const checkId = idOf(run.checkId);
+    if (checkId === undefined || run.tests !== "read" || run.command !== "check") continue;
+    found.set(checkId, found.get(checkId) !== false && run.after === "passed" && run.controlFailedCount === 0 && run.regressedCount === 0 && skips.get(checkId) === true && !setUpChanged && run.headPassedCount > run.controlPassedCount);
+  }
+  return found;
+}
+
 /** The input with the reviews that count for the check they are kept under, and the changed test files each check ran. Decided once, from the whole plan, before any table is built. */
 function withCheckScope(input: ProofTableInput): ProofTableInput {
   const rules = input.testRules;
   if (rules === undefined) return input;
-  const scope = checkScopeOf({ ...input, doubtedCheckIds: doubtsOfInput(input).map((doubt) => doubt.checkId) });
+  const doubts = doubtsOfInput(input);
+  const scope = checkScopeOf({ ...input, doubtedCheckIds: doubts.map((doubt) => doubt.checkId) });
   const repositoryOf = new Map((input.changedTestFiles ?? []).map((file) => [file.path, file.repository]));
   const sources = rules.testSources.map((file) => ({ repository: repositoryOf.get(file.path), path: file.path, text: file.source }));
   const files = [...sources, ...(input.changedTestFiles ?? []).filter((file) => !rules.testSources.some((source) => source.path === file.path)).map((file) => ({ repository: file.repository, path: file.path }))];
@@ -1720,7 +1777,8 @@ function withCheckScope(input: ProofTableInput): ProofTableInput {
     checkTestFiles: Object.fromEntries(ranBy.flatMap(([checkId, own]) => (own === undefined ? [] : [[checkId, own]]))),
     // With no test text at all there is nothing a check's own files could be told from.
     ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
-    doubtedChecks: [...scope.doubted],
+    doubtedChecks: [...scope.doubted], doubtedFor: Object.fromEntries([...scope.doubted].map((checkId) => [checkId, claimsDoubted(input.plan, doubts.filter((doubt) => doubt.checkId === checkId))])),
+    checksWithOwnTests: checksRunningSomeOf(scope, files), checksWithNewTests: checksRunningNewTests(scope, files, (file) => isAddedFile(file.path, input.changeFileStates), moreTestsPassOf(input), new Set(input.checkResults.flatMap((result) => (result.status === "PASS" && (result.testsRan ?? 0) > 0 ? [result.checkId] : [])))),
   };
 }
 
@@ -1805,9 +1863,9 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
   // P3 (owner D3): what the independent reviewers read each requirement's kind as (test reviews and the kind review): a confirmed tag decides the row's rule, a disputed one keeps the strict rule.
   const reviews = input.testRules?.reviews;
   const reviewed = reviewedKindsOf(reviews);
-  // P3 (owner D1): a doubt holds back check C's pass on this row when it reaches the row (`doubtReaches`) and, for a doubt that names claims, the reviewer of C for this requirement did not answer it.
+  // P3 (owner D1): a doubt holds back check C's pass on this row when it reaches the row (`doubtReaches`) and, for a doubt that names claims, the reviewer of C for this requirement did not answer it; one typed `broken` is answered by C's own run (`brokenAnswered`).
   const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
-    doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
+    doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined ? doubtAnsweredBy(reviews, checkId, claimId) : brokenAnswered(input, proof, doubt, { claimId, ancestors, covered })));
   const settledDoubts: SettledDoubts = { held: new Map(), aside: new Map() };
   const tableWithout = tablesWithout(input, settles && proofHidesNothing(input, proof));
   const boundInput: ProofTableInput = { ...input, testProof: proof };
@@ -1916,7 +1974,7 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
         kind: "check",
         label: evidenceLabelOf({ madeByRovara, docsFake, doubtedPass, replies, label }),
         ...docsField,
-        state: state === "passed" && proving.has(checkId) && reason === undefined ? "proven" : state,
+        ...checkStateFields(state, proving.has(checkId) && reason === undefined, ownProven(claim.id), reviews?.[testReviewKeyForRequirement(checkId, claim.id)]),
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
         ...noteOfResult(resultOf.get(checkId)),
@@ -2013,16 +2071,20 @@ function reviewedTableOf(input: ProofTableInput, settles = true): ProofTable & R
 
 /**
  * How many of the plan's "Not changing" items a check proves (`nc1`, `nc2`, ... count the entries from 1): checked (every check that covers it passed), or failed (one that covers it failed). The table's rows are the plan's claims only, so these are counted
- * beside them and the description says both. Undefined when the plan lists none.
+ * beside them and the description says both. Undefined when the plan lists none. A pass of a check no person trusted does not count for an item a point of the plan check doubts it shows (`doubts`: naming the item, or the whole check); a doubt
+ * stored before points were kept apart changes nothing here, as before.
  */
-export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkResults">): NotChangingCounts | undefined {
+export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkResults" | "doubts">): NotChangingCounts | undefined {
   const total = input.plan.notChanging?.length ?? 0;
   if (total === 0) return undefined;
   const proves = input.plan.checks?.proves ?? {};
+  const doubts = (input.doubts ?? []).map((doubt) => doubtInPlan(input.plan, doubt));
+  const doubted = (checkId: string, id: string): boolean => doubts.some((doubt) => doubt.checkId === checkId && (doubt.claimIds === undefined ? doubt.point === true : doubt.claimIds.includes(id)));
   const stateOf = (checkId: string): CheckState => checkStateOfResult(input.checkResults.find((entry) => entry.checkId === checkId));
   const counts: NotChangingCounts = { total, checked: 0, failed: 0 };
   for (let index = 1; index <= total; index += 1) {
-    const states = Object.keys(proves).filter((checkId) => proves[checkId]!.includes(`nc${String(index)}`)).map(stateOf);
+    const id = `nc${String(index)}`;
+    const states = Object.keys(proves).filter((checkId) => proves[checkId]!.includes(id)).flatMap((checkId) => { const state = stateOf(checkId); return state === "passed" && doubted(checkId, id) ? [] : [state]; });
     if (states.includes("failed")) counts.failed += 1;
     // Checked only when every check that covers it passed: one that did not run leaves the item unclaimed, as a claim with such a check is "partly tested".
     else if (states.includes("passed") && !states.includes("not_checked")) counts.checked += 1;

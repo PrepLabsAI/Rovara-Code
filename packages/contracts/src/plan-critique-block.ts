@@ -31,16 +31,26 @@ const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/gu;
 const BIDI_CONTROLS = /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
 const PLAIN_ID = /^[A-Za-z0-9._-]{1,32}$/u;
 const PLAIN_CLAIM_ID = /^[1-9][0-9]{0,2}(\.[1-9][0-9]{0,2}){0,2}$/u;
+/** What a doubt may be about: a claim, or an item of the plan's "Not changing" list (`nc1`: they count from 1). */
+export const PLAIN_DOUBTED_ID = /^(?:nc[1-9][0-9]{0,2}|[1-9][0-9]{0,2}(?:\.[1-9][0-9]{0,2}){0,2})$/u;
+/** Kept in place of an id that is not written plainly: it names no requirement of any plan, so the point is read as one about the whole check, never as one about the ids that could be read alone. */
+export const UNREADABLE_DOUBTED_ID = "unreadable";
 /** A proposed check's id in a plan: `proposed-1`, `feedback-1-2`. */
 export const PLAIN_CHECK_ID = /^[a-z][a-z0-9_-]{0,63}$/u;
 
 /** A point's reference to a claim or a check, kept only when it is written the plain way. */
 const plainRef = (key: "claimId" | "checkId", value: unknown, plain: RegExp): { claimId?: string; checkId?: string } => (typeof value === "string" && plain.test(value) ? { [key]: value } : {});
 
-/** A point's doubt type, kept only when it is one of the three, with its plain claim ids (unique, at most 32); an unknown type is left out (the point reads untyped: the safe default). */
-function doubtOf(doubt: unknown, claimIds: unknown): { doubt?: PlanCheckDoubtType; claimIds?: string[] } {
+/**
+ * A point's doubt type, kept only when it is one of the three, with the requirements it names (unique, at most 32); an unknown type is left out (the point reads untyped: the safe default). An id that is not written plainly, or is past the 32,
+ * is kept as `UNREADABLE_DOUBTED_ID`; a `claimId` that is no plain claim id (an item of "Not changing" put there) is one of the named ones too.
+ */
+function doubtOf(doubt: unknown, claimIds: unknown, claimId: unknown): { doubt?: PlanCheckDoubtType; claimIds?: string[] } {
   if (typeof doubt !== "string" || !(PLAN_CHECK_DOUBT_TYPES as readonly string[]).includes(doubt)) return {};
-  const ids = Array.isArray(claimIds) ? [...new Set(claimIds.filter((value): value is string => typeof value === "string" && PLAIN_CLAIM_ID.test(value)))].slice(0, 32) : [];
+  const said: unknown[] = Array.isArray(claimIds) ? claimIds : claimIds === undefined || claimIds === null ? [] : [claimIds];
+  const beside = typeof claimId === "string" && claimId.trim() !== "" && !PLAIN_CLAIM_ID.test(claimId) ? [claimId] : [];
+  const read = [...new Set([...said, ...beside].map((value) => (typeof value === "string" && PLAIN_DOUBTED_ID.test(value) ? value : UNREADABLE_DOUBTED_ID)))];
+  const ids = read.length <= 32 ? read : [...read.slice(0, 31), UNREADABLE_DOUBTED_ID];
   return { doubt: doubt as PlanCheckDoubtType, ...(ids.length === 0 ? {} : { claimIds: ids }) };
 }
 
@@ -102,7 +112,7 @@ export function readPlanCritique(answer: string, checks: readonly CritiquedCheck
     if (clean === "") continue;
     kept.push({
       id: typeof id === "string" && PLAIN_ID.test(id) ? id : `p${index + 1}`, severity, text: clean,
-      ...plainRef("claimId", claimId, PLAIN_CLAIM_ID), ...plainRef("checkId", checkId, PLAIN_CHECK_ID), ...doubtOf(doubt, claimIds),
+      ...plainRef("claimId", claimId, PLAIN_CLAIM_ID), ...plainRef("checkId", checkId, PLAIN_CHECK_ID), ...doubtOf(doubt, claimIds, claimId),
     });
   }
   const ordered = [...kept.filter((entry) => entry.severity === "blocking"), ...kept.filter((entry) => entry.severity === "note")];

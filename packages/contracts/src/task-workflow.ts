@@ -925,7 +925,7 @@ export const WorkflowDoubtedCheckSchema = z.object({
    * stored here: it stays a plan note and never touches proof (`own-check-points.ts`). Absent (an older row, or a point the plan check did not type): read as `cannot_prove` for every claim of the check, the safe default.
    */
   type: z.enum(["cannot_prove", "broken"]).optional(),
-  /** With `cannot_prove`: the only claims the doubt is about. Absent or empty: every claim the check carries. */
+  /** With `cannot_prove`: the only claims the doubt is about. Absent or empty: every claim the check carries. An entry `point:<index>` is no claim: it names the point of the critique this doubt was made of (`doubt-points.ts`, broker). */
   claimIds: z.array(z.string().min(1).max(64)).max(32).optional(),
 }).strict();
 export type WorkflowDoubtedCheck = z.infer<typeof WorkflowDoubtedCheckSchema>;
@@ -934,8 +934,11 @@ export type WorkflowDoubtedCheck = z.infer<typeof WorkflowDoubtedCheckSchema>;
 export const PLAN_CHECK_DOUBT_TYPES = ["cannot_prove", "convention", "broken"] as const;
 export type PlanCheckDoubtType = (typeof PLAN_CHECK_DOUBT_TYPES)[number];
 
-/** One untrusted doubt as the proof reads it: the check, and the claims it is about (undefined: every claim the check carries). */
-export interface UntrustedDoubt { checkId: string; claimIds?: readonly string[] | undefined; text: string }
+/**
+ * One untrusted doubt as the proof reads it: the check, and the claims it is about (undefined: every claim the check carries). `point`: it is one point of the plan check, read whole again (`doubt-points.ts`, broker), so EVERY requirement it
+ * names must be one its check proves, else it is about the whole check. `broken`: the point is typed exactly so (it will not run), and the check planned is the one the task runs: the check's own run can answer it (`ranItsTests`). In memory only.
+ */
+export interface UntrustedDoubt { checkId: string; claimIds?: readonly string[] | undefined; text: string; point?: true | undefined; broken?: true | undefined }
 
 /** Every id appears once and is one of the allowed ids. */
 const uniqueWithin = (ids: readonly string[], allowed: readonly string[]): boolean => new Set(ids).size === ids.length && ids.every((id) => allowed.includes(id));

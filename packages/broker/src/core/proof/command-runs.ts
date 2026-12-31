@@ -195,3 +195,52 @@ export function suiteLeavesOut(suite: Command, doubted: readonly Command[]): (pa
   const others = doubted.flatMap((command) => languageOf(command) ?? []);
   return (path) => own !== undefined && !own.test(path) && others.some((files) => files.test(path));
 }
+
+/** The names the runners of each language collect as test files; a helper beside them (`test/helpers/build.js`) has none of these. */
+const TEST_FILE_NAME = /(?:[._-](?:test|spec)s?\.[^./]+|^test[_-][^/]*\.\w+|(?:Tests?|TestCase|Spec)\.(?:java|kts?|scala|groovy|php|cs|fs|vb|swift))$/u;
+/** Text that declares a test that runs (not a skipped one), in the forms the languages use. */
+const DECLARES_TEST = [
+  /(?:^|[^\w.$])(?:test|it|specify|scenario)(?:\.(?!skip|todo)\w+)*\s*[(`"']/mu, /\b(?:def|func|fun|function)\s+(?:test|Test|Example|Fuzz)\w*/u, /#\[(?:\w+::)*test\b/u, /@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest)\b/u, /\[(?:Fact|Theory|Test|TestMethod|TestCase)\b/u,
+];
+/** The text without its comments: a test that is commented out is none. */
+const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/^\s*(?:\/\/|#(?!\[)).*$/gmu, "");
+export const declaresTest = (text: string | undefined): boolean => { const code = withoutComments(text ?? ""); return DECLARES_TEST.some((form) => form.test(code)); };
+/** Whether a changed file is one of tests, and not a helper or a table beside them. */
+const holdsTests = (file: RunFile): boolean => TEST_FILE_NAME.test(baseOf(file.path)) || declaresTest(file.text);
+
+/** The selectors whose value `commandRuns` has itself found in a changed file (`cargo test --test x`, `go test -run A`, `--tests demo.CalcTest`): the words of the command without them. */
+const withoutPlacedSelectors = (words: readonly string[]): string[] => words.filter((word, at) => !/^(?:--test|-run|--tests|-Dtest)(?:=|$)/u.test(word) && !(/^(?:-run|--tests)$/u.test(words[at - 1] ?? "") || (words[at - 1] === "--test" && hasRunner(words, /^cargo$/u))));
+
+/** Whether every file, class or target a plain command names is one of these files, each by its own path or name: it then runs no test of any other. A folder, a pattern or a script of the project may run more. */
+function namesOnly({ words, folders }: ReadCommand, files: readonly RunFile[]): boolean {
+  const isOne = (path: string): boolean => folders.some((folder) => files.some((file) => file.path === foldedPath(joinedPath(folder, path))));
+  if (hasRunner(words, /^cargo$/u)) {
+    const targets = words.flatMap((word, at) => (word === "--test" ? [words[at + 1] ?? ""] : word.startsWith("--test=") ? [word.slice("--test=".length)] : []));
+    return targets.length > 0 && targets.every((target) => isOne(`tests/${target}.rs`) || isOne(`tests/${target}/main.rs`));
+  }
+  const classes = words.flatMap((word, at) => (word === "--tests" ? [words[at + 1] ?? ""] : [JVM_SELECTOR.exec(word)?.[1] ?? ""])).flatMap((value) => value.split(",")).filter((value) => value !== "");
+  if (classes.length > 0) return classes.every((value) => { const own = jvmClassesOf([`-Dtest=${value}`]); return !value.includes("*") && files.some((file) => own.some((name) => testMatchesLink(`${name}::x`, `${file.path}::x`))); });
+  const named = namingWordsOf(words);
+  return hasRunner(words, DIRECT_RUNNER) && named.length > 0 && named.every((word) => namesSourceFile(pathWord(word)) && isOne(pathWord(word)));
+}
+
+/**
+ * Whether a check that passed at least one test (its runner's own summary says so) is KNOWN to have run one of these ADDED files: one plain command that names them and nothing else, and picks no test by name. A folder, a package or a
+ * script of the project may have passed old tests alone. A file that declares no test is not one: `node --test` counts the file itself as a pass.
+ */
+export function filesSurelyRun<File extends RunFile>(command: Command, isSuite: boolean, files: readonly File[]): File[] {
+  const run = commandRuns(command, isSuite, files);
+  const read = readCommand(command);
+  if (run.runs !== "files" || !read.plain || selects(withoutPlacedSelectors(read.words)) || !namesOnly(read, files.filter((file) => TEST_FILE_NAME.test(baseOf(file.path)) && declaresTest(file.text)))) return [];
+  return run.files;
+}
+
+/**
+ * Whether the tests a command was MEASURED to pass beyond those of the old code can be the change's own, `ran` being the changed files it runs: it picks no test by name, and either names only changed test files, or runs a changed file whose
+ * added text declares a test. Where only a helper or a table was touched, more tests are more cases of old ones.
+ */
+export function moreCanBeOwn(command: Command, ran: readonly RunFile[]): boolean {
+  const read = readCommand(command);
+  const own = ran.filter(holdsTests);
+  return !selects(withoutPlacedSelectors(read.words)) && ((read.plain && namesOnly(read, own)) || own.some((file) => declaresTest(file.text)));
+}

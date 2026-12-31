@@ -2,6 +2,7 @@
 // The same rule as the card's problem count (`standingBlockingPoints`): a check of an earlier version of the plan stands for nothing, because the plan was revised for it.
 import { PLAN_CARD_POINTS_MAX, doubtedCheckSentence, redactText, type PlanCheckPoint, type PlanClaim, type PlanDocument, type WorkflowCheckPolicy, type WorkflowDoubtedCheck, type WorkflowCritique } from "@agentx/contracts";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
+import { isMadeOfPoint } from "../plan/doubt-points.js";
 import { plainLine } from "./text.js";
 import { plainPointOf } from "./plain-point.js";
 
@@ -31,7 +32,10 @@ export function planCheckPointsOf(critique: WorkflowCritique | undefined, plan: 
   const claims = new Map(plan === undefined ? [] : claimsDepthFirst(plan.claims).map((claim) => [claim.id, claim.text] as const));
   return ordered.slice(0, PLAN_CARD_POINTS_MAX).flatMap((point) => {
     // Words about a command's syntax never reach the card: they stay behind `details` (G1205-218).
-    const doubt = point.checkId !== undefined ? doubts.get(point.checkId) : undefined;
+    // A record that says which points it is made of (`doubt-points.ts`) speaks for those alone, each in its own words.
+    const entry = point.checkId !== undefined ? doubts.get(point.checkId) : undefined;
+    const made = entry === undefined ? undefined : isMadeOfPoint(entry, points.indexOf(point));
+    const doubt = entry === undefined || made === false ? undefined : made === true ? { ...entry, text: point.text } : entry;
     const { text, details } = doubt === undefined ? plainPointOf(point.text, 300, { aboutCheck: point.checkId !== undefined }) : doubtedPointOf(doubt, trusted.has(doubt.checkId));
     if (text === "") return [];
     const claimWords = point.claimId === undefined ? undefined : claims.get(point.claimId);

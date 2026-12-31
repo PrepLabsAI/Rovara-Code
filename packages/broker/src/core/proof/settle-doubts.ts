@@ -8,7 +8,7 @@
 // decided the same way, and the row then takes that table's reading (`RowReading.instead`), so the weak check neither proves nor cancels. What such a check says of the CHANGE or of the requirement, not of itself, still holds the row
 // (`speaksAgainst`, and a reviewer's other reading of the requirement's kind, which `withoutChecks` keeps).
 import {
-  PROOF_NOTES_MAX, keepShownByControl, proofNote, testRequirementControlRunsOf, testReviewKey, testReviewKeyForRequirement, testReviewPasses, type PlanClaim, type RequirementProofReason, type RequirementProofVerdict, type TestProof, type TestProofReason, type TestReviewOutcome,
+  PROOF_NOTES_MAX, keepShownByControl, proofNote, testRequirementControlRunsOf, testReviewKey, testReviewKeyForRequirement, testReviewPasses, type PlanClaim, type RequirementProofReason, type RequirementProofVerdict, type TestProof, type TestProofReason, type TestReviewOutcome, type UntrustedDoubt,
 } from "@agentx/contracts";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { ProofEvidence, ProofResult, ProofRow, ProofTableInput } from "./proof-table.js";
@@ -178,6 +178,36 @@ const ITEM_SAYS: Readonly<Record<TestProofReason, "aside" | "shows_change" | "ho
 const itemSays = (item: { reason: TestProofReason }): "aside" | "shows_change" | "holds" => ITEM_SAYS[item.reason] ?? "holds";
 
 const itemsOfCheck = (input: ProofTableInput, checkId: string): TestProof["items"] => entriesOf(input.testProof?.items, checkId, input.recordedCheckIds);
+
+/** What an item says of a test that ran and passed on the new code. */
+const MEASURED_VERDICTS: ReadonlySet<string> = new Set(["proves_change", "does_not_prove", "could_not_run_on_old"]);
+
+/**
+ * Owner 2026-12-30: whether this very check ran on the new code, passed, and measured more than 0 tests: what answers a doubt typed `broken` ("it will not run"), once its review passed too (`brokenAnswered`). The results are of the task's
+ * current code or there are none (`proofCheckResults`), and `bound` is the test proof of that code. How many tests passed: the runner's own report (the control round's count for this check on the new code, or a test it names), which a
+ * printed line never outvotes, else the summary line the broker read from this run's output. A comparison that could not be read, or one test that did not pass on the new code, answers nothing.
+ */
+function ranItsTests(input: ProofTableInput, bound: TestProof | undefined, checkId: string): boolean {
+  const result = input.checkResults.find((entry) => entry.checkId === checkId);
+  if (result?.status !== "PASS" || result.couldNotRun === true || !proofHidesNothing(input, bound)) return false;
+  const items = entriesOf(bound?.items, checkId, input.recordedCheckIds);
+  if (items.some((item) => itemSays(item) === "holds")) return false;
+  const counted = entriesOf(bound?.controlRuns, checkId, input.recordedCheckIds).flatMap((run) => (run.tests === "read" ? [run.headPassedCount] : []));
+  if (counted.length > 0) return counted.every((count) => count > 0);
+  return items.some((item) => item.test !== undefined && MEASURED_VERDICTS.has(item.verdict)) || (result.testsRan ?? 0) > 0;
+}
+
+/**
+ * Whether a doubt typed exactly `broken` is answered for a requirement: the check ran its tests (`ranItsTests`), and the review of THIS check passed for the requirement, or, where the check is planned only for parts of it, for every one of
+ * those parts. Any other doubt is never answered here.
+ */
+export function brokenAnswered(input: ProofTableInput, bound: TestProof | undefined, doubt: UntrustedDoubt, row: { claimId: string; ancestors: readonly string[]; covered: ReadonlySet<string> }): boolean {
+  if (doubt.broken !== true || !ranItsTests(input, bound, doubt.checkId)) return false;
+  const planned = input.plan.checks?.proves?.[doubt.checkId] ?? [];
+  const own = [row.claimId, ...row.ancestors].some((id) => planned.includes(id));
+  const asked = own ? [row.claimId] : planned.filter((id) => row.covered.has(id));
+  return asked.length > 0 && asked.every((id) => { const review = input.testRules?.reviews[testReviewKeyForRequirement(doubt.checkId, id)]; return review?.ran === true && testReviewPasses(review.verdict); });
+}
 
 /** The command a plan check runs, and where (undefined: the plan does not list it). */
 function runOf(input: ProofTableInput, checkId: string): string | undefined {

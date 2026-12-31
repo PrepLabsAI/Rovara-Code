@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { PLAN_CRITIQUE_INFO_STRING, readPlanCritique, redactText, type WorkflowCheck } from "@agentx/contracts";
 import { planCheckPointsOf } from "../../packages/broker/src/core/decisions/plan-points.js";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { untrustedPointDoubtsOf } from "../../packages/broker/src/core/plan/doubt-points.js";
 import { planCheckOf } from "../../packages/broker/src/core/task-view/plan-card.js";
 import { BASE, finish, nextJob, plannedStructured, taskOf, world } from "../support/design-review-flow-world.js";
 import { planDocument } from "../support/plan-documents.js";
@@ -57,7 +58,10 @@ describe("the plan check's sentence about a check keeps the check's own program"
     await finish(w, critic.operation, { kind: "ended" });
     const { workflow } = await taskOf(w);
     expect(workflow).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
-    expect(workflow.checkPolicy?.doubted).toEqual([{ checkId: "proposed-1", label: LABEL, type: "broken", text: `Check ${LABEL} - './.venv/bin/pytest' does not exist in the repo` }]);
+    expect(workflow.checkPolicy?.doubted).toEqual([{ checkId: "proposed-1", label: LABEL, type: "broken", text: `Check ${LABEL} - './.venv/bin/pytest' does not exist in the repo`, claimIds: ["point:0"] }]);
+    // The record names its point of the stored critique, and through the real flow that point is found again (owner 2026-12-30).
+    expect(untrustedPointDoubtsOf(workflow)).toMatchObject([{ checkId: "proposed-1", point: true }]);
+    expect(workflow.critique?.critiques.at(-1)?.points[0]).toMatchObject({ checkId: "proposed-1", doubt: "broken" });
     expect(planCheckOf(workflow)!.lines[0]!.text).toContain("'./.venv/bin/pytest'");
     expect(planCheckPointsOf(workflow.critique, undefined, workflow.checkPolicy)[0]!.text).toContain("'./.venv/bin/pytest' does not exist in the repo");
   });
