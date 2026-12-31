@@ -32,7 +32,7 @@ export interface RuleCheck {
   /** The comparison of its untouched tests; default: compared, nothing weakened. null: not compared. */
   weakening?: { skippedBefore: number; skippedAfter: number; absentOnNewCount: number } | null;
   result?: "PASS" | "FAILED" | "UNKNOWN";
-  testsRan?: number;
+  testsRan?: number | undefined;
 }
 export interface RuleTask {
   claims: PlanClaim[];
