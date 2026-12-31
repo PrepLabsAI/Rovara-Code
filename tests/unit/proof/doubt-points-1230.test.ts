@@ -25,12 +25,12 @@ const W5: RuleTask = {
   claims, notChanging: ["No other module changes.", "The public functions keep their names."], tests: { [NEW_FILE]: "test('prices', () => { assert.equal(price(gold).total, 9500); });" }, reviews: {},
   checks: [
     { id: "proposed-1", command: { executable: "vitest", args: ["run", "test/pricing.test.js"] }, proves: ["1"], control: oldTestsOnly(2) },
-    { id: "proposed-2", command: { executable: "vitest", args: ["run", NEW_FILE] }, proves: ["1", "2", "3", "4", "nc1", "nc2"] },
+    { id: "proposed-2", command: { executable: "vitest", args: ["run", NEW_FILE] }, proves: ["1", "2", "3", "4", "nc1", "nc2"], testsRan: 5 },
   ],
 };
 const passing = (doubtOf: Record<string, boolean> = {}): RuleTask["reviews"] => Object.fromEntries([
   ...claims.map((claim) => [keyOf("proposed-2", claim.id), reviewOf(true, claim.id in doubtOf ? { doubt: doubtOf[claim.id]! } : {})] as const), [keyOf("proposed-1", "1"), reviewOf(true)]]);
-const withPoints = (points: Point[], reviews = passing({ 1: true, 2: true, 3: true, 4: true }), over: Partial<RuleTask> = {}): RuleTask => ({ ...W5, checks: [W5.checks[1]!], points, reviews, ...over });
+const withPoints = (points: Point[], reviews = passing({ 1: true, 2: true, 3: true, 4: true }), over: Partial<RuleTask> = {}): RuleTask => ({ ...W5, checks: [{ ...W5.checks[1]!, testsRan: undefined }], points, reviews, ...over });
 const all = { 1: true, 2: true, 3: true, 4: true };
 const none = { 1: false, 2: false, 3: false, 4: false };
 /** A reviewer that passes everything and answers every doubt it is shown. */

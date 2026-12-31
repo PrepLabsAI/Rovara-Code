@@ -13,7 +13,7 @@ const NEW_FILE = "test/pricing.characterization.test.js";
 /** The project's old narrow check: two cases, in a file the change did not touch. */
 const OLD: RuleCheck = { id: "proposed-1", command: { executable: "vitest", args: ["run", "test/pricing.test.js"] }, proves: ["1"], control: oldTestsOnly(2) };
 /** The change's own characterization tests. */
-const OWN: RuleCheck = { id: "proposed-2", command: { executable: "vitest", args: ["run", NEW_FILE] }, proves: ["1", "2", "3", "4"] };
+const OWN: RuleCheck = { id: "proposed-2", command: { executable: "vitest", args: ["run", NEW_FILE] }, proves: ["1", "2", "3", "4"], testsRan: 5 };
 const ownReviews = Object.fromEntries(claims.map((claim) => [keyOf("proposed-2", claim.id), reviewOf(true)]));
 const W5: RuleTask = { claims, checks: [OLD, OWN], tests: { [NEW_FILE]: "test('prices', () => { assert.equal(price(gold).total, 9500); });" }, reviews: { ...ownReviews, [keyOf("proposed-1", "1")]: reviewOf(false) } };
 const withOld = (over: Partial<RuleCheck>, task: RuleTask = W5): RuleTask => ({ ...task, checks: [{ ...OLD, ...over }, ...task.checks.slice(1)] });

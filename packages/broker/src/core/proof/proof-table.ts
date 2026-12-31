@@ -1744,18 +1744,20 @@ const isAddedFile = (path: string, states: ProofTableInput["changeFileStates"]):
 };
 /**
  * The checks whose two runs were both read, and whether they MEASURED a test of the change: the check's own command passed on the old code with its old tests, none of them fails now, no fewer are skipped, and more tests pass now than did.
- * Every such run of a check must say so. A run that could not be read, or of another command, says nothing.
+ * Every such run of a check must say so. A run that could not be read, or of another command, says nothing. It is no measurement of the change's tests where the skips were not compared, or where the change edits a file that sets up which
+ * tests run (a wider `include`): the tests that are more may then be old ones.
  */
 function moreTestsPassOf(input: ProofTableInput): Map<string, boolean> {
   const bound = boundTestProof(input.testProof, input.candidateDigest);
   const proof = bound !== undefined && proofMatchesRecorded(bound, input.recordedCheckIds) ? bound : undefined;
   const idOf = (checkId: string): string | undefined => checkIdOfProofItem(checkId, input.recordedCheckIds);
-  const unskipped = new Set((proof?.weakening ?? []).filter((entry) => entry.skippedAfter < entry.skippedBefore).flatMap((entry) => idOf(entry.checkId) ?? []));
+  const skips = new Map((proof?.weakening ?? []).flatMap((entry) => { const checkId = idOf(entry.checkId); return checkId === undefined ? [] : [[checkId, entry.skippedAfter >= entry.skippedBefore] as const]; }));
+  const setUpChanged = input.changeFileList?.some(({ path }) => SUITE_SETUP_FILE.test(path) || SUITE_HELPER_FILE.test(path) || isTestConfigPath(path)) !== false;
   const found = new Map<string, boolean>();
   for (const run of proof?.controlRuns ?? []) {
     const checkId = idOf(run.checkId);
     if (checkId === undefined || run.tests !== "read" || run.command !== "check") continue;
-    found.set(checkId, found.get(checkId) !== false && run.after === "passed" && run.controlFailedCount === 0 && run.regressedCount === 0 && !unskipped.has(checkId) && run.headPassedCount > run.controlPassedCount);
+    found.set(checkId, found.get(checkId) !== false && run.after === "passed" && run.controlFailedCount === 0 && run.regressedCount === 0 && skips.get(checkId) === true && !setUpChanged && run.headPassedCount > run.controlPassedCount);
   }
   return found;
 }
@@ -1776,7 +1778,7 @@ function withCheckScope(input: ProofTableInput): ProofTableInput {
     // With no test text at all there is nothing a check's own files could be told from.
     ...(sources.length === 0 ? {} : { checksWithNoTests: ranBy.filter(([, own]) => (own ?? []).length === 0).map(([checkId]) => checkId) }),
     doubtedChecks: [...scope.doubted], doubtedFor: Object.fromEntries([...scope.doubted].map((checkId) => [checkId, claimsDoubted(input.plan, doubts.filter((doubt) => doubt.checkId === checkId))])),
-    checksWithOwnTests: checksRunningSomeOf(scope, files), checksWithNewTests: checksRunningNewTests(scope, files, (file) => isAddedFile(file.path, input.changeFileStates), moreTestsPassOf(input)),
+    checksWithOwnTests: checksRunningSomeOf(scope, files), checksWithNewTests: checksRunningNewTests(scope, files, (file) => isAddedFile(file.path, input.changeFileStates), moreTestsPassOf(input), new Set(input.checkResults.flatMap((result) => (result.status === "PASS" && (result.testsRan ?? 0) > 0 ? [result.checkId] : [])))),
   };
 }
 

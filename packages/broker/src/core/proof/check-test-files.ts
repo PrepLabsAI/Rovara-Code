@@ -9,7 +9,7 @@ import { TestProofSchema, testMatchesLink, type PlanDocument, type TestReviewOut
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { referencedPathsOf } from "../build-step/test-review-context.js";
 import { insideRepository, normalFolder, underFolder } from "./check-command.js";
-import { commandRuns, filesSurelyRun, foldersOf, joinedPath, namesSourceFile, suiteLeavesOut, type CommandRuns } from "./command-runs.js";
+import { commandRuns, filesSurelyRun, foldersOf, joinedPath, moreCanBeOwn, namesSourceFile, suiteLeavesOut, type CommandRuns } from "./command-runs.js";
 import { checkIdOfProofItem } from "./readiness-ids.js";
 import { KIND_REVIEW_CHECK_ID } from "./row-kind.js";
 
@@ -150,16 +150,19 @@ function isTestOfAdded(test: string, cwd: string, file: ChangedTest): boolean {
 
 /**
  * The checks KNOWN to have run at least one test of the change (owner 2026-12-30): naming a changed file is not enough, it may be a helper, or an old case may have been picked out of it. Known is, for a check that ran some changed source
- * file: its two runs, both read, show more tests passing on the new code than on the old (`more`); or its report has a test of a file the change ADDED; or, with nothing measured, its command runs such a file whole (`filesSurelyRun`).
+ * file: its two runs, both read, show more tests passing on the new code than on the old (`more`), and those can be the change's own (`moreCanBeOwn`); or its report has a test of a file the change ADDED; or, with nothing measured, its
+ * runner says tests passed (`passedSome`) and its command names such files alone (`filesSurelyRun`).
  */
-export function checksRunningNewTests(scope: CheckScope, files: readonly ChangedTest[], added: (file: ChangedTest) => boolean, more: ReadonlyMap<string, boolean>): string[] {
+export function checksRunningNewTests(scope: CheckScope, files: readonly ChangedTest[], added: (file: ChangedTest) => boolean, more: ReadonlyMap<string, boolean>, passedSome: ReadonlySet<string>): string[] {
   const sources = files.filter((file) => namesSourceFile(file.path));
   return checksRunningSomeOf(scope, sources).filter((checkId) => {
     const { command } = scope.checks.get(checkId)!;
     const there = inRepositoryOf(command.cwd, sources).filter(added);
     const tests = scope.tests.get(checkId) ?? [];
-    if (more.get(checkId) === true || tests.some((test) => there.some((file) => isTestOfAdded(test, command.cwd, file)))) return true;
-    return !more.has(checkId) && tests.length === 0 && filesSurelyRun(command, isTestSuiteRun(scope.checks.get(checkId)!), there).length > 0;
+    const run = runOfCheck(scope, checkId, sources);
+    if (more.get(checkId) === true && run.runs === "files" && moreCanBeOwn(command, run.files)) return true;
+    if (tests.some((test) => there.some((file) => isTestOfAdded(test, command.cwd, file)))) return true;
+    return !more.has(checkId) && tests.length === 0 && passedSome.has(checkId) && filesSurelyRun(command, isTestSuiteRun(scope.checks.get(checkId)!), there).length > 0;
   });
 }
 

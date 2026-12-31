@@ -14,7 +14,7 @@ import { askedIn, keyOf, notChangingIn, oldTestsOnly, provenOf, reviewOf, ruleWo
 const claims: PlanClaim[] = [{ id: "1", kind: "keep", text: "Pricing an order gives the same amounts as before." }, { id: "2", kind: "keep", text: "Loyalty discounts give the same results." }];
 const NEW_FILE = "test/pricing.characterization.test.js";
 const OLD: RuleCheck = { id: "proposed-1", command: { executable: "vitest", args: ["run", "test/pricing.test.js"] }, proves: ["1"], control: oldTestsOnly(2) };
-const OWN: RuleCheck = { id: "proposed-2", command: { executable: "vitest", args: ["run", NEW_FILE] }, proves: ["1", "2"] };
+const OWN: RuleCheck = { id: "proposed-2", command: { executable: "vitest", args: ["run", NEW_FILE] }, proves: ["1", "2"], testsRan: 5 };
 const REAL = "test('prices', () => { assert.equal(price(gold).total, 9500); });";
 const W5: RuleTask = { claims, checks: [OLD, OWN], tests: { [NEW_FILE]: REAL }, reviews: { [keyOf("proposed-1", "1")]: reviewOf(false), [keyOf("proposed-2", "1")]: reviewOf(true), [keyOf("proposed-2", "2")]: reviewOf(true) } };
 type Point = NonNullable<RuleTask["points"]>[number];
@@ -29,7 +29,7 @@ describe("an old check stands aside only for a check that ran the change's own t
   });
   it("not one that runs a folder where only a fixture or a stored snapshot is new, measured or not", () => {
     for (const file of ["test/fixtures/orders.json", "test/__snapshots__/orders.snap"]) expect(read(file, ["test"]), file).toBe(false);
-    expect(read(NEW_FILE, ["test"], {}, REAL)).toBe(true);
+    expect(read(NEW_FILE, [NEW_FILE], {}, REAL)).toBe(true);
   });
 });
 
@@ -49,12 +49,46 @@ describe("the other check must be KNOWN to have run a test of the change", () =>
     ];
     for (const [file, command, text] of helpers) for (const control of [undefined, cut, oldTestsOnly(0, { tests: "no_control_report" })]) for (const edited of [[], [file]]) expect(own(command, { [file]: text }, { control }, edited), `${file} ${String(control?.["tests"])}`).toBe(false);
   });
-  it("a new test file the command runs whole is one, in any language", () => {
+  it("a new test file the command names alone is one, in any language, where the runner says tests passed", () => {
     const files: Array<[string, RuleCheck["command"], string]> = [
-      [NEW_FILE, vitest(NEW_FILE), REAL], [NEW_FILE, { executable: "npm", args: ["test", "--", NEW_FILE] }, REAL], ["tests/test_gold.py", { executable: "pytest", args: ["-q", "tests"] }, "def test_gold():\n    assert price(GOLD) == 9500"], ["pricing/gold_test.go", { executable: "go", args: ["test", "./pricing"] }, "func TestGold(t *testing.T) {}"],
+      [NEW_FILE, vitest(NEW_FILE), REAL], [NEW_FILE, { executable: "npx", args: ["vitest", "run", NEW_FILE] }, REAL], [NEW_FILE, { executable: "node", args: ["--test", NEW_FILE] }, REAL], ["tests/test_gold.py", { executable: "python3", args: ["-m", "pytest", "-q", "tests/test_gold.py"] }, "def test_gold():\n    assert price(GOLD) == 9500"],
       ["tests/gold_test.rs", { executable: "cargo", args: ["test", "--test", "gold_test"] }, "#[test]\nfn gold() {}"], ["src/test/java/demo/GoldTest.java", { executable: "mvn", args: ["test", "-Dtest=demo.GoldTest"] }, "@Test\nvoid gold() {}"], ["spec/gold_spec.rb", { executable: "rspec", args: ["spec/gold_spec.rb"] }, "it 'prices gold' do"], ["tests/GoldTest.php", { executable: "phpunit", args: ["tests/GoldTest.php"] }, "public function testGold(): void {}"],
     ];
-    for (const [file, command, text] of files) expect([file, own(command, { [file]: text }, { control: cut })]).toEqual([file, true]);
+    for (const [file, command, text] of files) { expect([file, own(command, { [file]: text }, { control: cut })]).toEqual([file, true]); expect([file, own(command, { [file]: text }, { control: cut, testsRan: undefined })], "no count").toEqual([file, false]); }
+  });
+  it("not where the command may have passed old tests alone: a folder, a package, a script of the project, an old file or class beside the new one", () => {
+    const [java, go] = ["src/test/java/demo/GoldTest.java", "pricing/gold_test.go"];
+    const cases: Array<[string, RuleCheck["command"], string]> = [
+      [NEW_FILE, vitest("test"), REAL], [NEW_FILE, vitest("gold"), REAL], [NEW_FILE, { executable: "npm", args: ["test", "--", NEW_FILE] }, REAL], [NEW_FILE, vitest(NEW_FILE, "test/pricing.test.js"), REAL], [go, { executable: "go", args: ["test", "./pricing"] }, "func TestGold(t *testing.T) {}"],
+      [java, { executable: "mvn", args: ["test", "-Dtest=demo.GoldTest,demo.OldTest"] }, "@Test\nvoid gold() {}"], [java, { executable: "./gradlew", args: ["test", "--tests", "demo.*"] }, "@Test\nvoid gold() {}"], [java, { executable: "./gradlew", args: ["test", "--tests", "demo.GoldTest.*"] }, "@Test\nvoid gold() {}"],
+      [NEW_FILE, { executable: "sh", args: ["-c", `npx vitest run ${NEW_FILE}; npx vitest run`] }, REAL], [HELPER, { executable: "node", args: ["--test", HELPER] }, "export const check = (name, run) => test(name, run);"],
+      ["tests/gold_test.rs", { executable: "cargo", args: ["test", "--test", "gold_test", "--test", "old"] }, "#[test]\nfn gold() {}"],
+    ];
+    for (const [file, command, text] of cases) expect([command.args, own(command, { [file]: text })]).toEqual([command.args, false]);
+  });
+  it("not where every test of the new file is commented out: node counts the file itself as a pass", () => {
+    for (const text of ["// test('prices', () => {});", "/* it('prices', () => {}); */"]) expect(own({ executable: "node", args: ["--test", NEW_FILE] }, { [NEW_FILE]: text }), text).toBe(false);
+  });
+  it("more tests than before are not the change's where they can be more cases of old ones", () => {
+    const more = { control: oldTestsOnly(2, { headPassedCount: 3 }) };
+    const helper = { [HELPER]: "export const build = () => ({});" }, tidied = { [NEW_FILE]: "import { RULES } from '../src/rules.js';" };
+    // Only a helper is touched: a table of cases, or a list in the code, may have grown.
+    for (const edited of [[], [HELPER]]) expect(own(vitest("test"), helper, more, edited)).toBe(false);
+    // An old case picked by name; a folder where the changed test file has no new test.
+    expect(own(vitest(NEW_FILE, "-t", "old case"), tidied, more, [NEW_FILE])).toBe(false);
+    expect(own(vitest("test"), tidied, more, [NEW_FILE])).toBe(false);
+    expect(own(vitest("test"), { [NEW_FILE]: REAL }, more, [NEW_FILE])).toBe(true);
+    expect(own(vitest(NEW_FILE), tidied, more, [NEW_FILE])).toBe(true);
+    expect(own(vitest(NEW_FILE, "-t", "old case"), { [NEW_FILE]: REAL }, more, [NEW_FILE])).toBe(false);
+    expect(own({ executable: "node", args: ["--test", HELPER] }, helper, more, [HELPER])).toBe(false);
+    // The skips of the two runs were not compared.
+    expect(own(vitest(NEW_FILE), { [NEW_FILE]: REAL }, { ...more, weakening: null }, [NEW_FILE])).toBe(false);
+  });
+  it("nor where the change edits what decides which tests run", () => {
+    const task: RuleTask = { ...W5, edited: [NEW_FILE], checks: [OLD, { ...OWN, control: oldTestsOnly(2, { headPassedCount: 3 }) }] };
+    const { workflow, proof, files } = ruleWorldOf(task);
+    const first = (...more: string[]) => rowCountsAsProven(proofParts(workflow, proof, { ...files, files: [...files.files, ...more.map((path) => ({ repository: "app", path, added: 1, removed: 0 }))] })!.table.rows[0]!);
+    expect([first(), first("vitest.config.ts"), first("package.json"), first("spec/spec_helper.rb"), first("vitest.config.unit.ts")]).toEqual([true, false, false, false, false]);
   });
   it("not where the file was there before, tests are picked by name, more than one command runs, or every test in it is skipped: which tests ran is then not known", () => {
     expect(own(vitest(NEW_FILE), { [NEW_FILE]: REAL }, {}, [NEW_FILE])).toBe(false);
